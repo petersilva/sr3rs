@@ -163,15 +163,15 @@ fn test_read_line_duration() {
 }
 
 #[test]
-fn test_file_size_max_parsing() {
+fn test_retry_empty_before_exit_parsing() {
     let mut config = Config::default();
-    assert_eq!(config.file_size_max, 0);
+    assert!(!config.retry_empty_before_exit);
 
-    config.parse_string("fileSizeMax 10k", "test.conf").unwrap();
-    assert_eq!(config.file_size_max, 10240);
+    config.parse_string("retryEmptyBeforeExit on", "test.conf").unwrap();
+    assert!(config.retry_empty_before_exit);
 
-    config.parse_string("file_size_max 5m", "test.conf").unwrap();
-    assert_eq!(config.file_size_max, 5242880);
+    config.parse_string("retry_empty_before_exit off", "test.conf").unwrap();
+    assert!(!config.retry_empty_before_exit);
 }
 
 #[test]

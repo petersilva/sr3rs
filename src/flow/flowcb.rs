@@ -182,6 +182,11 @@ pub trait FlowCB: Send + Sync {
     /// Unique name of the plugin instance.
     fn name(&self) -> &str;
 
+    /// Returns true if this plugin has pending retries queued.
+    fn has_pending_retries(&self) -> bool {
+        false
+    }
+
     /// Called during component startup.
     async fn on_start(&mut self) -> anyhow::Result<()> {
         Ok(())

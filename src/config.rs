@@ -104,6 +104,7 @@ pub struct Config {
     pub attempts: u32,
     pub retry_count_max: u32,
     pub retry_ttl: f64,
+    pub retry_empty_before_exit: bool,
     pub batch: u32,
     pub delete: bool,
     pub dry_run: bool,
@@ -212,6 +213,7 @@ impl Default for Config {
             attempts: 3,
             retry_count_max: 0,
             retry_ttl: 0.0,
+            retry_empty_before_exit: false,
             batch: 100,
             delete: false,
             dry_run: false,
@@ -845,6 +847,11 @@ impl Config {
                     }
                     Ok(())
                 }
+                "retryEmptyBeforeExit" | "retry_empty_before_exit" => {
+                    let val_str = v.as_deref().unwrap_or("true");
+                    self.retry_empty_before_exit = is_true(val_str);
+                    Ok(())
+                }
                 "batch" => {
                     if let Some(ref val) = v {
                         self.batch = parse_count(val);
@@ -1011,7 +1018,7 @@ impl Config {
                     self.options.insert("log_reject".to_string(), val_str.to_string());
                     Ok(())
                 }
-                "set" | "logEvents" | "logMessageDump" | "events" | "fileEvents" | "retryEmptyBeforeExit" | "accelFtpgetCommand" | "accelFtpputCommand" | "mdelay" | "retry_refilter" | "debug" | "sum" | "inflight" => {
+                "set" | "logEvents" | "logMessageDump" | "events" | "fileEvents" | "accelFtpgetCommand" | "accelFtpputCommand" | "mdelay" | "retry_refilter" | "debug" | "sum" | "inflight" => {
                     if let Some(ref val) = v {
                         self.options.insert(k.to_string(), val.to_string());
                     } else if k == "debug" {

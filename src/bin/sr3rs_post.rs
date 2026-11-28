@@ -128,7 +128,25 @@ async fn main() -> Result<()> {
             let res = loop {
                 let mut worklist = Worklist::new();
                 match flow.run_once(&mut worklist).await {
-                    Ok(0) => break Ok(()),
+                    Ok(0) => {
+                        if config_obj.retry_empty_before_exit {
+                            let mut has_retries = false;
+                            for cb_mutex in flow.callbacks() {
+                                let cb = cb_mutex.lock().await;
+                                if cb.has_pending_retries() {
+                                    has_retries = true;
+                                    break;
+                                }
+                            }
+                            if has_retries {
+                                log::info!("retryEmptyBeforeExit=true: retrying messages left in retry queues...");
+                                let _ = flow.housekeeping().await;
+                                tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                                continue;
+                            }
+                        }
+                        break Ok(());
+                    }
                     Ok(batch_count) => total_count += batch_count,
                     Err(e) => break Err(e),
                 }

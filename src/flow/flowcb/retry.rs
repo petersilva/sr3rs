@@ -140,6 +140,15 @@ impl FlowCB for RetryPlugin {
         &self.name
     }
 
+    fn has_pending_retries(&self) -> bool {
+        let dl_len = self.download_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
+        let dl_p_len = self.pending_download_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
+        let post_len = self.post_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
+        let post_p_len = self.pending_post_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
+
+        (dl_len + dl_p_len + post_len + post_p_len) > 0
+    }
+
     async fn on_start(&mut self) -> anyhow::Result<()> {
         let dl_path = self.cache_dir.join("work_retry.json");
         let dl_pending_path = self.cache_dir.join("work_retry_pending.json");
