@@ -224,7 +224,7 @@ impl Default for Config {
             timeout: 300,
             sleep: 0.1,
             perm_default: 0,
-            perm_dir_default: 0,
+            perm_dir_default: 0o775,
             perm_log: 0o600,
             perm_copy: true,
             post_on_start: false,
