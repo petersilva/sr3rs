@@ -131,6 +131,12 @@ fn test_read_line_perms() {
 
     config.parse_string("permDefault 644", "test.conf").unwrap();
     assert_eq!(config.perm_default, 0o644);
+
+    config.parse_string("permLog 0640", "test.conf").unwrap();
+    assert_eq!(config.perm_log, 0o640);
+
+    config.parse_string("chmod_log 600", "test.conf").unwrap();
+    assert_eq!(config.perm_log, 0o600);
 }
 
 #[test]

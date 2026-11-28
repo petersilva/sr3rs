@@ -82,6 +82,10 @@ pub fn clean_target(raw: &str) -> String {
 }
 
 pub fn setup_logging(level: log::LevelFilter, log_file: Option<PathBuf>) -> Result<()> {
+    setup_logging_with_perm(level, log_file, 0o600)
+}
+
+pub fn setup_logging_with_perm(level: log::LevelFilter, log_file: Option<PathBuf>, perm_log: u32) -> Result<()> {
     let mut dispatch = fern::Dispatch::new()
         .format(|out, message, record| {
             out.finish(format_args!(
@@ -94,7 +98,7 @@ pub fn setup_logging(level: log::LevelFilter, log_file: Option<PathBuf>) -> Resu
         })
         .level(level);
 
-    if let Some(path) = log_file {
+    if let Some(path) = &log_file {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -104,6 +108,13 @@ pub fn setup_logging(level: log::LevelFilter, log_file: Option<PathBuf>) -> Resu
     }
 
     dispatch.apply()?;
+
+    #[cfg(unix)]
+    if let Some(ref path) = log_file {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(perm_log));
+    }
+
     Ok(())
 }
 

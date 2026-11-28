@@ -118,6 +118,7 @@ pub struct Config {
     pub sleep: f64,
     pub perm_default: u32,
     pub perm_dir_default: u32,
+    pub perm_log: u32,
     pub post_on_start: bool,
     pub force_polling: bool,
     pub inline: bool,
@@ -223,6 +224,7 @@ impl Default for Config {
             sleep: 0.1,
             perm_default: 0,
             perm_dir_default: 0,
+            perm_log: 0o600,
             post_on_start: false,
             force_polling: false,
             inline: false,
@@ -909,6 +911,12 @@ impl Config {
                 "permDirDefault" | "chmod_dir" => {
                     if let Some(ref val) = v {
                         self.perm_dir_default = parse_octal(val);
+                    }
+                    Ok(())
+                }
+                "permLog" | "chmod_log" | "default_log_mode" | "perm_log" => {
+                    if let Some(ref val) = v {
+                        self.perm_log = parse_octal(val);
                     }
                     Ok(())
                 }

@@ -1169,7 +1169,7 @@ async fn main() -> Result<()> {
             let log_file = paths::get_log_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), instance);
             let pid_file = paths::get_pid_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), instance);
 
-            setup_logging(log_level, Some(log_file.clone()))?;
+            sr3rs::utils::setup_logging_with_perm(log_level, Some(log_file.clone()), config.perm_log)?;
             log::info!("Instance {} starting. Log: {}, PID: {}", instance, log_file.display(), std::process::id());
 
             if let Some(parent) = pid_file.parent() { std::fs::create_dir_all(parent)?; }
