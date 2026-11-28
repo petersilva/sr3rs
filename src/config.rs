@@ -119,6 +119,7 @@ pub struct Config {
     pub perm_default: u32,
     pub perm_dir_default: u32,
     pub perm_log: u32,
+    pub perm_copy: bool,
     pub post_on_start: bool,
     pub force_polling: bool,
     pub inline: bool,
@@ -225,6 +226,7 @@ impl Default for Config {
             perm_default: 0,
             perm_dir_default: 0,
             perm_log: 0o600,
+            perm_copy: true,
             post_on_start: false,
             force_polling: false,
             inline: false,
@@ -918,6 +920,11 @@ impl Config {
                     if let Some(ref val) = v {
                         self.perm_log = parse_octal(val);
                     }
+                    Ok(())
+                }
+                "permCopy" | "perm_copy" => {
+                    let val_str = v.as_deref().unwrap_or("true");
+                    self.perm_copy = is_true(val_str);
                     Ok(())
                 }
                 "post_on_start" => {

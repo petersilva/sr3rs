@@ -137,6 +137,12 @@ fn test_read_line_perms() {
 
     config.parse_string("chmod_log 600", "test.conf").unwrap();
     assert_eq!(config.perm_log, 0o600);
+
+    assert!(config.perm_copy);
+    config.parse_string("permCopy off", "test.conf").unwrap();
+    assert!(!config.perm_copy);
+    config.parse_string("permCopy on", "test.conf").unwrap();
+    assert!(config.perm_copy);
 }
 
 #[test]

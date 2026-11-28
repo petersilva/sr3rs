@@ -101,11 +101,13 @@ pub fn set_local_file_attributes(local_file: &std::path::Path, msg: &Message, co
     {
         use std::os::unix::fs::PermissionsExt;
         let mut mode = 0u32;
-        if let Some(mode_str) = msg.fields.get("mode") {
-            if mode_str.starts_with('0') {
-                mode = u32::from_str_radix(&mode_str[1..], 8).unwrap_or(0);
-            } else {
-                mode = u32::from_str_radix(mode_str, 8).unwrap_or(0);
+        if config.perm_copy {
+            if let Some(mode_str) = msg.fields.get("mode") {
+                if mode_str.starts_with('0') {
+                    mode = u32::from_str_radix(&mode_str[1..], 8).unwrap_or(0);
+                } else {
+                    mode = u32::from_str_radix(mode_str, 8).unwrap_or(0);
+                }
             }
         }
         if mode == 0 && config.perm_default != 0 {
