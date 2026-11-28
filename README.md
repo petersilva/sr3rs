@@ -1,6 +1,7 @@
 # Sarracenia v3 (MetPX-Sr3rs)
 
 Sr3 in Rust, using AI.
+
 Purpose of this project is for me to learn Rust and get some experience with AI.
 
 
@@ -12,7 +13,7 @@ This is a proof of concept for now.
    * state files are under ~/.cache/sr3rs.
 
 * what is implemented: 
-   * All components, rudimentarily.  testing with static flow for now.
+   * All components, rudimentarily.  testing with sr_insects: currently passes static_flow and flakey_broker
      * post, subscribe and sarra seem to work fine.
      * watch loses a percentage of posts, so not really.
      * sender... that's works now... forced paths to absolute.
@@ -28,8 +29,11 @@ This is a proof of concept for now.
    * is completely async, heavily based on tokio.
    * was researched to be idiomatic rust, and use rust conventions.
      * internal vars do not use camel_case for example.
-   * does directory tree walks properly 1 batch at a time... python walks the whole tree in one shot.
-   * there is a beauutiful plugin architecture for rust plugins, but they need to be compiled in, so it´s kind of *built-in plugins*.
+   * improved directory tree walks:
+     * properly 1 batch at a time... python walks the whole tree in one shot.
+     * fileAgeMin done right, ignoring until old enough then posting.
+     
+   * there is a beautiful plugin architecture for rust plugins, but they need to be compiled in, so it´s kind of *built-in plugins*.
    * one of the built-in rust plugins is a plugin to run existing sr3 python flowcb plugins if it cannot find a rust one.
    * has little (no?) documentation yet.
 

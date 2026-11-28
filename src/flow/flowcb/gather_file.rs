@@ -85,11 +85,16 @@ impl GatherFilePlugin {
     }
 
 
-    pub fn walk(&self, dir: &Path, base_dir: &Path) -> Vec<Message> {
+    pub fn walk(&mut self, dir: &Path, base_dir: &Path) -> Vec<Message> {
         let mut messages = Vec::new();
         if dir.is_file() {
-            if let Ok(msg) = self.make_message(dir, base_dir) {
-                messages.push(msg);
+            match self.make_message(dir, base_dir) {
+                Ok(msg) => messages.push(msg),
+                Err(_) => {
+                    if !self.pending_paths.contains(&dir.to_path_buf()) {
+                        self.pending_paths.push(dir.to_path_buf());
+                    }
+                }
             }
             return messages;
         }
@@ -99,8 +104,13 @@ impl GatherFilePlugin {
             .unwrap_or_else(|_| dir == base_dir);
 
         if !is_root {
-            if let Ok(msg) = self.make_message(dir, base_dir) {
-                messages.push(msg);
+            match self.make_message(dir, base_dir) {
+                Ok(msg) => messages.push(msg),
+                Err(_) => {
+                    if !self.pending_paths.contains(&dir.to_path_buf()) {
+                        self.pending_paths.push(dir.to_path_buf());
+                    }
+                }
             }
         }
 
@@ -110,8 +120,13 @@ impl GatherFilePlugin {
                 let is_symlink = entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(false);
 
                 if is_symlink && !self.config.follow_symlinks {
-                    if let Ok(msg) = self.make_message(&path, base_dir) {
-                        messages.push(msg);
+                    match self.make_message(&path, base_dir) {
+                        Ok(msg) => messages.push(msg),
+                        Err(_) => {
+                            if !self.pending_paths.contains(&path) {
+                                self.pending_paths.push(path);
+                            }
+                        }
                     }
                 } else if path.is_dir() {
                     if self.config.recursive {
@@ -119,8 +134,13 @@ impl GatherFilePlugin {
                         messages.append(&mut sub);
                     }
                 } else if path.is_file() || is_symlink {
-                    if let Ok(msg) = self.make_message(&path, base_dir) {
-                        messages.push(msg);
+                    match self.make_message(&path, base_dir) {
+                        Ok(msg) => messages.push(msg),
+                        Err(_) => {
+                            if !self.pending_paths.contains(&path) {
+                                self.pending_paths.push(path);
+                            }
+                        }
                     }
                 }
             }
@@ -299,7 +319,8 @@ impl FlowCB for GatherFilePlugin {
              let mut messages = Vec::new();
              
              if !self.config.post_paths.is_empty() {
-                 for path_str in &self.config.post_paths {
+                 let post_paths = self.config.post_paths.clone();
+                 for path_str in &post_paths {
                      let p = Path::new(path_str);
                      if p.exists() {
                         let base_dir = self.longest_base_dir(p);
@@ -407,7 +428,7 @@ mod tests {
         config.directory = base_dir.clone();
         config.recursive = true;
 
-        let plugin = GatherFilePlugin::new(&config);
+        let mut plugin = GatherFilePlugin::new(&config);
         let messages = plugin.walk(&base_dir, &base_dir);
 
         // Expect 2 messages: 1 for sub_folder directory and 1 for test_file.txt file
@@ -446,5 +467,45 @@ mod tests {
         let msg = &worklist.incoming[0];
         assert!(msg.file_operation.contains_key("directory"));
         assert_eq!(msg.rel_path, "created_dir");
+    }
+
+    #[tokio::test]
+    async fn test_gather_file_age_min_pending_retry() {
+        let dir = tempdir().unwrap();
+        let base_dir = dir.path().to_path_buf();
+        let file_path = base_dir.join("young_file.txt");
+        fs::write(&file_path, "young content").unwrap();
+
+        let mut config = Config::default();
+        config.directory = base_dir.clone();
+        config.file_age_min = 1.0; // 1 second minimum age
+
+        let mut plugin = GatherFilePlugin::new(&config);
+        plugin.initial_scan_done = true;
+        plugin.primed = true;
+
+        // Simulate receiving inotify event for young_file.txt
+        let (tx, rx) = mpsc::channel(100);
+        tx.send(Ok(file_path.clone())).await.unwrap();
+        plugin.rx = Some(rx);
+
+        let mut worklist = Worklist::new();
+        plugin.gather(&mut worklist).await.unwrap();
+
+        // Should be rejected initially because age < 1.0s, and added to pending_paths
+        assert_eq!(worklist.incoming.len(), 0);
+        assert_eq!(plugin.pending_paths.len(), 1);
+        assert_eq!(plugin.pending_paths[0], file_path);
+
+        // Sleep to let file age past file_age_min threshold
+        tokio::time::sleep(tokio::time::Duration::from_millis(1100)).await;
+
+        let mut worklist2 = Worklist::new();
+        plugin.gather(&mut worklist2).await.unwrap();
+
+        // Now that file is old enough, pending_paths should be processed and announced
+        assert_eq!(worklist2.incoming.len(), 1);
+        assert_eq!(worklist2.incoming[0].rel_path, "young_file.txt");
+        assert_eq!(plugin.pending_paths.len(), 0);
     }
 }
