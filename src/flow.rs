@@ -274,6 +274,18 @@ pub trait Flow: Send + Sync {
                 }
             } else if config.accept_unmatched {
                 let mut msg = m;
+                if config.file_size_max > 0 {
+                    if let Some(size_str) = msg.fields.get("size") {
+                        if let Ok(size) = size_str.parse::<u64>() {
+                            if size > config.file_size_max {
+                                msg.set_report(413, format!("size {} exceeds fileSizeMax {}", size, config.file_size_max));
+                                worklist.rejected.push(msg);
+                                rejected_count += 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 msg.delete_on_post.insert("_dest_dir".to_string(), config.directory.to_string_lossy().to_string());
                 msg.delete_on_post.insert("_mirror".to_string(), config.mirror.to_string());
                 if let Some(strip_val) = config.strip.clone() {

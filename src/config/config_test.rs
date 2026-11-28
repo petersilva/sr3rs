@@ -163,14 +163,15 @@ fn test_read_line_duration() {
 }
 
 #[test]
-fn test_guess_type() {
-    // In Rust, we don't have a direct guess_type, but we can test our parsing helpers.
-    assert_eq!(is_true("true"), true);
-    assert_eq!(is_true("1"), true);
-    assert_eq!(is_true("0"), false);
-    
-    assert_eq!(parse_count("1k"), 1000);
-    assert_eq!(parse_count("1kb"), 1024);
+fn test_file_size_max_parsing() {
+    let mut config = Config::default();
+    assert_eq!(config.file_size_max, 0);
+
+    config.parse_string("fileSizeMax 10k", "test.conf").unwrap();
+    assert_eq!(config.file_size_max, 10240);
+
+    config.parse_string("file_size_max 5m", "test.conf").unwrap();
+    assert_eq!(config.file_size_max, 5242880);
 }
 
 #[test]

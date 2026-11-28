@@ -3,7 +3,7 @@
 Sr3 in Rust, using AI.
 
 Purpose of this project is for me to learn Rust and get some experience with AI.
-
+Re-implementing something that has a reference implementation provides some discipline.
 
 This is a proof of concept for now.
 
@@ -31,7 +31,7 @@ This is a proof of concept for now.
      * internal vars do not use camel_case for example.
    * improved directory tree walks:
      * properly 1 batch at a time... python walks the whole tree in one shot.
-     * fileAgeMin done right, ignoring until old enough then posting.
+     * fileAgeMin implemented properly, ignoring files until old enough, then posting them.
      
    * there is a beautiful plugin architecture for rust plugins, but they need to be compiled in, so it´s kind of *built-in plugins*.
    * one of the built-in rust plugins is a plugin to run existing sr3 python flowcb plugins if it cannot find a rust one.

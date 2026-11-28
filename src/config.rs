@@ -111,6 +111,7 @@ pub struct Config {
     pub nodupe_ttl: u32,
     pub file_age_min: f64,
     pub file_age_max: f64,
+    pub file_size_max: u64,
     pub overwrite: bool,
     pub recursive: bool,
     pub follow_symlinks: bool,
@@ -218,6 +219,7 @@ impl Default for Config {
             nodupe_ttl: 0,
             file_age_min: 0.0,
             file_age_max: 0.0,
+            file_size_max: 0,
             overwrite: true,
             recursive: true,
             follow_symlinks: false,
@@ -874,6 +876,12 @@ impl Config {
                 "fileAgeMax" | "file_age_max" => {
                     if let Some(ref val) = v {
                         self.file_age_max = parse_duration(val) as f64;
+                    }
+                    Ok(())
+                }
+                "fileSizeMax" | "file_size_max" => {
+                    if let Some(ref val) = v {
+                        self.file_size_max = parse_bytes(val);
                     }
                     Ok(())
                 }
@@ -1580,6 +1588,33 @@ fn parse_count(s: &str) -> u32 {
         'k' => (val * 1000.0) as u32,
         'm' => (val * 1000000.0) as u32,
         'g' => (val * 1000000000.0) as u32,
+        _ => s.parse().unwrap_or(0),
+    }
+}
+
+fn parse_bytes(s: &str) -> u64 {
+    if s.is_empty() { return 0; }
+    let s = s.to_lowercase();
+    let last_char = s.chars().last().unwrap();
+    if last_char.is_ascii_digit() {
+        return s.parse().unwrap_or(0);
+    }
+
+    if s.ends_with("kb") {
+        return (s[..s.len()-2].parse::<f64>().unwrap_or(0.0) * 1024.0) as u64;
+    }
+    if s.ends_with("mb") {
+        return (s[..s.len()-2].parse::<f64>().unwrap_or(0.0) * 1024.0 * 1024.0) as u64;
+    }
+    if s.ends_with("gb") {
+        return (s[..s.len()-2].parse::<f64>().unwrap_or(0.0) * 1024.0 * 1024.0 * 1024.0) as u64;
+    }
+
+    let val = s[..s.len()-1].parse::<f64>().unwrap_or(0.0);
+    match last_char {
+        'k' => (val * 1024.0) as u64,
+        'm' => (val * 1024.0 * 1024.0) as u64,
+        'g' => (val * 1024.0 * 1024.0 * 1024.0) as u64,
         _ => s.parse().unwrap_or(0),
     }
 }

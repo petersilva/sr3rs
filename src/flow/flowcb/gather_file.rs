@@ -179,6 +179,9 @@ impl GatherFilePlugin {
                         }
                     }
                 }
+                if self.config.file_size_max > 0 && metadata.len() > self.config.file_size_max {
+                    return Err(anyhow::anyhow!("File size exceeds fileSizeMax"));
+                }
             }
         }
 
