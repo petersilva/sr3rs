@@ -193,13 +193,13 @@ fn test_subscription() {
     
     assert_eq!(config.subscriptions.len(), 1);
     assert_eq!(config.subscriptions[0].bindings.len(), 1);
-    assert_eq!(config.subscriptions[0].bindings[0].topic, "v02.post.topic1.#");
+    assert_eq!(config.subscriptions[0].bindings[0].topic, "v03.post.topic1.#");
     
     config.parse_string("broker amqp://user2@localhost", "test.conf").unwrap();
     config.parse_string("subtopic topic2.#", "test.conf").unwrap();
     
     assert_eq!(config.subscriptions.len(), 2);
-    assert_eq!(config.subscriptions[1].bindings[0].topic, "v02.post.topic2.#");
+    assert_eq!(config.subscriptions[1].bindings[0].topic, "v03.post.topic2.#");
 }
 
 #[test]

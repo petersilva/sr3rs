@@ -178,7 +178,7 @@ impl Default for Config {
             report: false,
             source: None,
             subtopics: Vec::new(),
-            topic_prefix: vec!["v02".to_string(), "post".to_string()],
+            topic_prefix: vec!["v03".to_string(), "post".to_string()],
             masks: Vec::new(),
             max_inflight_messages: 0,
             accept_unmatched: true,
@@ -1701,7 +1701,7 @@ mod tests {
         
         assert_eq!(config.subscriptions.len(), 1);
         let sub = &config.subscriptions[0];
-        assert_eq!(sub.bindings[0].topic, "v02.post.#");
+        assert_eq!(sub.bindings[0].topic, "v03.post.#");
         assert_eq!(sub.bindings[0].exchange, Some("xs_feeder".to_string()));
     }
 
