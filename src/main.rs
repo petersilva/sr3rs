@@ -705,7 +705,7 @@ async fn main() -> Result<()> {
                 };
 
                 if running_count > 0 && !config.vip.is_empty() && !config.has_vip() {
-                    state = "wvip".to_string();
+                    state = "wVip".to_string();
                 }
 
                 if !config_loaded || !config_finalized {
