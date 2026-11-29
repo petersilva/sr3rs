@@ -2,10 +2,7 @@
 
 Sr3 in Rust, using AI.
 
-Purpose of this project is for me to learn Rust and get some experience with AI.
-Re-implementing something that has a reference implementation provides some discipline.
-
-This is a proof of concept for now.
+Status: This is a proof of concept for now.
 
 * For CLI, it copies the design and techniques of the python implementation.
    * replace *sr3 anything* by *sr3rs anything* and it should do the same thing.
@@ -14,10 +11,7 @@ This is a proof of concept for now.
 
 * what is implemented: 
    * All components, rudimentarily.  testing with sr_insects: currently passes static_flow and flakey_broker
-     * post, subscribe and sarra seem to work fine.
-     * watch loses a percentage of posts, so not really.
-     * sender... that's works now... forced paths to absolute.
-   * All of the configuration options that are implemented, should do the same thing they do in python.
+   * Many of the configuration options that are implemented and do the same thing they do in python.
    * options that have not yet had use cases, are not implemented yet.
    * it is kind of essentialist... things needed to run certain use cases are implemented, but many options/details missing.
    * it should be able to run python flowcb plugins... but not really tested yet.  *NOTE: search path is currently wrong*
