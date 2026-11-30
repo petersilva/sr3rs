@@ -10,7 +10,8 @@ Status: This is a proof of concept for now.
    * state files are under ~/.cache/sr3rs.
 
 * what is implemented: 
-   * All components, rudimentarily.  testing with sr_insects: currently passes static_flow and flakey_broker
+   * All components, rudimentarily.  testing with sr_insects: currently passes static\_flow and flakey\_broker, 
+   * passed restart\_server on first try (after passing flakey\_broker.)
    * Many of the configuration options that are implemented and do the same thing they do in python.
    * options that have not yet had use cases, are not implemented yet.
    * it is kind of essentialist... things needed to run certain use cases are implemented, but many options/details missing.
@@ -30,6 +31,13 @@ Status: This is a proof of concept for now.
    * there is a beautiful plugin architecture for rust plugins, but they need to be compiled in, so it´s kind of *built-in plugins*.
    * one of the built-in rust plugins is a plugin to run existing sr3 python flowcb plugins if it cannot find a rust one.
    * has little (no?) documentation yet.
+
+ * Next steps:
+   * dynamic, to expose it to "foreign" messages.
+   * audits.
+      * log rotation?
+   * see if we can add the shim library.
+   * extend gui to work with ssh accessible configs.
 
 
 ## Getting Started
