@@ -1018,7 +1018,17 @@ impl Config {
                     self.options.insert("log_reject".to_string(), val_str.to_string());
                     Ok(())
                 }
-                "set" | "logEvents" | "logMessageDump" | "events" | "fileEvents" | "accelFtpgetCommand" | "accelFtpputCommand" | "mdelay" | "retry_refilter" | "debug" | "sum" | "inflight" => {
+                "inflight" | "lock" => {
+                    if let Some(ref val) = v {
+                        self.options.insert(k.to_string(), val.to_string());
+                        if val.trim().chars().next().map_or(false, |c| c.is_ascii_digit()) {
+                            let dur = parse_duration(val) as f64;
+                            self.file_age_min = dur;
+                        }
+                    }
+                    Ok(())
+                }
+                "set" | "logEvents" | "logMessageDump" | "events" | "fileEvents" | "accelFtpgetCommand" | "accelFtpputCommand" | "mdelay" | "retry_refilter" | "debug" | "sum" => {
                     if let Some(ref val) = v {
                         self.options.insert(k.to_string(), val.to_string());
                     } else if k == "debug" {

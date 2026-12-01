@@ -36,6 +36,7 @@ Status: This is a proof of concept for now.
    * dynamic, to expose it to "foreign" messages.
    * audits.
       * log rotation?
+   * add mqtt support. Pass the tests with that.
    * see if we can add the shim library.
    * extend gui to work with ssh accessible configs.
 

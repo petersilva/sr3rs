@@ -497,4 +497,29 @@ fn test_accel_cp_command_parsing() {
     assert_eq!(config2.accel_threshold, 100);
 }
 
+#[test]
+fn test_inflight_file_age_min_parsing() {
+    // Numeric value setting file_age_min
+    let mut config1 = Config::default();
+    config1.parse_string("inflight 10", "test.conf").unwrap();
+    assert_eq!(config1.file_age_min, 10.0);
+    assert_eq!(config1.options.get("inflight"), Some(&"10".to_string()));
+
+    // Duration string setting file_age_min
+    let mut config2 = Config::default();
+    config2.parse_string("inflight 2m", "test.conf").unwrap();
+    assert_eq!(config2.file_age_min, 120.0);
+
+    // Non-numeric prefix/suffix setting does NOT modify file_age_min
+    let mut config3 = Config::default();
+    config3.parse_string("inflight .tmp", "test.conf").unwrap();
+    assert_eq!(config3.file_age_min, 0.0);
+    assert_eq!(config3.options.get("inflight"), Some(&".tmp".to_string()));
+
+    // "None" setting does NOT modify file_age_min
+    let mut config4 = Config::default();
+    config4.parse_string("inflight None", "test.conf").unwrap();
+    assert_eq!(config4.file_age_min, 0.0);
+}
+
 
