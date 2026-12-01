@@ -444,6 +444,92 @@ pub trait Flow: Send + Sync {
                     continue;
                 }
 
+                // Handle delete / remove / unlink file operations
+                if m.file_operation.contains_key("remove")
+                    || m.file_operation.contains_key("delete")
+                    || m.file_operation.contains_key("unlink")
+                    || m.file_operation.contains_key("rmdir")
+                {
+                    if local_file.is_dir() {
+                        let _ = std::fs::remove_dir_all(&local_file);
+                    } else if local_file.exists() {
+                        let _ = std::fs::remove_file(&local_file);
+                    }
+                    ::log::info!("WORK: removed local file/dir {}", local_file.display());
+                    m.set_report(201, "removed".to_string());
+                    worklist.ok.push(m);
+                    ok_count += 1;
+                    continue;
+                }
+
+                // Handle rename / move file operations
+                if let Some(src_path_str) = m.file_operation.get("rename").or_else(|| m.file_operation.get("move")).cloned() {
+                    let old_file = if std::path::Path::new(&src_path_str).is_absolute() {
+                        std::path::PathBuf::from(&src_path_str)
+                    } else {
+                        dest_dir.join(&src_path_str)
+                    };
+
+                    if let Some(parent) = local_file.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+
+                    if old_file.exists() {
+                        let _ = std::fs::rename(&old_file, &local_file);
+                        ::log::info!("WORK: renamed {} to {}", old_file.display(), local_file.display());
+                    } else {
+                        ::log::info!("WORK: rename source {} not found locally for {}, accepting", old_file.display(), local_file.display());
+                    }
+                    m.set_report(201, "renamed".to_string());
+                    worklist.ok.push(m);
+                    ok_count += 1;
+                    continue;
+                }
+
+                // Handle link / hlink / symlink file operations
+                if let Some(target_str) = m.file_operation.get("link").or_else(|| m.file_operation.get("hlink")).cloned() {
+                    let target_file = if std::path::Path::new(&target_str).is_absolute() {
+                        std::path::PathBuf::from(&target_str)
+                    } else {
+                        dest_dir.join(&target_str)
+                    };
+
+                    if let Some(parent) = local_file.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+
+                    let _ = std::fs::remove_file(&local_file);
+
+                    let is_hlink = m.file_operation.contains_key("hlink");
+                    let mut linked = false;
+
+                    if is_hlink {
+                        if std::fs::hard_link(&target_file, &local_file).is_ok() {
+                            linked = true;
+                        }
+                    } else {
+                        #[cfg(unix)]
+                        if std::os::unix::fs::symlink(&target_file, &local_file).is_ok() {
+                            linked = true;
+                        }
+                    }
+
+                    if linked {
+                        ::log::info!("WORK: linked {} -> {}", local_file.display(), target_file.display());
+                        m.set_report(201, "linked".to_string());
+                        worklist.ok.push(m);
+                        ok_count += 1;
+                        continue;
+                    } else if !is_hlink {
+                        ::log::info!("WORK: link creation failed for {}, accepting", local_file.display());
+                        m.set_report(201, "linked (failed)".to_string());
+                        worklist.ok.push(m);
+                        ok_count += 1;
+                        continue;
+                    }
+                    // If hardlink creation failed, fall through to download from source
+                }
+
                 if let Some(content_str) = m.fields.get("content").cloned() {
                     if let Some(parent) = local_file.parent() {
                         let _ = std::fs::create_dir_all(parent);
@@ -1314,6 +1400,49 @@ mod tests {
         let dst_file = dst_dir.join("test.txt");
         assert!(dst_file.exists());
         assert_eq!(std::fs::read_to_string(&dst_file).unwrap(), "download_cp data");
+    }
+
+    #[tokio::test]
+    async fn test_work_file_operations() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let remove_file = dir.path().join("to_remove.txt");
+        std::fs::write(&remove_file, "goodbye").unwrap();
+
+        let mut config = Config::new();
+        config.download = true;
+        config.directory = dir.path().to_path_buf();
+        let flow = BaseFlow::new(config);
+
+        // Test remove file_operation
+        let mut wl = Worklist::new();
+        let mut msg_remove = Message::new("file:/", "to_remove.txt");
+        msg_remove.file_operation.insert("remove".to_string(), "".to_string());
+        msg_remove.delete_on_post.insert("new_dir".to_string(), dir.path().to_string_lossy().to_string());
+        msg_remove.delete_on_post.insert("new_file".to_string(), "to_remove.txt".to_string());
+        wl.incoming.push(msg_remove);
+
+        flow.work(&mut wl).await.unwrap();
+        assert_eq!(wl.ok.len(), 1);
+        assert!(!remove_file.exists());
+
+        // Test rename file_operation
+        let old_file = dir.path().join("old.txt");
+        std::fs::write(&old_file, "rename me").unwrap();
+
+        let mut wl_rename = Worklist::new();
+        let mut msg_rename = Message::new("file:/", "renamed.txt");
+        msg_rename.file_operation.insert("rename".to_string(), "old.txt".to_string());
+        msg_rename.delete_on_post.insert("new_dir".to_string(), dir.path().to_string_lossy().to_string());
+        msg_rename.delete_on_post.insert("new_file".to_string(), "renamed.txt".to_string());
+        wl_rename.incoming.push(msg_rename);
+
+        flow.work(&mut wl_rename).await.unwrap();
+        assert_eq!(wl_rename.ok.len(), 1);
+        assert!(!old_file.exists());
+        let renamed_file = dir.path().join("renamed.txt");
+        assert!(renamed_file.exists());
+        assert_eq!(std::fs::read_to_string(&renamed_file).unwrap(), "rename me");
     }
 }
   
