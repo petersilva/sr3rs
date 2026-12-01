@@ -522,4 +522,20 @@ fn test_inflight_file_age_min_parsing() {
     assert_eq!(config4.file_age_min, 0.0);
 }
 
+#[test]
+fn test_callback_ordering_in_finalize() {
+    let mut config = Config::default();
+    config.component = "shovel".to_string();
+    config.nodupe_ttl = 300;
+    config.parse_string("callback filter.fdelay", "test.conf").unwrap();
+    config.parse_string("callback filter.pclean_f90", "test.conf").unwrap();
+    config.finalize().unwrap();
+
+    assert_eq!(config.flow_callbacks[0], "nodupe");
+    assert_eq!(config.flow_callbacks[1], "log");
+    assert_eq!(config.flow_callbacks[2], "retry");
+    assert_eq!(config.flow_callbacks[3], "filter.fdelay");
+    assert_eq!(config.flow_callbacks[4], "filter.pclean_f90");
+}
+
 

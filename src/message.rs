@@ -222,7 +222,7 @@ impl Message {
     }
 
     pub fn parse_v02_time(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-        // v02 time is usually YYYYMMDDHHMMSS.sss
+        // v02/Sarracenia time is usually YYYYMMDDHHMMSS.sss or YYYYMMDDTHHMMSS.ffffff
         if s.len() < 14 { return None; }
         let year = s[0..4].parse().ok()?;
         let month = s[4..6].parse().ok()?;
@@ -230,8 +230,9 @@ impl Message {
         let hour = s[8..10].parse().ok()?;
         let min = s[10..12].parse().ok()?;
         let sec = s[12..14].parse().ok()?;
-        let milli = if s.len() > 15 && s.get(14..15) == Some(".") {
-            s[15..].parse::<u32>().ok().unwrap_or(0)
+        let nanos = if s.len() > 15 && s.get(14..15) == Some(".") {
+            let frac_str = &s[14..];
+            frac_str.parse::<f64>().map(|f| (f * 1_000_000_000.0) as i64).unwrap_or(0)
         } else {
             0
         };
@@ -239,7 +240,7 @@ impl Message {
         use chrono::TimeZone;
         chrono::Utc.with_ymd_and_hms(year, month, day, hour, min, sec)
             .single()
-            .map(|dt| dt + chrono::Duration::milliseconds(milli as i64))
+            .map(|dt| dt + chrono::Duration::nanoseconds(nanos))
     }
 }
 

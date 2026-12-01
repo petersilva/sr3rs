@@ -68,9 +68,14 @@ impl PostFormat for V02 {
             msg.fields.insert(k.clone(), v.clone());
         }
 
-        if let Some(dt) = Message::parse_v02_time(pub_time_str) {
-            msg.pub_time = dt;
-        }
+        let dt = match Message::parse_timestr(pub_time_str) {
+            Some(dt) => dt,
+            None => {
+                log::error!("v02: failed to decode pubTime '{}', rejecting message", pub_time_str);
+                return None;
+            }
+        };
+        msg.pub_time = dt;
 
         //msg.delete_on_post.insert("subtopic".to_string(), serde_json::to_string(&rel_path.split('/').collect::<Vec<&str>>()).unwrap_or_default());
         msg.fields.insert("to_clusters".to_string(), "ALL".to_string());

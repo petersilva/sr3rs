@@ -1529,20 +1529,28 @@ impl Config {
             }
         }
 
+        if self.retry_ttl == 0.0 {
+            if let Some(exp) = self.expire {
+                self.retry_ttl = exp;
+            }
+        }
+
         if self.nodupe_ttl > 0 && !self.flow_callbacks.iter().any(|c| c == "nodupe" || c.starts_with("nodupe.")) {
             self.flow_callbacks.insert(0, "nodupe".to_string());
         }
 
+        let nodupe_pos = self.flow_callbacks.iter().position(|c| c == "nodupe" || c.starts_with("nodupe."));
+        let insert_idx = nodupe_pos.map(|i| i + 1).unwrap_or(0);
+
         if !self.flow_callbacks.iter().any(|c| c == "log" || c.ends_with(".Log")) {
-            if let Some(pos) = self.flow_callbacks.iter().position(|c| c == "retry") {
-                self.flow_callbacks.insert(pos, "log".to_string());
-            } else {
-                self.flow_callbacks.push("log".to_string());
-            }
+            self.flow_callbacks.insert(insert_idx, "log".to_string());
         }
 
+        let log_pos = self.flow_callbacks.iter().position(|c| c == "log" || c.ends_with(".Log"));
+        let retry_idx = log_pos.map(|i| i + 1).unwrap_or(insert_idx);
+
         if !self.flow_callbacks.iter().any(|c| c == "retry" || c.ends_with(".Retry")) {
-            self.flow_callbacks.push("retry".to_string());
+            self.flow_callbacks.insert(retry_idx, "retry".to_string());
         }
 
         Ok(())

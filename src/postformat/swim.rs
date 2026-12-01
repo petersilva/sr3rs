@@ -45,12 +45,15 @@ impl PostFormat for Swim {
         msg.delete_on_post.insert("local_offset".to_string(), "0".to_string());
         
         if let Some(pubtime) = headers.get("properties.pubtime") {
-            let clean_time = pubtime.replace("-", "").replace(":", "").replace("Z", ".00").replace("T", "");
-            if let Some(dt) = Message::parse_v02_time(&clean_time) {
+            if let Some(dt) = Message::parse_timestr(pubtime) {
                 msg.pub_time = dt;
+            } else {
+                log::error!("SWIM: failed to decode properties.pubtime '{}', rejecting message", pubtime);
+                return None;
             }
         } else {
-            log::error!("SWIM message missing mandatory properties.pubtime");
+            log::error!("SWIM: missing mandatory properties.pubtime, rejecting message");
+            return None;
         }
 
         let mut i = 0;

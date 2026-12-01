@@ -42,6 +42,7 @@ impl PostFormat for V03 {
 
         let mut msg = Message::new("", "");
         msg.delete_on_post.insert("format".to_string(), "v03".to_string());
+        let mut parsed_pub_time = None;
 
         if let Some(obj) = value.as_object() {
             for (k, v) in obj {
@@ -50,9 +51,15 @@ impl PostFormat for V03 {
                     "relPath" => msg.rel_path = v.as_str().unwrap_or("").to_string(),
                     "pubTime" => {
                         if let Some(s) = v.as_str() {
-                            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
-                                msg.pub_time = dt.with_timezone(&chrono::Utc);
+                            if let Some(dt) = Message::parse_timestr(s) {
+                                parsed_pub_time = Some(dt);
+                            } else {
+                                log::error!("v03: failed to decode pubTime '{}', rejecting message", s);
+                                return None;
                             }
+                        } else {
+                            log::error!("v03: pubTime field is not a string, rejecting message");
+                            return None;
                         }
                     }
                     "identity" => {
@@ -92,6 +99,15 @@ impl PostFormat for V03 {
                 }
             }
         }
+
+        let pub_time = match parsed_pub_time {
+            Some(dt) => dt,
+            None => {
+                log::error!("v03: missing mandatory pubTime in message, rejecting");
+                return None;
+            }
+        };
+        msg.pub_time = pub_time;
 
         if let Some(ret_path) = msg.fields.remove("retPath") {
             msg.fields.insert("retrievePath".to_string(), ret_path);
@@ -154,7 +170,7 @@ impl PostFormat for V03 {
         let mut body_map = serde_json::Map::new();
         body_map.insert("baseUrl".to_string(), serde_json::Value::String(msg.base_url.clone()));
         body_map.insert("relPath".to_string(), serde_json::Value::String(msg.rel_path.clone()));
-        body_map.insert("pubTime".to_string(), serde_json::Value::String(msg.pub_time.to_rfc3339()));
+        body_map.insert("pubTime".to_string(), serde_json::Value::String(msg.pub_time.format("%Y%m%dT%H%M%S.%f").to_string()));
 
         if !msg.identity.is_empty() {
             let mut identity_map = serde_json::Map::new();
@@ -194,5 +210,22 @@ impl PostFormat for V03 {
         headers.insert("topic".to_string(), topic);
 
         Some((raw_body, headers, self.content_type().to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_v03_pub_time_preservation() {
+        let json_body = r#"{"baseUrl":"file:/","relPath":"test/file.txt","pubTime":"20261201T122500.123456"}"#;
+        let plugin = V03;
+        let msg = plugin.import_mine(json_body.as_bytes(), &HashMap::new(), &serde_json::Value::Null).unwrap();
+        
+        assert_eq!(msg.pub_time.format("%Y%m%dT%H%M%S").to_string(), "20261201T122500");
+
+        let (exported_body, _, _) = plugin.export_mine(&msg, &serde_json::Value::Null).unwrap();
+        assert!(exported_body.contains("20261201T122500"));
     }
 }

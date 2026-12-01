@@ -50,6 +50,19 @@ impl SimpleDiskQueue {
         res
     }
 
+    pub fn retain<F>(&mut self, mut f: F) -> usize
+    where
+        F: FnMut(&Message) -> bool,
+    {
+        let initial_len = self.queue.len();
+        self.queue.retain(|m| f(m));
+        let removed = initial_len - self.queue.len();
+        if removed > 0 {
+            self.save();
+        }
+        removed
+    }
+
     fn load(&mut self) {
         if let Ok(content) = std::fs::read_to_string(&self.path) {
             if let Ok(msgs) = serde_json::from_str::<Vec<Message>>(&content) {
@@ -205,6 +218,27 @@ impl FlowCB for RetryPlugin {
         if dl_rotated > 0 || post_rotated > 0 {
             ::log::info!("RetryPlugin housekeeping: rotated pending retries into active queue. dl={}, post={}", dl_rotated, post_rotated);
         }
+
+        // Purge expired messages from all queues
+        if self.retry_ttl > 0.0 {
+            let mut purged = 0;
+            if let Some(q) = self.download_retry.lock().unwrap().as_mut() {
+                purged += q.retain(|m| !self.is_expired(m));
+            }
+            if let Some(q) = self.pending_download_retry.lock().unwrap().as_mut() {
+                purged += q.retain(|m| !self.is_expired(m));
+            }
+            if let Some(q) = self.post_retry.lock().unwrap().as_mut() {
+                purged += q.retain(|m| !self.is_expired(m));
+            }
+            if let Some(q) = self.pending_post_retry.lock().unwrap().as_mut() {
+                purged += q.retain(|m| !self.is_expired(m));
+            }
+            if purged > 0 {
+                ::log::info!("RetryPlugin housekeeping: purged {} expired messages (retry_ttl={:.1}s)", purged, self.retry_ttl);
+            }
+        }
+
         Ok(())
     }
 
@@ -230,7 +264,18 @@ impl FlowCB for RetryPlugin {
             if qty > 0 {
                 let msgs = dl_queue.get(qty);
                 if !msgs.is_empty() {
-                    wl.incoming.extend(msgs);
+                    let mut valid_msgs = Vec::with_capacity(msgs.len());
+                    for m in msgs {
+                        if self.is_expired(&m) {
+                            let age = (chrono::Utc::now() - m.pub_time).num_milliseconds() as f64 / 1000.0;
+                            ::log::info!("RetryPlugin: dropping expired message from download retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
+                        } else {
+                            valid_msgs.push(m);
+                        }
+                    }
+                    if !valid_msgs.is_empty() {
+                        wl.incoming.extend(valid_msgs);
+                    }
                 }
             }
         }
@@ -263,7 +308,18 @@ impl FlowCB for RetryPlugin {
 
             let msgs = dl_queue.get(qty);
             if !msgs.is_empty() {
-                wl.incoming.extend(msgs);
+                let mut valid_msgs = Vec::with_capacity(msgs.len());
+                for m in msgs {
+                    if self.is_expired(&m) {
+                        let age = (chrono::Utc::now() - m.pub_time).num_milliseconds() as f64 / 1000.0;
+                        ::log::info!("RetryPlugin: dropping expired message from download retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
+                    } else {
+                        valid_msgs.push(m);
+                    }
+                }
+                if !valid_msgs.is_empty() {
+                    wl.incoming.extend(valid_msgs);
+                }
             }
         }
         Ok(())
@@ -330,8 +386,19 @@ impl FlowCB for RetryPlugin {
 
             let msgs = post_queue.get(qty);
             if !msgs.is_empty() {
-                ::log::debug!("loading from post retry: qty={} ... got: {}", qty, msgs.len());
-                wl.ok.extend(msgs);
+                let mut valid_msgs = Vec::with_capacity(msgs.len());
+                for m in msgs {
+                    if self.is_expired(&m) {
+                        let age = (chrono::Utc::now() - m.pub_time).num_milliseconds() as f64 / 1000.0;
+                        ::log::info!("RetryPlugin: dropping expired message from post retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
+                    } else {
+                        valid_msgs.push(m);
+                    }
+                }
+                if !valid_msgs.is_empty() {
+                    ::log::debug!("loading from post retry: qty={} ... got: {}", qty, valid_msgs.len());
+                    wl.ok.extend(valid_msgs);
+                }
             }
         }
         Ok(())
@@ -497,6 +564,34 @@ mod tests {
         plugin.after_accept(&mut wl2).await.unwrap();
         assert_eq!(wl2.incoming.len(), 1);
         assert_eq!(wl2.incoming[0].ack_id, None);
+
+        plugin.on_stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_retry_ttl_from_expire_and_purging() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut config = Config::new();
+        config.host_dir = Some(temp_dir.path().to_string_lossy().to_string());
+        config.component = "shovel".to_string();
+        config.configname = Some("test_retry_ttl".to_string());
+        config.expire = Some(10.0); // 10 seconds expire
+        config.finalize().unwrap();
+
+        assert_eq!(config.retry_ttl, 10.0);
+
+        let mut plugin = RetryPlugin::new(&config);
+        plugin.on_start().await.unwrap();
+
+        let mut wl = Worklist::new();
+        let mut msg_expired = Message::new("http://example.com", "expired.txt");
+        msg_expired.pub_time = chrono::Utc::now() - chrono::Duration::seconds(20); // 20s old > 10s TTL
+        wl.failed.push(msg_expired);
+
+        // after_work checks is_expired and drops it immediately
+        plugin.after_work(&mut wl).await.unwrap();
+        assert_eq!(wl.failed.len(), 1); // Gave up messages returned to failed
+        assert_eq!(wl.rejected.len(), 0); // Not queued for retry
 
         plugin.on_stop().await.unwrap();
     }
