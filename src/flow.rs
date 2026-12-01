@@ -161,20 +161,32 @@ pub trait Flow: Send + Sync {
         let dest_dir = crate::config::variable_expansion::expand_variables(&raw_dest_dir, &vars);
         let mut rel_path = msg.rel_path.clone();
 
-        if let Some(strip_val) = msg.delete_on_post.get("_strip") {
+        if let Some(strip_val) = msg.delete_on_post.get("_strip").cloned() {
             if let Ok(n) = strip_val.parse::<usize>() {
                 if n > 0 {
                     let parts: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
                     if parts.len() > n {
                         rel_path = parts[n..].join("/");
                     }
+                    for f in ["rename", "move", "link", "hlink"] {
+                        if let Some(target) = msg.file_operation.get_mut(f) {
+                            let f_parts: Vec<&str> = target.split('/').filter(|s| !s.is_empty()).collect();
+                            if f_parts.len() > n {
+                                *target = f_parts[n..].join("/");
+                            }
+                        }
+                    }
                 }
             } else {
                 let pattern = strip_val.trim_start_matches('/');
-                if let Ok(re) = regex::Regex::new(pattern) {
+                let re_opt = regex::Regex::new(pattern).or_else(|_| regex::Regex::new(&strip_val)).ok();
+                if let Some(re) = re_opt {
                     rel_path = re.replace(&rel_path, "").trim_start_matches('/').to_string();
-                } else if let Ok(re) = regex::Regex::new(strip_val) {
-                    rel_path = re.replace(&rel_path, "").trim_start_matches('/').to_string();
+                    for f in ["rename", "move", "link", "hlink"] {
+                        if let Some(target) = msg.file_operation.get_mut(f) {
+                            *target = re.replace(target, "").trim_start_matches('/').to_string();
+                        }
+                    }
                 } else {
                     ::log::warn!("Invalid strip value: {}", strip_val);
                 }
@@ -466,8 +478,11 @@ pub trait Flow: Send + Sync {
                 if let Some(src_path_str) = m.file_operation.get("rename").or_else(|| m.file_operation.get("move")).cloned() {
                     let old_file = if std::path::Path::new(&src_path_str).is_absolute() {
                         std::path::PathBuf::from(&src_path_str)
-                    } else {
+                    } else if mirror {
                         dest_dir.join(&src_path_str)
+                    } else {
+                        let fname = std::path::Path::new(&src_path_str).file_name().unwrap_or_else(|| std::ffi::OsStr::new(""));
+                        dest_dir.join(fname)
                     };
 
                     if let Some(parent) = local_file.parent() {
@@ -490,8 +505,11 @@ pub trait Flow: Send + Sync {
                 if let Some(target_str) = m.file_operation.get("link").or_else(|| m.file_operation.get("hlink")).cloned() {
                     let target_file = if std::path::Path::new(&target_str).is_absolute() {
                         std::path::PathBuf::from(&target_str)
-                    } else {
+                    } else if mirror {
                         dest_dir.join(&target_str)
+                    } else {
+                        let fname = std::path::Path::new(&target_str).file_name().unwrap_or_else(|| std::ffi::OsStr::new(""));
+                        dest_dir.join(fname)
                     };
 
                     if let Some(parent) = local_file.parent() {
