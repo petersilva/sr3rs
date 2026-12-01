@@ -401,11 +401,13 @@ impl eframe::App for MyApp {
                  self.offset += response.drag_delta();
             }
 
-            // Handle zooming
-            let scroll_delta = ctx.input(|i| i.smooth_scroll_delta.y);
-            if scroll_delta != 0.0 {
-                let zoom_factor = (scroll_delta * 0.001).exp();
-                self.zoom *= zoom_factor;
+            // Handle zooming only when hovering over the graph background panel
+            if response.hovered() {
+                let scroll_delta = ctx.input(|i| i.smooth_scroll_delta.y);
+                if scroll_delta != 0.0 {
+                    let zoom_factor = (scroll_delta * 0.001).exp();
+                    self.zoom *= zoom_factor;
+                }
             }
 
             let to_screen = |pos: egui::Pos2| {
@@ -709,5 +711,80 @@ impl eframe::App for MyApp {
                 // Web refresh not fully implemented in this turn.
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DummyBackend;
+
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    impl IoBackend for DummyBackend {
+        async fn load_configs(&self) -> Vec<ConfigInfo> {
+            vec![
+                ConfigInfo {
+                    name: "test_node".to_string(),
+                    component: "subscribe".to_string(),
+                    exchange: "ex_test".to_string(),
+                    post_exchanges: vec!["ex_post".to_string()],
+                    file_path: "/tmp/test.conf".to_string(),
+                    subtopics: vec!["v02.#".to_string()],
+                    state: "run".to_string(),
+                }
+            ]
+        }
+        async fn read_file(&self, _path: &str) -> Result<String, String> {
+            Ok("test content".to_string())
+        }
+        async fn write_file(&self, _path: &str, _content: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn load_positions(&self) -> HashMap<String, (f32, f32)> {
+            HashMap::new()
+        }
+        async fn save_positions(&self, _positions: HashMap<String, (f32, f32)>) -> Result<(), String> {
+            Ok(())
+        }
+        async fn execute_action(&self, _action: &str, _target: &str) -> Result<String, String> {
+            Ok("ok".to_string())
+        }
+    }
+
+    #[test]
+    fn test_myapp_initialization_and_build_graph() {
+        let backend = Arc::new(DummyBackend);
+        let mut app = MyApp::new(backend.clone());
+        assert_eq!(app.zoom, 1.0);
+        assert!(app.editing_path.is_none());
+
+        let configs = vec![ConfigInfo {
+            name: "n1".to_string(),
+            component: "subscribe".to_string(),
+            exchange: "ex1".to_string(),
+            post_exchanges: vec!["ex2".to_string()],
+            file_path: "/tmp/n1.conf".to_string(),
+            subtopics: vec!["#".to_string()],
+            state: "run".to_string(),
+        }];
+        let mut positions = HashMap::new();
+        positions.insert("n1".to_string(), (50.0, 50.0));
+
+        app.build_graph(configs, positions);
+        assert_eq!(app.nodes.len(), 1);
+        assert_eq!(app.nodes[0].pos, egui::pos2(50.0, 50.0));
+    }
+
+    #[test]
+    fn test_editing_path_toggle() {
+        let backend = Arc::new(DummyBackend);
+        let mut app = MyApp::new(backend);
+        app.editing_path = Some("/tmp/n1.conf".to_string());
+        app.editing_content = "key = val".to_string();
+
+        assert_eq!(app.editing_path.as_deref(), Some("/tmp/n1.conf"));
+        assert_eq!(app.editing_content, "key = val");
     }
 }
