@@ -219,7 +219,14 @@ impl FlowCB for RetryPlugin {
                 return Ok(());
             }
 
-            let qty = (self.batch_size / 2).saturating_sub(wl.incoming.len());
+            let qty = if self.batch_size > 2 {
+                (self.batch_size / 2).saturating_sub(wl.incoming.len())
+            } else if wl.incoming.len() < self.batch_size {
+                self.batch_size - wl.incoming.len()
+            } else {
+                0
+            };
+
             if qty > 0 {
                 let msgs = dl_queue.get(qty);
                 if !msgs.is_empty() {
@@ -241,7 +248,14 @@ impl FlowCB for RetryPlugin {
                 return Ok(());
             }
 
-            let qty = (self.batch_size / 2).saturating_sub(wl.incoming.len());
+            let qty = if self.batch_size > 2 {
+                (self.batch_size / 2).saturating_sub(wl.incoming.len())
+            } else if wl.incoming.len() < self.batch_size {
+                self.batch_size - wl.incoming.len()
+            } else {
+                0
+            };
+
             if qty == 0 {
                 ::log::info!("{} messages to process, too busy to retry", wl.incoming.len());
                 return Ok(());
@@ -406,6 +420,40 @@ mod tests {
         plugin.after_accept(&mut wl2).await.unwrap();
         assert_eq!(wl2.incoming.len(), 1);
         assert_eq!(wl2.incoming[0].rel_path, "file.txt");
+
+        plugin.on_stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_retry_plugin_small_batch_size() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut config = Config::new();
+        config.host_dir = Some(temp_dir.path().to_string_lossy().to_string());
+        config.component = "shovel".to_string();
+        config.configname = Some("test_small_batch".to_string());
+        config.batch = 1; // small batch size (e.g. prefetch 1)
+        config.retry_count_max = 5;
+
+        let mut plugin = RetryPlugin::new(&config);
+        plugin.on_start().await.unwrap();
+
+        let mut wl = Worklist::new();
+        let msg = Message::new("http://example.com", "file_small_batch.txt");
+        wl.failed.push(msg);
+
+        // after_work puts failed message into pending queue
+        plugin.after_work(&mut wl).await.unwrap();
+        assert_eq!(wl.rejected.len(), 1);
+        assert_eq!(wl.failed.len(), 0);
+
+        // Rotate pending to active via housekeeping
+        plugin.on_housekeeping().await.unwrap();
+
+        // after_accept should pull the message even with batch=1 when incoming is empty
+        let mut wl2 = Worklist::new();
+        plugin.after_accept(&mut wl2).await.unwrap();
+        assert_eq!(wl2.incoming.len(), 1);
+        assert_eq!(wl2.incoming[0].rel_path, "file_small_batch.txt");
 
         plugin.on_stop().await.unwrap();
     }

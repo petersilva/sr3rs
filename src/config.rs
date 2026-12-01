@@ -1541,6 +1541,10 @@ impl Config {
             }
         }
 
+        if !self.flow_callbacks.iter().any(|c| c == "retry" || c.ends_with(".Retry")) {
+            self.flow_callbacks.push("retry".to_string());
+        }
+
         Ok(())
     }
 
