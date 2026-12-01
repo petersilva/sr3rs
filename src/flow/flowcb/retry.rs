@@ -293,7 +293,11 @@ impl FlowCB for RetryPlugin {
                 let mut pending_guard = self.pending_download_retry.lock().unwrap();
                 if let Some(pending) = pending_guard.as_mut() {
                     ::log::debug!("putting {} messages into pending download retry queue", to_retry.len());
-                    pending.put_ref(&to_retry);
+                    let mut disk_copies = to_retry.clone();
+                    for m in &mut disk_copies {
+                        m.ack_id = None;
+                    }
+                    pending.put_ref(&disk_copies);
                 }
                 // Once persisted, we move them to rejected so they get ACKed but not POSTed.
                 // They are no longer in 'failed' for this cycle, because they are 'handled' by retry.
@@ -356,7 +360,11 @@ impl FlowCB for RetryPlugin {
             if !to_retry.is_empty() {
                 let mut pending_guard = self.pending_post_retry.lock().unwrap();
                 if let Some(pending) = pending_guard.as_mut() {
-                    pending.put_ref(&to_retry);
+                    let mut disk_copies = to_retry.clone();
+                    for m in &mut disk_copies {
+                        m.ack_id = None;
+                    }
+                    pending.put_ref(&disk_copies);
                 }
                 // For post failures, they are already "after_work", so moving to rejected is fine for ACKing.
                 wl.rejected.extend(to_retry);
@@ -454,6 +462,41 @@ mod tests {
         plugin.after_accept(&mut wl2).await.unwrap();
         assert_eq!(wl2.incoming.len(), 1);
         assert_eq!(wl2.incoming[0].rel_path, "file_small_batch.txt");
+
+        plugin.on_stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_retry_plugin_clears_ack_id_on_disk() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut config = Config::new();
+        config.host_dir = Some(temp_dir.path().to_string_lossy().to_string());
+        config.component = "shovel".to_string();
+        config.configname = Some("test_ack_id".to_string());
+        config.retry_count_max = 5;
+
+        let mut plugin = RetryPlugin::new(&config);
+        plugin.on_start().await.unwrap();
+
+        let mut wl = Worklist::new();
+        let mut msg = Message::new("http://example.com", "file_ack.txt");
+        msg.ack_id = Some("conn_123:42".to_string());
+        wl.failed.push(msg);
+
+        // 1. after_work puts failed message into pending queue
+        plugin.after_work(&mut wl).await.unwrap();
+        // Original in rejected retains ack_id for initial ACK to RabbitMQ
+        assert_eq!(wl.rejected.len(), 1);
+        assert_eq!(wl.rejected[0].ack_id, Some("conn_123:42".to_string()));
+
+        // 2. Rotate pending to active queue via housekeeping
+        plugin.on_housekeeping().await.unwrap();
+
+        // 3. Retried message loaded into incoming must have ack_id == None
+        let mut wl2 = Worklist::new();
+        plugin.after_accept(&mut wl2).await.unwrap();
+        assert_eq!(wl2.incoming.len(), 1);
+        assert_eq!(wl2.incoming[0].ack_id, None);
 
         plugin.on_stop().await.unwrap();
     }
