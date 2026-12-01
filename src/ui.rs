@@ -230,25 +230,31 @@ impl IoBackend for WebBackend {
 
 use std::sync::Arc;
 
+pub struct OpenEditor {
+    pub file_path: String,
+    pub content: String,
+    pub node_name: String,
+    pub node_component: String,
+    pub log_lines: Vec<String>,
+    pub last_log_fetch_time: f64,
+    pub save_status: Option<String>,
+    pub is_open: bool,
+}
+
 pub struct MyApp {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
     pub zoom: f32,
     pub offset: egui::Vec2,
-    pub editing_path: Option<String>,
-    pub editing_content: String,
-    pub editing_node_name: Option<String>,
-    pub editing_node_component: Option<String>,
-    pub log_lines: Vec<String>,
-    pub last_log_fetch_time: f64,
+    pub open_editors: HashMap<String, OpenEditor>,
     pub save_status: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub backend: Arc<dyn IoBackend + Send + Sync>,
     #[cfg(target_arch = "wasm32")]
     pub backend: Arc<dyn IoBackend>,
-    pub async_load_result: Arc<std::sync::Mutex<Option<Result<(String, String), String>>>>,
+    pub async_load_result: Arc<std::sync::Mutex<Option<Result<(String, String, String, String), String>>>>,
     pub async_save_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
-    pub async_log_result: Arc<std::sync::Mutex<Option<Result<Vec<String>, String>>>>,
+    pub async_log_result: Arc<std::sync::Mutex<Option<Result<(String, Vec<String>), String>>>>,
     pub needs_refresh: bool,
 }
 
@@ -260,12 +266,7 @@ impl MyApp {
             edges: Vec::new(),
             zoom: 1.0,
             offset: egui::Vec2::ZERO,
-            editing_path: None,
-            editing_content: String::new(),
-            editing_node_name: None,
-            editing_node_component: None,
-            log_lines: Vec::new(),
-            last_log_fetch_time: -100.0,
+            open_editors: HashMap::new(),
             save_status: None,
             backend,
             async_load_result: Arc::new(std::sync::Mutex::new(None)),
@@ -282,12 +283,7 @@ impl MyApp {
             edges: Vec::new(),
             zoom: 1.0,
             offset: egui::Vec2::ZERO,
-            editing_path: None,
-            editing_content: String::new(),
-            editing_node_name: None,
-            editing_node_component: None,
-            log_lines: Vec::new(),
-            last_log_fetch_time: -100.0,
+            open_editors: HashMap::new(),
             save_status: None,
             backend,
             async_load_result: Arc::new(std::sync::Mutex::new(None)),
@@ -297,11 +293,15 @@ impl MyApp {
         }
     }
 
-    pub fn fetch_logs(&mut self, _ctx: &egui::Context) {
-        let (name, comp) = match (&self.editing_node_name, &self.editing_node_component) {
-            (Some(n), Some(c)) => (n.clone(), c.clone()),
-            _ => return,
+    pub fn fetch_logs_for(&mut self, file_path: &str, _ctx: &egui::Context) {
+        let editor = match self.open_editors.get(file_path) {
+            Some(ed) => ed,
+            None => return,
         };
+
+        let name = editor.node_name.clone();
+        let comp = editor.node_component.clone();
+        let path_key = file_path.to_string();
 
         let log_path = crate::config::paths::get_log_filename(None, &comp, Some(&name), 1);
         let path_str = log_path.to_string_lossy().to_string();
@@ -325,7 +325,9 @@ impl MyApp {
                     vec![format!("(No log file found at {})", path_str)]
                 }
             };
-            self.log_lines = lines;
+            if let Some(ed) = self.open_editors.get_mut(&path_key) {
+                ed.log_lines = lines;
+            }
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -340,12 +342,12 @@ impl MyApp {
                             l = l[l.len() - 200..].to_vec();
                         }
                         if l.is_empty() {
-                            Ok(vec!["(Log file is empty)".to_string()])
+                            Ok((path_key.clone(), vec!["(Log file is empty)".to_string()]))
                         } else {
-                            Ok(l)
+                            Ok((path_key.clone(), l))
                         }
                     }
-                    Err(_) => Ok(vec![format!("(No log file found at {})", path_str)]),
+                    Err(_) => Ok((path_key.clone(), vec![format!("(No log file found at {})", path_str)])),
                 };
                 if let Ok(mut guard) = log_res.lock() {
                     *guard = Some(res);
@@ -414,17 +416,29 @@ impl MyApp {
 
 impl eframe::App for MyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if let Ok(mut guard) = self.async_load_result.lock() {
-            if let Some(res) = guard.take() {
-                match res {
-                    Ok((path, content)) => {
-                        self.editing_path = Some(path);
-                        self.editing_content = content;
-                        self.save_status = None;
-                    }
-                    Err(e) => {
-                        self.save_status = Some(format!("Failed to read file: {}", e));
-                    }
+        let loaded = if let Ok(mut guard) = self.async_load_result.lock() {
+            guard.take()
+        } else {
+            None
+        };
+        if let Some(res) = loaded {
+            match res {
+                Ok((path, content, name, comp)) => {
+                    let editor = OpenEditor {
+                        file_path: path.clone(),
+                        content,
+                        node_name: name,
+                        node_component: comp,
+                        log_lines: Vec::new(),
+                        last_log_fetch_time: -100.0,
+                        save_status: None,
+                        is_open: true,
+                    };
+                    self.open_editors.insert(path.clone(), editor);
+                    self.fetch_logs_for(&path, ctx);
+                }
+                Err(e) => {
+                    self.save_status = Some(format!("Failed to read file: {}", e));
                 }
             }
         }
@@ -446,8 +460,10 @@ impl eframe::App for MyApp {
 
         if let Ok(mut guard) = self.async_log_result.lock() {
             if let Some(res) = guard.take() {
-                if let Ok(lines) = res {
-                    self.log_lines = lines;
+                if let Ok((path, lines)) = res {
+                    if let Some(ed) = self.open_editors.get_mut(&path) {
+                        ed.log_lines = lines;
+                    }
                 }
             }
         }
@@ -585,32 +601,39 @@ impl eframe::App for MyApp {
                     let _comp = node.info.component.clone();
                     let _backend = self.backend.clone();
                     
-                    self.editing_node_name = Some(_name);
-                    self.editing_node_component = Some(_comp);
-                    self.log_lines.clear();
-                    self.last_log_fetch_time = -100.0;
-                    
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        if let Ok(content) = pollster::block_on(_backend.read_file(&_path)) {
-                            self.editing_content = content;
-                            self.editing_path = Some(_path);
-                            self.save_status = None;
-                        }
-                    }
-                    
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        self.save_status = Some("Loading...".to_string());
-                        let loader = self.async_load_result.clone();
-                        let ctx_clone = ctx.clone();
-                        wasm_bindgen_futures::spawn_local(async move {
-                            let res = _backend.read_file(&_path).await;
-                            if let Ok(mut guard) = loader.lock() {
-                                *guard = Some(res.map(|c| (_path, c)));
+                    if let Some(editor) = self.open_editors.get_mut(&_path) {
+                        editor.is_open = true;
+                    } else {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            if let Ok(content) = pollster::block_on(_backend.read_file(&_path)) {
+                                let editor = OpenEditor {
+                                    file_path: _path.clone(),
+                                    content,
+                                    node_name: _name,
+                                    node_component: _comp,
+                                    log_lines: Vec::new(),
+                                    last_log_fetch_time: -100.0,
+                                    save_status: None,
+                                    is_open: true,
+                                };
+                                self.open_editors.insert(_path, editor);
                             }
-                            ctx_clone.request_repaint();
-                        });
+                        }
+                        
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            self.save_status = Some("Loading...".to_string());
+                            let loader = self.async_load_result.clone();
+                            let ctx_clone = ctx.clone();
+                            wasm_bindgen_futures::spawn_local(async move {
+                                let res = _backend.read_file(&_path).await;
+                                if let Ok(mut guard) = loader.lock() {
+                                    *guard = Some(res.map(|c| (_path, c, _name, _comp)));
+                                }
+                                ctx_clone.request_repaint();
+                            });
+                        }
                     }
                 }
 
@@ -724,43 +747,65 @@ impl eframe::App for MyApp {
             }
         }
 
-        if let Some(path) = &self.editing_path.clone() {
-            let mut is_open = true;
-            let node_name = self.editing_node_name.clone().unwrap_or_default();
-            let is_running = self.nodes.iter().any(|n| n.info.name == node_name && (n.info.state == "run" || n.info.state == "wVip"));
+        let now_time = ctx.input(|i| i.time);
+        let mut paths_to_fetch = Vec::new();
+        let mut any_running = false;
 
-            let now_time = ctx.input(|i| i.time);
-            if self.last_log_fetch_time < 0.0 || (is_running && now_time - self.last_log_fetch_time >= 0.5) {
-                self.last_log_fetch_time = now_time;
-                self.fetch_logs(ctx);
+        for (path, editor) in &mut self.open_editors {
+            if !editor.is_open {
+                continue;
             }
+            let is_running = self.nodes.iter().any(|n| n.info.name == editor.node_name && (n.info.state == "run" || n.info.state == "wVip"));
             if is_running {
-                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                any_running = true;
             }
 
-            egui::Window::new(format!("Editing: {}", path))
+            if editor.last_log_fetch_time < 0.0 || (is_running && now_time - editor.last_log_fetch_time >= 0.5) {
+                editor.last_log_fetch_time = now_time;
+                paths_to_fetch.push(path.clone());
+            }
+        }
+
+        for path in paths_to_fetch {
+            self.fetch_logs_for(&path, ctx);
+        }
+
+        if any_running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+
+        for (_path, editor) in &mut self.open_editors {
+            if !editor.is_open {
+                continue;
+            }
+            let is_running = self.nodes.iter().any(|n| n.info.name == editor.node_name && (n.info.state == "run" || n.info.state == "wVip"));
+
+            let mut is_open = editor.is_open;
+            egui::Window::new(format!("Editing: {}", editor.node_name))
+                .id(egui::Id::new(&editor.file_path))
                 .open(&mut is_open)
+                .constrain(false)
                 .resizable(true)
                 .default_size([700.0, 550.0])
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         if ui.button("Save").clicked() {
-                            let path_str = path.clone();
-                            let content_str = self.editing_content.clone();
+                            let path_str = editor.file_path.clone();
+                            let content_str = editor.content.clone();
                             let backend = self.backend.clone();
                             
                             #[cfg(not(target_arch = "wasm32"))]
                             {
                                 if let Err(e) = pollster::block_on(backend.write_file(&path_str, &content_str)) {
-                                    self.save_status = Some(format!("Error saving: {}", e));
+                                    editor.save_status = Some(format!("Error saving: {}", e));
                                 } else {
-                                    self.save_status = Some("Saved successfully!".to_string());
+                                    editor.save_status = Some("Saved successfully!".to_string());
                                 }
                             }
                             
                             #[cfg(target_arch = "wasm32")]
                             {
-                                self.save_status = Some("Saving...".to_string());
+                                editor.save_status = Some("Saving...".to_string());
                                 let saver = self.async_save_result.clone();
                                 let ctx_clone = ctx.clone();
                                 wasm_bindgen_futures::spawn_local(async move {
@@ -773,12 +818,10 @@ impl eframe::App for MyApp {
                             }
                         }
                         if ui.button("Close").clicked() {
-                            self.editing_path = None;
-                            self.editing_node_name = None;
-                            self.editing_node_component = None;
-                            self.log_lines.clear();
+                            editor.is_open = false;
                         }
-                        if let Some(status) = &self.save_status {
+                        ui.label(egui::RichText::new(format!("File: {}", editor.file_path)).color(egui::Color32::DARK_GRAY));
+                        if let Some(status) = &editor.save_status {
                             ui.label(status);
                         }
                     });
@@ -790,11 +833,11 @@ impl eframe::App for MyApp {
                     // Top Pane: Configuration File
                     ui.label(egui::RichText::new("Configuration File:").strong());
                     egui::ScrollArea::vertical()
-                        .id_source("config_editor_scroll")
+                        .id_source(format!("config_editor_scroll_{}", editor.file_path))
                         .max_height(pane_height)
                         .show(ui, |ui| {
                             ui.add(
-                                egui::TextEdit::multiline(&mut self.editing_content)
+                                egui::TextEdit::multiline(&mut editor.content)
                                     .font(egui::TextStyle::Monospace)
                                     .desired_width(f32::INFINITY),
                             );
@@ -811,19 +854,19 @@ impl eframe::App for MyApp {
                             ui.label(egui::RichText::new("Stopped").color(egui::Color32::GRAY));
                         }
                         if ui.button("Refresh Log").clicked() {
-                            self.fetch_logs(ctx);
+                            editor.last_log_fetch_time = -100.0;
                         }
                     });
 
                     egui::ScrollArea::vertical()
-                        .id_source("log_tail_scroll")
+                        .id_source(format!("log_tail_scroll_{}", editor.file_path))
                         .stick_to_bottom(true)
                         .max_height(pane_height)
                         .show(ui, |ui| {
-                            if self.log_lines.is_empty() {
+                            if editor.log_lines.is_empty() {
                                 ui.label(egui::RichText::new("(No log content)").italics().color(egui::Color32::GRAY));
                             } else {
-                                let mut log_str = self.log_lines.join("\n");
+                                let mut log_str = editor.log_lines.join("\n");
                                 ui.add(
                                     egui::TextEdit::multiline(&mut log_str)
                                         .font(egui::TextStyle::Monospace)
@@ -833,14 +876,11 @@ impl eframe::App for MyApp {
                             }
                         });
                 });
-                
-            if !is_open {
-                self.editing_path = None;
-                self.editing_node_name = None;
-                self.editing_node_component = None;
-                self.log_lines.clear();
-            }
+
+            editor.is_open = is_open;
         }
+
+        self.open_editors.retain(|_, ed| ed.is_open);
         
         if self.needs_refresh {
             self.needs_refresh = false;
@@ -907,7 +947,7 @@ mod tests {
         let backend = Arc::new(DummyBackend);
         let mut app = MyApp::new(backend.clone());
         assert_eq!(app.zoom, 1.0);
-        assert!(app.editing_path.is_none());
+        assert!(app.open_editors.is_empty());
 
         let configs = vec![ConfigInfo {
             name: "n1".to_string(),
@@ -927,14 +967,38 @@ mod tests {
     }
 
     #[test]
-    fn test_editing_path_toggle() {
+    fn test_multiple_open_editors() {
         let backend = Arc::new(DummyBackend);
         let mut app = MyApp::new(backend);
-        app.editing_path = Some("/tmp/n1.conf".to_string());
-        app.editing_content = "key = val".to_string();
 
-        assert_eq!(app.editing_path.as_deref(), Some("/tmp/n1.conf"));
-        assert_eq!(app.editing_content, "key = val");
+        let ed1 = OpenEditor {
+            file_path: "/tmp/n1.conf".to_string(),
+            content: "key1 = val1".to_string(),
+            node_name: "n1".to_string(),
+            node_component: "subscribe".to_string(),
+            log_lines: Vec::new(),
+            last_log_fetch_time: -100.0,
+            save_status: None,
+            is_open: true,
+        };
+
+        let ed2 = OpenEditor {
+            file_path: "/tmp/n2.conf".to_string(),
+            content: "key2 = val2".to_string(),
+            node_name: "n2".to_string(),
+            node_component: "sender".to_string(),
+            log_lines: Vec::new(),
+            last_log_fetch_time: -100.0,
+            save_status: None,
+            is_open: true,
+        };
+
+        app.open_editors.insert(ed1.file_path.clone(), ed1);
+        app.open_editors.insert(ed2.file_path.clone(), ed2);
+
+        assert_eq!(app.open_editors.len(), 2);
+        assert!(app.open_editors.get("/tmp/n1.conf").unwrap().is_open);
+        assert!(app.open_editors.get("/tmp/n2.conf").unwrap().is_open);
     }
 
     #[test]
@@ -958,15 +1022,26 @@ mod tests {
         }
 
         let mut app = MyApp::new(Arc::new(LogBackend));
-        app.editing_node_name = Some("test_node".to_string());
-        app.editing_node_component = Some("subscribe".to_string());
+        let file_path = "/tmp/test.conf".to_string();
+        let ed = OpenEditor {
+            file_path: file_path.clone(),
+            content: "test".to_string(),
+            node_name: "test_node".to_string(),
+            node_component: "subscribe".to_string(),
+            log_lines: Vec::new(),
+            last_log_fetch_time: -100.0,
+            save_status: None,
+            is_open: true,
+        };
+        app.open_editors.insert(file_path.clone(), ed);
 
         let ctx = egui::Context::default();
-        app.fetch_logs(&ctx);
+        app.fetch_logs_for(&file_path, &ctx);
 
+        let ed_updated = app.open_editors.get(&file_path).unwrap();
         // Max log lines is 200, so older lines 1..100 expired
-        assert_eq!(app.log_lines.len(), 200);
-        assert_eq!(app.log_lines.first().unwrap(), "log line 101");
-        assert_eq!(app.log_lines.last().unwrap(), "log line 300");
+        assert_eq!(ed_updated.log_lines.len(), 200);
+        assert_eq!(ed_updated.log_lines.first().unwrap(), "log line 101");
+        assert_eq!(ed_updated.log_lines.last().unwrap(), "log line 300");
     }
 }
