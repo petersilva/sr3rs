@@ -40,6 +40,7 @@ impl PyWrapperPlugin {
 
             path.call_method1("append", ("/home/peter/Sarracenia/sr3",))?;
             path.call_method1("append", ("/home/peter/Sarracenia/sr3/sarracenia",))?;
+            path.call_method1("append", ("/home/peter/Sarracenia/sr3/sarracenia/flowcb",))?;
             path.call_method1("append", (".",))?;
 
             let (module_name, class_name) = if !factory_path.contains('.') {
@@ -111,6 +112,8 @@ class MockConfig:
             setattr(self, k, v)
         if 'post_baseDir' not in kwargs:
             setattr(self, 'post_baseDir', None)
+        if 'logFormat' not in kwargs:
+            setattr(self, 'logFormat', '%(asctime)s [%(levelname)s] %(message)s')
 
     def add_option(self, name, kind, default=None, *args):
         if name in self._options_map:
@@ -167,7 +170,7 @@ class MockConfig:
         let dict = PyDict::new(py);
         dict.set_item("baseUrl", &msg.base_url)?;
         dict.set_item("relPath", &msg.rel_path)?;
-        dict.set_item("pubTime", msg.pub_time.to_rfc3339())?;
+        dict.set_item("pubTime", msg.pub_time.format("%Y%m%dT%H%M%S.%f").to_string())?;
         if let Some(ack_id) = &msg.ack_id {
             dict.set_item("ack_id", ack_id)?;
         }
@@ -228,7 +231,13 @@ class MockConfig:
         
         for (k, v) in dict.iter() {
             let k_str: String = k.extract()?;
-            if k_str != "baseUrl" && k_str != "relPath" && k_str != "ack_id" && k_str != "fileOp" && k_str != "identity" {
+            if k_str == "pubTime" {
+                if let Ok(v_str) = v.extract::<String>() {
+                    if let Some(dt) = Message::parse_timestr(&v_str) {
+                        msg.pub_time = dt;
+                    }
+                }
+            } else if k_str != "baseUrl" && k_str != "relPath" && k_str != "ack_id" && k_str != "fileOp" && k_str != "identity" {
                 if let Ok(v_str) = v.extract::<String>() {
                     if k_str.starts_with("new_") || k_str.starts_with("_") {
                         msg.delete_on_post.insert(k_str, v_str);
@@ -305,7 +314,15 @@ impl FlowCB for PyWrapperPlugin {
                 py_wl.setattr("failed", temp_plugin.vec_to_py_list(py, &failed)?)?;
 
                 if instance_clone.as_ref(py).hasattr("after_accept")? {
-                    instance_clone.call_method1(py, "after_accept", (py_wl,))?;
+                    if let Err(e) = instance_clone.call_method1(py, "after_accept", (py_wl,)) {
+                        let tb = py.import("traceback")
+                            .and_then(|m| m.call_method1("format_exception", (&e,)))
+                            .and_then(|res| res.extract::<Vec<String>>())
+                            .map(|lines| lines.join(""))
+                            .unwrap_or_else(|_| format!("{:?}", e));
+                        eprintln!("Python after_accept exception:\n{}", tb);
+                        return Err(e);
+                    }
                 }
 
                 let ret_incoming = temp_plugin.py_list_to_vec(py_wl.getattr("incoming")?)?;

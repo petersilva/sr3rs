@@ -213,6 +213,14 @@ impl Message {
         }
     }
 
+    pub fn parse_timestr(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+            return Some(dt.with_timezone(&chrono::Utc));
+        }
+        let clean = s.replace('T', "").replace('-', "").replace(':', "").replace('Z', "");
+        Self::parse_v02_time(&clean)
+    }
+
     pub fn parse_v02_time(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         // v02 time is usually YYYYMMDDHHMMSS.sss
         if s.len() < 14 { return None; }
