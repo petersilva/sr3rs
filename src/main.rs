@@ -171,7 +171,7 @@ async fn declare_rabbitmq_user(admin_broker: &sr3rs::broker::Broker, username: &
     let admin_user = admin_broker.url.username();
     let admin_pass = admin_broker.url.password().unwrap_or("");
 
-    log::info!("Declaring user {} with role {} on broker {}", username, role, admin_broker.redacted());
+    sr3rs::info!("Declaring user {} with role {} on broker {}", username, role, admin_broker.redacted());
 
     // 1. Put user
     let user_url = format!("{}/api/users/{}", base_url, username);
@@ -257,7 +257,7 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
         if let Err(e) = std::fs::remove_file(&subscriptions_json) {
             log::error!("Failed to remove {}: {}", subscriptions_json.display(), e);
         } else {
-            log::info!("Removed {}", subscriptions_json.display());
+            sr3rs::info!("Removed {}", subscriptions_json.display());
         }
     }
 
@@ -266,7 +266,7 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
         if let Err(e) = std::fs::remove_file(&dot_state_json) {
             log::error!("Failed to remove {}: {}", dot_state_json.display(), e);
         } else {
-            log::info!("Removed {}", dot_state_json.display());
+            sr3rs::info!("Removed {}", dot_state_json.display());
         }
     }
 
@@ -412,7 +412,7 @@ async fn main() -> Result<()> {
             let token_clone = token.clone();
             tokio::spawn(async move {
                 tokio::signal::ctrl_c().await.expect("Failed to listen for ctrl_c");
-                log::info!("Ctrl+C received, shutting down gracefully...");
+                sr3rs::info!("Ctrl+C received, shutting down gracefully...");
                 token_clone.cancel();
             });
 
@@ -458,7 +458,7 @@ async fn main() -> Result<()> {
                 // Skip interactive components for start command unless sleep > 0
                 let is_interactive = (comp == "post" || comp == "cpost") && config.sleep <= 0.0;
                 if is_interactive {
-                    log::info!("Skipping start for interactive component: {} ({})", comp, config_file);
+                    sr3rs::info!("Skipping start for interactive component: {} ({})", comp, config_file);
                     continue;
                 }
 
@@ -975,7 +975,7 @@ async fn main() -> Result<()> {
 
             // Phase 4: Declare Users if requested
             if cli.users {
-                log::info!("Phase 4: Declaring users...");
+                sr3rs::info!("Phase 4: Declaring users...");
                 for (username, host, role) in &unique_users {
                     if let Some(admin_broker) = admins.get(host) {
                         let dummy_url = format!("amqp://{}@{}/", username, host);
@@ -994,10 +994,10 @@ async fn main() -> Result<()> {
             }
 
             // Phase 5: Declare Admin Exchanges
-            log::info!("Phase 5: Declaring admin exchanges...");
+            sr3rs::info!("Phase 5: Declaring admin exchanges...");
             for (exchange, host) in &unique_exchanges {
                  if let Some(broker) = admins.get(host) {
-                     log::info!("Declaring admin exchange {} on {}", exchange, host);
+                     sr3rs::info!("Declaring admin exchange {} on {}", exchange, host);
                      if let Ok(mut moth) = sr3rs::moth::MothFactory::new(broker, false).await {
                          if let Err(e) = moth.declare_exchange(exchange, "topic").await {
                              log::error!("Failed to declare admin exchange {}: {}", exchange, e);
@@ -1008,7 +1008,7 @@ async fn main() -> Result<()> {
             }
 
             // Phase 6: Declare flow exchanges for all configs
-            log::info!("Phase 6: Declaring flow exchanges...");
+            sr3rs::info!("Phase 6: Declaring flow exchanges...");
             let mut flows: Vec<(String, String, Box<dyn Flow>)> = Vec::new();
 
             for config_file in &configs {
@@ -1030,7 +1030,7 @@ async fn main() -> Result<()> {
             }
 
             // Phase 7: Declare queues and bindings for all configs
-            log::info!("Phase 7: Declaring queues and bindings...");
+            sr3rs::info!("Phase 7: Declaring queues and bindings...");
             for (config_file, _component, mut flow) in flows {
                 // Save state first so that queue name persistence happens even if bindings fail
                 if let Err(e) = flow.config().save_state() {
@@ -1054,7 +1054,7 @@ async fn main() -> Result<()> {
                 anyhow::bail!("sr3rs_ui binary not found at {}. Please build it with 'cargo build --bin sr3rs_ui'", ui_exe.display());
             }
 
-            log::info!("Starting UI: {}", ui_exe.display());
+            sr3rs::info!("Starting UI: {}", ui_exe.display());
             let mut cmd = Command::new(ui_exe);
             if let Some(ref cd) = cli.config_dir {
                 cmd.arg("--configDir").arg(cd);
@@ -1064,8 +1064,8 @@ async fn main() -> Result<()> {
         }
         Commands::WebUi { port } => {
             setup_logging(log_level, None)?;
-            log::info!("Starting Web UI server on port {}", port);
-            log::info!("Open http://localhost:{} in your browser", port);
+            sr3rs::info!("Starting Web UI server on port {}", port);
+            sr3rs::info!("Open http://localhost:{} in your browser", port);
 
             // Serve the 'dist' directory for static files (Wasm, HTML, JS)
             let serve_dir = tower_http::services::ServeDir::new("dist")
@@ -1121,7 +1121,7 @@ async fn main() -> Result<()> {
                             }
                         }
                         if has_pending {
-                            log::info!("pending files/retries waiting: looping...");
+                            sr3rs::info!("pending files/retries waiting: looping...");
                             let _ = flow.housekeeping().await;
                             tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
                             continue;
@@ -1131,7 +1131,7 @@ async fn main() -> Result<()> {
                     total_announced += batch_count;
                 }
                 flow.shutdown().await?;
-                log::info!("Successfully announced {} files (out of {} found) using {}.", total_announced, total_found, config_file);
+                sr3rs::info!("Successfully announced {} files (out of {} found) using {}.", total_announced, total_found, config_file);
             }
         }
         Commands::Remove { config_patterns, danger_will_robinson } => {
@@ -1145,14 +1145,14 @@ async fn main() -> Result<()> {
             }
 
             for config_file in configs {
-                log::info!("Cleaning up and removing configuration: {}", config_file);
+                sr3rs::info!("Cleaning up and removing configuration: {}", config_file);
                 let state_dir = cleanup_config(&config_file).await;
 
                 if std::path::Path::new(&config_file).exists() {
                     if let Err(e) = std::fs::remove_file(&config_file) {
                         log::error!("Failed to remove configuration file {}: {}", config_file, e);
                     } else {
-                        log::info!("Removed configuration file {}", config_file);
+                        sr3rs::info!("Removed configuration file {}", config_file);
                     }
                 }
 
@@ -1161,7 +1161,7 @@ async fn main() -> Result<()> {
                         if let Err(e) = std::fs::remove_dir_all(&state_dir) {
                             log::error!("Failed to remove state directory {}: {}", state_dir.display(), e);
                         } else {
-                            log::info!("Removed state directory {}", state_dir.display());
+                            sr3rs::info!("Removed state directory {}", state_dir.display());
                         }
                     }
                 }
@@ -1182,7 +1182,7 @@ async fn main() -> Result<()> {
             let pid_file = paths::get_pid_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), instance);
 
             sr3rs::utils::setup_logging_with_perm(log_level, Some(log_file.clone()), config.perm_log)?;
-            log::info!("Instance {} starting. Log: {}, PID: {}", instance, log_file.display(), std::process::id());
+            sr3rs::info!("Instance {} starting. Log: {}, PID: {}", instance, log_file.display(), std::process::id());
 
             if let Some(parent) = pid_file.parent() { std::fs::create_dir_all(parent)?; }
             let mut f = std::fs::File::create(&pid_file)?;
@@ -1197,7 +1197,7 @@ async fn main() -> Result<()> {
                     _ = tokio::signal::ctrl_c() => {},
                     _ = sigterm.recv() => {},
                 }
-                log::info!("Shutdown signal received, shutting down instance {}...", instance);
+                sr3rs::info!("Shutdown signal received, shutting down instance {}...", instance);
                 token_clone.cancel();
             });
 

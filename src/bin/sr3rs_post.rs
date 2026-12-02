@@ -87,7 +87,7 @@ async fn main() -> Result<()> {
         config_obj.post_paths = all_files.iter().map(PathBuf::from).collect();
 
         if let Err(e) = config_obj.save_state() {
-            log::warn!("Failed to save state for {}: {}", config_file, e);
+            sr3rs::warn!("Failed to save state for {}: {}", config_file, e);
         }
 
         let mut flow = SubscribeFlow::new(config_obj.clone());
@@ -113,12 +113,12 @@ async fn main() -> Result<()> {
         };
 
         let run_res = if is_daemon {
-            log::info!("sleep > 0.0 ({}s): running as continuous watcher for {}.", config_obj.sleep, config_file);
+            sr3rs::info!("sleep > 0.0 ({}s): running as continuous watcher for {}.", config_obj.sleep, config_file);
             let token = tokio_util::sync::CancellationToken::new();
             let token_clone = token.clone();
             tokio::spawn(async move {
                 let _ = tokio::signal::ctrl_c().await;
-                log::info!("Ctrl+C received, shutting down gracefully...");
+                sr3rs::info!("Ctrl+C received, shutting down gracefully...");
                 token_clone.cancel();
             });
 
@@ -139,7 +139,7 @@ async fn main() -> Result<()> {
                                 }
                             }
                             if has_retries {
-                                log::info!("retryEmptyBeforeExit=true: retrying messages left in retry queues...");
+                                sr3rs::info!("retryEmptyBeforeExit=true: retrying messages left in retry queues...");
                                 let _ = flow.housekeeping().await;
                                 tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
                                 continue;
@@ -152,7 +152,7 @@ async fn main() -> Result<()> {
                 }
             };
             if res.is_ok() {
-                log::info!("Successfully announced {} files using {}.", total_count, config_file);
+                sr3rs::info!("Successfully announced {} files using {}.", total_count, config_file);
             }
             let _ = flow.shutdown().await;
             res

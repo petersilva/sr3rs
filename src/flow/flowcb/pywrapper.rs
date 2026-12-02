@@ -18,7 +18,7 @@ fn rust_log(level: u32, target: String, msg: String) {
         30 => crate::warn!(target: &target, "{}", msg),
         20 => crate::info!(target: &target, "{}", msg),
         10 => crate::debug!(target: &target, "{}", msg),
-        _ => ::log::trace!(target: &target, "{}", msg),
+        _ => crate::trace!(target: &target, "{}", msg),
     }
 }
 

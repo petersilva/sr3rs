@@ -171,14 +171,14 @@ impl LogPlugin {
         let apc = if tot > 0 { 100.0 * state.msg_count as f64 / tot as f64 } else { 0.0 };
         let rate = if how_long > 0.0 { state.msg_count as f64 / how_long } else { 0.0 };
 
-        log::info!("started: {:.1}s ago, last_housekeeping: {:.1}s ago", 
+        crate::info!("started: {:.1}s ago, last_housekeeping: {:.1}s ago", 
             state.started.elapsed().as_secs_f64(), how_long);
-        log::info!("messages received: {}, accepted: {}, rejected: {}   rate accepted: {:.1}% or {:.1} m/s",
+        crate::info!("messages received: {}, accepted: {}, rejected: {}   rate accepted: {:.1}% or {:.1} m/s",
             tot, state.msg_count, state.reject_count, apc, rate);
-        log::info!("files transferred: {} bytes: {} rate: {:.1} B/s", 
+        crate::info!("files transferred: {} bytes: {} rate: {:.1} B/s", 
             state.transfer_count, state.file_bytes, if how_long > 0.0 { state.file_bytes as f64 / how_long } else { 0.0 });
         if state.msg_count > 0 {
-            log::info!("lag: average: {:.2}, maximum: {:.2}", state.lag_total / state.msg_count as f64, state.lag_max);
+            crate::info!("lag: average: {:.2}, maximum: {:.2}", state.lag_total / state.msg_count as f64, state.lag_max);
         }
     }
 }
@@ -192,7 +192,7 @@ impl FlowCB for LogPlugin {
     async fn on_start(&mut self) -> anyhow::Result<()> {
         if self.log_events.contains("on_start") {
             self.stats();
-            log::info!("starting");
+            crate::info!("starting");
         }
         Ok(())
     }
@@ -200,7 +200,7 @@ impl FlowCB for LogPlugin {
     async fn on_stop(&mut self) -> anyhow::Result<()> {
         if self.log_events.contains("on_stop") {
             self.stats();
-            log::info!("stopping");
+            crate::info!("stopping");
         }
         Ok(())
     }
@@ -214,18 +214,18 @@ impl FlowCB for LogPlugin {
         if self.log_events.contains("reject") {
             for msg in &worklist.rejected {
                 if let Some(ref rep) = msg.report {
-                    log::info!("rejected: {} ({}: {})", self.message_accept_str(msg).trim_end(), rep.code, rep.message);
+                    crate::info!("rejected: {} ({}: {})", self.message_accept_str(msg).trim_end(), rep.code, rep.message);
                 } else if let Some(reject_reason) = msg.delete_on_post.get("reject") {
-                    log::info!("rejected: {} ({})", self.message_accept_str(msg).trim_end(), reject_reason);
+                    crate::info!("rejected: {} ({})", self.message_accept_str(msg).trim_end(), reject_reason);
                 } else {
-                    log::info!("rejected: {}", self.message_accept_str(msg));
+                    crate::info!("rejected: {}", self.message_accept_str(msg));
                 }
             }
         } else if self.log_events.contains("nodupe") {
             for msg in &worklist.rejected {
                 if let Some(ref rep) = msg.report {
                     if rep.code == 304 {
-                        log::info!("{} rejected: {} {}", msg.get_id_str(), rep.code, rep.message);
+                        crate::info!("{} rejected: {} {}", msg.get_id_str(), rep.code, rep.message);
                     }
                 }
             }
@@ -239,7 +239,7 @@ impl FlowCB for LogPlugin {
                 state.lag_max = lag;
             }
             if self.log_events.contains("after_accept") {
-                log::info!("accepted: (lag: {:.2} ) {}", lag, self.message_accept_str(msg));
+                crate::info!("accepted: (lag: {:.2} ) {}", lag, self.message_accept_str(msg));
             }
         }
         Ok(())
@@ -253,18 +253,18 @@ impl FlowCB for LogPlugin {
         if self.log_events.contains("reject") {
             for msg in &worklist.rejected {
                 if let Some(ref rep) = msg.report {
-                    log::info!("rejected: {} ({}: {})", self.message_str(msg).trim_end(), rep.code, rep.message);
+                    crate::info!("rejected: {} ({}: {})", self.message_str(msg).trim_end(), rep.code, rep.message);
                 } else if let Some(reject_reason) = msg.delete_on_post.get("reject") {
-                    log::info!("rejected: {} ({})", self.message_str(msg).trim_end(), reject_reason);
+                    crate::info!("rejected: {} ({})", self.message_str(msg).trim_end(), reject_reason);
                 } else {
-                    log::info!("rejected: {}", self.message_str(msg));
+                    crate::info!("rejected: {}", self.message_str(msg));
                 }
             }
         } else if self.log_events.contains("nodupe") {
             for msg in &worklist.rejected {
                 if let Some(ref rep) = msg.report {
                     if rep.code == 304 {
-                        log::info!("{} rejected: {} {}", msg.get_id_str(), rep.code, rep.message);
+                        crate::info!("{} rejected: {} {}", msg.get_id_str(), rep.code, rep.message);
                     }
                 }
             }
@@ -288,7 +288,7 @@ impl FlowCB for LogPlugin {
                     } else {
                         msg.rel_path.clone()
                     };
-                    log::info!("after_work directory ok: {}", dir_path);
+                    crate::info!("after_work directory ok: {}", dir_path);
                 } else {
                     let verb = if let Some(_target) = msg.file_operation.get("link") {
                         "linked"
@@ -317,7 +317,7 @@ impl FlowCB for LogPlugin {
                         msg.rel_path.clone()
                     };
 
-                    log::info!("after_work {} ok: {} size: {}", verb, file_path, size);
+                    crate::info!("after_work {} ok: {} size: {}", verb, file_path, size);
                 }
             }
         }
@@ -327,7 +327,7 @@ impl FlowCB for LogPlugin {
     async fn on_housekeeping(&self) -> anyhow::Result<()> {
         if self.log_events.contains("on_housekeeping") {
             self.stats();
-            log::debug!("housekeeping");
+            crate::debug!("housekeeping");
         }
         self.reset();
         Ok(())

@@ -35,7 +35,7 @@ impl PollPlugin {
         let entries = match sftp.readdir(base_url, remote_path).await {
             Ok(e) => e,
             Err(e) => {
-                log::warn!("POLL SFTP: Could not list directory {}: {}", remote_path.display(), e);
+                crate::warn!("POLL SFTP: Could not list directory {}: {}", remote_path.display(), e);
                 return Ok(());
             }
         };
@@ -93,14 +93,14 @@ impl FlowCB for PollPlugin {
 
     async fn gather(&mut self, worklist: &mut Worklist) -> anyhow::Result<()> {
         if !self.config.is_active() {
-            log::debug!("POLL: component is passive (no VIP), skipping remote polling.");
+            crate::debug!("POLL: component is passive (no VIP), skipping remote polling.");
             return Ok(());
         }
 
         let poll_url_str = match &self.config.poll_url {
             Some(u) => u.clone(),
             None => {
-                log::warn!("POLL: No pollUrl configured.");
+                crate::warn!("POLL: No pollUrl configured.");
                 return Ok(());
             }
         };
@@ -108,14 +108,14 @@ impl FlowCB for PollPlugin {
         let parsed_url = match url::Url::parse(&poll_url_str) {
             Ok(u) => u,
             Err(e) => {
-                log::error!("POLL: Failed to parse poll_url {}: {}", redact_url(&poll_url_str), e);
+                crate::error!("POLL: Failed to parse poll_url {}: {}", redact_url(&poll_url_str), e);
                 return Ok(());
             }
         };
 
         match parsed_url.scheme() {
             "sftp" => {
-                log::info!("POLL SFTP: Polling {}", redact_url(&poll_url_str));
+                crate::info!("POLL SFTP: Polling {}", redact_url(&poll_url_str));
                 let sftp = SftpTransfer::new(&self.config);
                 
                 let base_url = if let Some(host) = parsed_url.host_str() {
@@ -146,7 +146,7 @@ impl FlowCB for PollPlugin {
                 self.poll_directory_sftp(&sftp, &base_url, &remote_path, worklist).await?;
             }
             scheme => {
-                log::warn!("POLL: Polling scheme '{}' for {} is not natively implemented yet.", scheme, redact_url(&poll_url_str));
+                crate::warn!("POLL: Polling scheme '{}' for {} is not natively implemented yet.", scheme, redact_url(&poll_url_str));
             }
         }
 
