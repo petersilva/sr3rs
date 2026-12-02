@@ -42,7 +42,7 @@ pub fn get_plugin(name: &str, config: &Config) -> Option<Arc<Mutex<dyn FlowCB>>>
             match pywrapper::PyWrapperPlugin::new(name, config) {
                 Ok(plugin) => Some(Arc::new(Mutex::new(plugin))),
                 Err(e) => {
-                    ::log::error!("Failed to load native or Python plugin '{}': {}", name, e);
+                    crate::error!("Failed to load native or Python plugin '{}': {}", name, e);
                     None
                 }
             }

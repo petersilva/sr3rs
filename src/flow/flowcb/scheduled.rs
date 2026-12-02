@@ -104,7 +104,7 @@ impl ScheduledPlugin {
         }
 
         self.appointments.sort();
-        ::log::info!("Scheduled: appointments for {}: {:?}", when, self.appointments);
+        crate::info!("Scheduled: appointments for {}: {:?}", when, self.appointments);
     }
 
     fn calc_next_gather_time(&mut self, last_gather: DateTime<Utc>) {
@@ -113,7 +113,7 @@ impl ScheduledPlugin {
 
         if self.config.scheduled_interval > 0 {
             self.next_gather_time = last_gather + Duration::seconds(self.config.scheduled_interval as i64);
-            ::log::debug!("Scheduled: next gather in {}s, scheduled for {}", self.config.scheduled_interval, self.next_gather_time);
+            crate::debug!("Scheduled: next gather in {}s, scheduled for {}", self.config.scheduled_interval, self.next_gather_time);
         } else if !self.hours.is_empty() || !self.sched_times.is_empty() {
             if self.appointments.is_empty() {
                 // Done for today, move to tomorrow
@@ -124,14 +124,14 @@ impl ScheduledPlugin {
             
             if let Some(&next) = self.appointments.first() {
                 self.next_gather_time = next;
-                ::log::debug!("Scheduled: next gather scheduled for {} from appointments", self.next_gather_time);
+                crate::debug!("Scheduled: next gather scheduled for {} from appointments", self.next_gather_time);
             } else {
                 // Fallback if update_appointments failed to produce anything (should not happen with default hours)
                 self.next_gather_time = last_gather + Duration::seconds(300);
             }
         } else {
             self.next_gather_time = last_gather + Duration::seconds(300);
-            ::log::debug!("Scheduled: default wait 300s, scheduled for {}", self.next_gather_time);
+            crate::debug!("Scheduled: default wait 300s, scheduled for {}", self.next_gather_time);
         }
     }
 
@@ -139,12 +139,12 @@ impl ScheduledPlugin {
         let now = Utc::now();
         if now >= self.next_gather_time {
             let late = (now - self.next_gather_time).num_seconds();
-            ::log::info!("Scheduled: yes, now >= {} ({}s late)", self.next_gather_time, late);
+            crate::info!("Scheduled: yes, now >= {} ({}s late)", self.next_gather_time, late);
             self.calc_next_gather_time(now);
             self.last_gather_time = Some(now);
             true
         } else {
-            ::log::debug!("Scheduled: no, next gather scheduled for {}", self.next_gather_time);
+            crate::debug!("Scheduled: no, next gather scheduled for {}", self.next_gather_time);
             false
         }
     }
@@ -165,7 +165,7 @@ impl FlowCB for ScheduledPlugin {
             for rel_path in &self.config.post_paths {
                 match Message::from_file(std::path::Path::new(rel_path), &self.config, std::path::Path::new(rel_path)) {
                     Ok(msg) => worklist.incoming.push(msg),
-                    Err(e) => ::log::error!("Scheduled: failed to build message for {}: {}", rel_path.to_str().unwrap(), e),
+                    Err(e) => crate::error!("Scheduled: failed to build message for {}: {}", rel_path.to_str().unwrap(), e),
                 }
             }
         }
@@ -173,9 +173,9 @@ impl FlowCB for ScheduledPlugin {
     }
 
     async fn on_housekeeping(&self) -> anyhow::Result<()> {
-        ::log::info!("Scheduled: next gather scheduled for {}", self.next_gather_time);
+        crate::info!("Scheduled: next gather scheduled for {}", self.next_gather_time);
         if !self.appointments.is_empty() {
-            ::log::info!("Scheduled: {} appointments remaining for today", self.appointments.len());
+            crate::info!("Scheduled: {} appointments remaining for today", self.appointments.len());
         }
         Ok(())
     }

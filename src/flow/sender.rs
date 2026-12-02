@@ -363,7 +363,7 @@ impl Flow for SenderFlow {
                 };
 
                 if m.file_operation.contains_key("directory") {
-                    ::log::info!("WORK: remote directory creation requested for {}", remote_full_path);
+                    crate::info!("WORK: remote directory creation requested for {}", remote_full_path);
                     
                     match transfer.mkdir(&remote_full_path).await {
                         Ok(_) => {
@@ -377,7 +377,7 @@ impl Flow for SenderFlow {
                             worklist.ok.push(m);
                         }
                         Err(e) => {
-                            ::log::error!("WORK: failed to create remote directory {}: {}", remote_full_path, e);
+                            crate::error!("WORK: failed to create remote directory {}: {}", remote_full_path, e);
                             worklist.failed.push(m);
                         }
                     }

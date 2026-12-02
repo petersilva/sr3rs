@@ -200,7 +200,7 @@ impl GatherFilePlugin {
 
     fn setup_watcher(&mut self) -> anyhow::Result<()> {
         if self.config.force_polling {
-            ::log::info!("GatherFile: force_polling is True, using periodic scans.");
+            crate::info!("GatherFile: force_polling is True, using periodic scans.");
             return Ok(());
         }
 
@@ -220,7 +220,7 @@ impl GatherFilePlugin {
                         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any => {
                             for path in event.paths {
                                 if let Err(e) = tx_clone.try_send(Ok(path)) {
-                                    ::log::warn!("GatherFile: watcher event dropped (channel full): {}", e);
+                                    crate::warn!("GatherFile: watcher event dropped (channel full): {}", e);
                                 }
                             }
                         }
@@ -239,11 +239,11 @@ impl GatherFilePlugin {
         
         if watch_dir.exists() {
             watcher.watch(&watch_dir, mode)?;
-            ::log::info!("GatherFile: kernel-level watcher active on {}", watch_dir.display());
+            crate::info!("GatherFile: kernel-level watcher active on {}", watch_dir.display());
             self.watcher = Some(watcher);
             self.rx = Some(rx);
         } else {
-            ::log::warn!("GatherFile: directory {} does not exist, cannot start watcher.", watch_dir.display());
+            crate::warn!("GatherFile: directory {} does not exist, cannot start watcher.", watch_dir.display());
         }
 
         Ok(())
@@ -330,7 +330,7 @@ impl FlowCB for GatherFilePlugin {
                         let mut walked = self.walk(p, &base_dir);
                         messages.append(&mut walked);
                      } else {
-                        ::log::warn!("GatherFile: CLI path does not exist: {}", path_str.to_str().unwrap() );
+                        crate::warn!("GatherFile: CLI path does not exist: {}", path_str.to_str().unwrap() );
                      }
                  }
              } else if !self.config.directory.as_os_str().is_empty() && self.config.directory != Path::new(".") {
@@ -341,7 +341,7 @@ impl FlowCB for GatherFilePlugin {
              }
 
              if !self.config.post_on_start && self.config.post_paths.is_empty() {
-                 ::log::info!("GatherFile: initial scan done, ignoring {} existing files (post_on_start is False)", messages.len());
+                 crate::info!("GatherFile: initial scan done, ignoring {} existing files (post_on_start is False)", messages.len());
                  self.initial_scan_done = true;
                  self.primed = true;
                  return Ok(());
@@ -350,7 +350,7 @@ impl FlowCB for GatherFilePlugin {
              self.initial_scan_done = true;
 
              if !messages.is_empty() {
-                 ::log::debug!("GatherFile: adding {} messages to queue", messages.len());
+                 crate::debug!("GatherFile: adding {} messages to queue", messages.len());
                  if messages.len() > batch_size {
                     worklist.incoming.extend(messages.drain(0..batch_size));
                     self.queued_messages.extend(messages);
@@ -390,7 +390,7 @@ impl FlowCB for GatherFilePlugin {
                         }
                     }
                     Ok(Err(e)) => {
-                        ::log::error!("GatherFile: watcher channel error: {}", e);
+                        crate::error!("GatherFile: watcher channel error: {}", e);
                         break;
                     }
                     Err(_) => break, // Empty

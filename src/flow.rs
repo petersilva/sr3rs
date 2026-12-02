@@ -144,12 +144,12 @@ pub trait Flow: Send + Sync {
     /// to from which relative path trees would start.
 
     fn message_adjust_filter(&self, msg: &mut Message ) {
-        ::log::info!("message_adjust_filter START" );
+        crate::info!("message_adjust_filter START" );
         let mirror = msg.delete_on_post.get("_mirror").map(|s| s == "true").unwrap_or(false);
         let raw_dest_dir = msg.delete_on_post.get("_dest_dir").cloned().unwrap_or_else(|| ".".to_string());
         let config = self.config();
 
-        ::log::info!(" raw_dest_dir: {:?} mirror: {:?} sendTo: {:?}", raw_dest_dir, mirror, config.send_to);
+        crate::info!(" raw_dest_dir: {:?} mirror: {:?} sendTo: {:?}", raw_dest_dir, mirror, config.send_to);
         let mut vars = config.options.clone();
         for (k, v) in &msg.fields {
             vars.insert(k.clone(), v.clone());
@@ -188,12 +188,12 @@ pub trait Flow: Send + Sync {
                         }
                     }
                 } else {
-                    ::log::warn!("Invalid strip value: {}", strip_val);
+                    crate::warn!("Invalid strip value: {}", strip_val);
                 }
             }
         }
 
-        ::log::info!("initial dest_dir: {:?} mirror: {:?}, rel_path: {:?}", dest_dir, mirror, rel_path);
+        crate::info!("initial dest_dir: {:?} mirror: {:?}, rel_path: {:?}", dest_dir, mirror, rel_path);
 
         let clean_rel = rel_path.trim_start_matches('/');
         let clean_dest = dest_dir.trim_start_matches('/');
@@ -214,7 +214,7 @@ pub trait Flow: Send + Sync {
             ("".to_string(), parts.last().unwrap_or(&"").to_string())
         };
 
-        ::log::info!("2nd raw_dest_dir: {:?} mirror: {:?}, dir_parts: {:?}, filename: {:?}", raw_dest_dir, mirror, dir_parts, filename);
+        crate::info!("2nd raw_dest_dir: {:?} mirror: {:?}, dir_parts: {:?}, filename: {:?}", raw_dest_dir, mirror, dir_parts, filename);
         if (mirror || is_dir_msg) && !dir_parts.is_empty() {
             if !new_dir.is_empty() && new_dir != "." {
                 if !new_dir.ends_with('/') { 
@@ -229,7 +229,7 @@ pub trait Flow: Send + Sync {
         msg.delete_on_post.insert("new_file".to_string(), filename.to_string());
 
 
-        ::log::info!(" new_dir: {:?}, filename: {:?}", new_dir, filename);
+        crate::info!(" new_dir: {:?}, filename: {:?}", new_dir, filename);
 
         let new_full_path = if new_dir.is_empty() || new_dir == "." {
              PathBuf::from(&filename)
@@ -248,8 +248,8 @@ pub trait Flow: Send + Sync {
             }
         }
 
-        ::log::info!(" post_base_dir: {:?}, new_full_path: {:?}, rel_path: {:?}", config.post_base_dir, new_full_path, msg.rel_path);
-        ::log::info!("message_adjust_filter END" );
+        crate::info!(" post_base_dir: {:?}, new_full_path: {:?}, rel_path: {:?}", config.post_base_dir, new_full_path, msg.rel_path);
+        crate::info!("message_adjust_filter END" );
 
     }
 
@@ -322,7 +322,7 @@ pub trait Flow: Send + Sync {
 
         for mut msg in filtered_incoming { // this loop is updateFieldsAccepted from python...
             self.message_adjust_filter(&mut msg);
-            ::log::debug!("updatedFields for Accepted message : {:?} ", msg);
+            crate::debug!("updatedFields for Accepted message : {:?} ", msg);
             final_incoming.push(msg);
         }
         worklist.incoming = final_incoming;
@@ -346,7 +346,7 @@ pub trait Flow: Send + Sync {
     }
 
     async fn accept(&self, _worklist: &mut Worklist) -> anyhow::Result<()> { 
-        ::log::info!("AcCepting!? " );
+        crate::info!("AcCepting!? " );
         Ok(()) 
     }
 
@@ -355,7 +355,7 @@ pub trait Flow: Send + Sync {
         if !config.download {
             let mut count = 0;
             for m in worklist.incoming.drain(..) {
-                ::log::debug!("WORK: download disabled, skipping {}", m.rel_path);
+                crate::debug!("WORK: download disabled, skipping {}", m.rel_path);
                 worklist.ok.push(m);
                 count += 1;
             }
@@ -376,7 +376,7 @@ pub trait Flow: Send + Sync {
             let scheme = match url::Url::parse(&m.base_url) {
                 Ok(u) => u.scheme().to_string(),
                 Err(_) => {
-                    ::log::error!("WORK: invalid base_url: {}", redact_url(&m.base_url));
+                    crate::error!("WORK: invalid base_url: {}", redact_url(&m.base_url));
                     worklist.failed.push(m);
                     failed_count += 1;
                     continue;
@@ -423,7 +423,7 @@ pub trait Flow: Send + Sync {
 
                     match std::fs::create_dir_all(&local_file) {
                         Ok(_) => {
-                            ::log::info!("WORK: created directory {}", local_file.display());
+                            crate::info!("WORK: created directory {}", local_file.display());
                             #[cfg(unix)]
                             {
                                 if let Some(mode_str) = m.fields.get("mode") {
@@ -448,7 +448,7 @@ pub trait Flow: Send + Sync {
                             ok_count += 1;
                         }
                         Err(e) => {
-                            ::log::error!("WORK: failed to create directory {}: {}", local_file.display(), e);
+                            crate::error!("WORK: failed to create directory {}: {}", local_file.display(), e);
                             worklist.failed.push(m);
                             failed_count += 1;
                         }
@@ -467,7 +467,7 @@ pub trait Flow: Send + Sync {
                     } else if local_file.exists() {
                         let _ = std::fs::remove_file(&local_file);
                     }
-                    ::log::info!("WORK: removed local file/dir {}", local_file.display());
+                    crate::info!("WORK: removed local file/dir {}", local_file.display());
                     m.set_report(201, "removed".to_string());
                     worklist.ok.push(m);
                     ok_count += 1;
@@ -491,9 +491,9 @@ pub trait Flow: Send + Sync {
 
                     if old_file.exists() {
                         let _ = std::fs::rename(&old_file, &local_file);
-                        ::log::info!("WORK: renamed {} to {}", old_file.display(), local_file.display());
+                        crate::info!("WORK: renamed {} to {}", old_file.display(), local_file.display());
                     } else {
-                        ::log::info!("WORK: rename source {} not found locally for {}, accepting", old_file.display(), local_file.display());
+                        crate::info!("WORK: rename source {} not found locally for {}, accepting", old_file.display(), local_file.display());
                     }
                     m.set_report(201, "renamed".to_string());
                     worklist.ok.push(m);
@@ -533,13 +533,13 @@ pub trait Flow: Send + Sync {
                     }
 
                     if linked {
-                        ::log::info!("WORK: linked {} -> {}", local_file.display(), target_file.display());
+                        crate::info!("WORK: linked {} -> {}", local_file.display(), target_file.display());
                         m.set_report(201, "linked".to_string());
                         worklist.ok.push(m);
                         ok_count += 1;
                         continue;
                     } else if !is_hlink {
-                        ::log::info!("WORK: link creation failed for {}, accepting", local_file.display());
+                        crate::info!("WORK: link creation failed for {}, accepting", local_file.display());
                         m.set_report(201, "linked (failed)".to_string());
                         worklist.ok.push(m);
                         ok_count += 1;
@@ -573,7 +573,7 @@ pub trait Flow: Send + Sync {
 
                     match std::fs::write(&local_file, &bytes) {
                         Ok(_) => {
-                            ::log::info!("WORK: written from message ok: {} ({} bytes)", local_file.display(), bytes.len());
+                            crate::info!("WORK: written from message ok: {} ({} bytes)", local_file.display(), bytes.len());
                             m.fields.insert("size".to_string(), bytes.len().to_string());
                             set_local_file_attributes(&local_file, &m, config);
                             worklist.ok.push(m);
@@ -581,7 +581,7 @@ pub trait Flow: Send + Sync {
                             bytes_in += bytes.len() as u64;
                         }
                         Err(e) => {
-                            ::log::error!("WORK: failed to write content to {}: {}", local_file.display(), e);
+                            crate::error!("WORK: failed to write content to {}: {}", local_file.display(), e);
                             worklist.failed.push(m);
                             failed_count += 1;
                         }
@@ -641,7 +641,7 @@ pub trait Flow: Send + Sync {
                             if let Some(local_val) = local_val {
                                 if &local_val == remote_val {
                                     let reason = format!("same checksum {}", local_file.display());
-                                    ::log::info!("WORK: file {} already exists with same checksum, rejecting download", local_file.display());
+                                    crate::info!("WORK: file {} already exists with same checksum, rejecting download", local_file.display());
                                     m.set_report(304, reason);
                                     worklist.rejected.push(m);
                                     rejected_count += 1;
@@ -673,7 +673,7 @@ pub trait Flow: Send + Sync {
                 if let Some(res) = cb_handled {
                     match res {
                         Ok((cb_name, size)) => {
-                            ::log::info!("WORK: ({}) downloaded {} to {} ({} bytes)", cb_name, m.rel_path, local_file.display(), size);
+                            crate::info!("WORK: ({}) downloaded {} to {} ({} bytes)", cb_name, m.rel_path, local_file.display(), size);
                             m.fields.insert("size".to_string(), size.to_string());
                             set_local_file_attributes(&local_file, &m, config);
                             worklist.ok.push(m);
@@ -681,7 +681,7 @@ pub trait Flow: Send + Sync {
                             bytes_in += size as u64;
                         }
                         Err((cb_name, e)) => {
-                            ::log::error!("WORK: {} download failed for {}: {}", cb_name, m.rel_path, e);
+                            crate::error!("WORK: {} download failed for {}: {}", cb_name, m.rel_path, e);
                             worklist.failed.push(m);
                             failed_count += 1;
                         }
@@ -699,7 +699,7 @@ pub trait Flow: Send + Sync {
                         }
                         Err(e) => {
                             if attempt < attempts {
-                                ::log::warn!("WORK: download attempt {}/{} failed for {}: {}. Retrying...", attempt, attempts, m.rel_path, e);
+                                crate::warn!("WORK: download attempt {}/{} failed for {}: {}. Retrying...", attempt, attempts, m.rel_path, e);
                                 tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
                             } else {
                                 transfer_res = Some(Err(e));
@@ -710,7 +710,7 @@ pub trait Flow: Send + Sync {
 
                 match transfer_res.unwrap() {
                     Ok(size) => {
-                        ::log::info!("WORK: downloaded {} to {} ({} bytes)", m.rel_path, local_file.display(), size);
+                        crate::info!("WORK: downloaded {} to {} ({} bytes)", m.rel_path, local_file.display(), size);
                         m.fields.insert("size".to_string(), size.to_string());
                         set_local_file_attributes(&local_file, &m, config);
                         worklist.ok.push(m);
@@ -718,7 +718,7 @@ pub trait Flow: Send + Sync {
                         bytes_in += size as u64;
                     }
                     Err(e) => {
-                        ::log::error!("WORK: download failed after {} attempts for {}: {}", attempts, m.rel_path, e);
+                        crate::error!("WORK: download failed after {} attempts for {}: {}", attempts, m.rel_path, e);
                         for cb_mutex in self.callbacks() {
                             let cb = cb_mutex.lock().await;
                             let _ = cb.on_work_failed(&m).await;
@@ -728,7 +728,7 @@ pub trait Flow: Send + Sync {
                     }
                 }
             } else {
-                ::log::error!("WORK: unsupported protocol: {}", scheme);
+                crate::error!("WORK: unsupported protocol: {}", scheme);
                 worklist.failed.push(m);
                 failed_count += 1;
             }
@@ -748,15 +748,15 @@ pub trait Flow: Send + Sync {
 
     fn message_adjust_post(&self, m: &mut Message, p: &crate::config::publisher::Publisher ) {
 
-        ::log::info!("message_adjust_post START" );
-        ::log::info!("message_adjust_post publisher p: {:?}", p );
+        crate::info!("message_adjust_post START" );
+        crate::info!("message_adjust_post publisher p: {:?}", p );
 
-        ::log::info!("message_adjust_post new_dir: {:?} new_file: {:?}",  m.delete_on_post.get("new_dir").unwrap(), m.delete_on_post.get("new_file").unwrap() );
+        crate::info!("message_adjust_post new_dir: {:?} new_file: {:?}",  m.delete_on_post.get("new_dir").unwrap(), m.delete_on_post.get("new_file").unwrap() );
 
         let new_dir = match m.delete_on_post.get("new_dir") {
                 Some(v) => v,
                 None => {
-                    ::log::error!("missing new_dir");
+                    crate::error!("missing new_dir");
                     return;
                 }
             };
@@ -764,15 +764,15 @@ pub trait Flow: Send + Sync {
         let new_file = match m.delete_on_post.get("new_file") {
                 Some(v) => v,
                 None => {
-                    ::log::error!("missing new_file");
+                    crate::error!("missing new_file");
                     return;
                 }
             };
 
         let new_full_path = PathBuf::from(new_dir).join(new_file);
 
-        ::log::info!("message_adjust_post new_full_path: {:?}", new_full_path );
-        ::log::info!("message_adjust_post post_base_url: {:?}, post_base_dir: {:?}", p.base_url, p.base_dir );
+        crate::info!("message_adjust_post new_full_path: {:?}", new_full_path );
+        crate::info!("message_adjust_post post_base_url: {:?}, post_base_dir: {:?}", p.base_url, p.base_dir );
 
 
         if let Some(base_dir) = &p.base_dir {
@@ -781,7 +781,7 @@ pub trait Flow: Send + Sync {
                     m.rel_path = new_rel_path.to_string_lossy().into_owned();
                 }
                 Err(_) => {
-                   ::log::warn!("strip_prefix failed");
+                   crate::warn!("strip_prefix failed");
                 }
             }
         }
@@ -794,13 +794,13 @@ pub trait Flow: Send + Sync {
         }
 
         // deferred: convert to windows backslashes in path.
-        ::log::info!("message_adjust_post new_rel_path: {:?}", m.rel_path );
-        ::log::info!("message_adjust_post END" );
+        crate::info!("message_adjust_post new_rel_path: {:?}", m.rel_path );
+        crate::info!("message_adjust_post END" );
     }
 
     async fn post(&self, worklist: &mut Worklist) -> anyhow::Result<()> {
         if !self.config().is_active() {
-            ::log::debug!("POST: component is passive, skipping post.");
+            crate::debug!("POST: component is passive, skipping post.");
             return Ok(());
         }
 
@@ -826,7 +826,7 @@ pub trait Flow: Send + Sync {
 
         for m in worklist.ok.drain(..) {
             if config.component == "poll" && m.delete_on_post.contains_key("_gathered_from_mq") {
-                ::log::debug!("POST: message came from MQ loopback subscription, skipping re-post: {}", m.rel_path);
+                crate::debug!("POST: message came from MQ loopback subscription, skipping re-post: {}", m.rel_path);
                 next_ok.push(m);
                 continue;
             }
@@ -841,7 +841,7 @@ pub trait Flow: Send + Sync {
                 *last = std::time::Instant::now();
             }
 
-            ::log::info!("flow posting message: rel_path: \"{}\" {:?}", m.rel_path, m);
+            crate::info!("flow posting message: rel_path: \"{}\" {:?}", m.rel_path, m);
             let mut failed_indices = Vec::new();
             for (idx, pub_mutex) in publishers.iter().enumerate() {
                 // Clone the message for each publisher to avoid cross-contamination of modifications
@@ -850,7 +850,7 @@ pub trait Flow: Send + Sync {
                 self.message_adjust_post( &mut m_copy, &self.config().publishers[idx] );
                 let mut p = pub_mutex.lock().await;
                 if let Err(e) = p.publish_mut(&m_copy).await {
-                    ::log::error!("POST: failed to publish to {}: {}", redact_url(&p.broker.redacted()), e);
+                    crate::error!("POST: failed to publish to {}: {}", redact_url(&p.broker.redacted()), e);
                     failed_indices.push(idx);
                 }
             }
@@ -893,7 +893,7 @@ pub trait Flow: Send + Sync {
             m.delete_on_post.insert("old_base_url".to_string(), m.base_url.clone() );
 
             m.base_url = m.delete_on_post.get("new_base_url").clone().unwrap().to_string();  
-            ::log::info!("adjusting new_base_url: {:?}", m.base_url );
+            crate::info!("adjusting new_base_url: {:?}", m.base_url );
         }
 
         if m.delete_on_post.contains_key("new_rel_path") {
@@ -902,7 +902,7 @@ pub trait Flow: Send + Sync {
             m.delete_on_post.insert("old_rel_path".to_string(), m.rel_path.clone() );
 
             m.rel_path = m.delete_on_post.get("new_rel_path").clone().unwrap().to_string();  
-            ::log::info!("adjusting new_rel_path: {:?}", m.rel_path );
+            crate::info!("adjusting new_rel_path: {:?}", m.rel_path );
         }
 
     }
@@ -916,9 +916,9 @@ pub trait Flow: Send + Sync {
         if !active {
             if config.component == "poll" {
                 // In passive mode, POLL still gathers from the broker to warm its cache.
-                ::log::debug!("RUN_ONCE: (passive poll) calling gather...");
+                crate::debug!("RUN_ONCE: (passive poll) calling gather...");
                 self.gather(worklist).await?;
-                ::log::debug!("RUN_ONCE: (passive poll) gather returned.");
+                crate::debug!("RUN_ONCE: (passive poll) gather returned.");
                 // But we SKIP calling callbacks (which includes the Poll plugin itself)
             } else {
                 // Other components just sleep when passive.
@@ -926,9 +926,9 @@ pub trait Flow: Send + Sync {
             }
         } else {
             // Active mode: normal behavior.
-            ::log::debug!("RUN_ONCE: (active) calling gather...");
+            crate::debug!("RUN_ONCE: (active) calling gather...");
             self.gather(worklist).await?;
-            ::log::debug!("RUN_ONCE: (active) gather returned. worklist.incoming.len()={}", worklist.incoming.len());
+            crate::debug!("RUN_ONCE: (active) gather returned. worklist.incoming.len()={}", worklist.incoming.len());
             for cb_mutex in self.callbacks() {
                 let mut cb = cb_mutex.lock().await;
                 cb.gather(worklist).await?;
@@ -1011,7 +1011,7 @@ pub trait Flow: Send + Sync {
 
         loop {
             if token.is_cancelled() {
-                ::log::info!("Shutdown requested. Finalizing...");
+                crate::info!("Shutdown requested. Finalizing...");
                 if !worklist.incoming.is_empty() || !worklist.ok.is_empty() || !worklist.failed.is_empty() {
                     let _ = self.ack(&mut worklist).await;
                     worklist.clear();
@@ -1030,7 +1030,7 @@ pub trait Flow: Send + Sync {
 
             // Stop if message limit reached
             if message_count_max > 0 && total_messages >= message_count_max {
-                ::log::info!(
+                crate::info!(
                     "{} messages processed >= messageCountMax {}. Shutting down...",
                     total_messages,
                     message_count_max
@@ -1048,7 +1048,7 @@ pub trait Flow: Send + Sync {
             if count == 0 {
                 tokio::select! {
                     _ = token.cancelled() => {
-                        ::log::info!("Shutdown requested during sleep. Finalizing...");
+                        crate::info!("Shutdown requested during sleep. Finalizing...");
                         self.housekeeping().await?;
                         for cb_mutex in self.callbacks() {
                             let mut cb = cb_mutex.lock().await;
@@ -1172,7 +1172,7 @@ impl BaseFlow {
             if let Some(plugin) = crate::flow::flowcb::get_plugin(cb_name, &config) {
                 callbacks.push(plugin);
             } else {
-                ::log::warn!("Plugin '{}' requested in config but not found or unsupported", cb_name);
+                crate::warn!("Plugin '{}' requested in config but not found or unsupported", cb_name);
             }
         }
 

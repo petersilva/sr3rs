@@ -35,7 +35,7 @@ impl MDelayLatestPlugin {
             })
             .unwrap_or(30.0);
 
-        ::log::info!("mdelay set to {}", mdelay);
+        crate::info!("mdelay set to {}", mdelay);
 
         Self {
             name: "mdelaylatest".to_string(),
@@ -71,12 +71,12 @@ impl FlowCB for MDelayLatestPlugin {
                 // If it's a critical ordered operation (like rename, rm, mkdir), process it immediately
                 if m1.fields.contains_key("fileOp") || m2.fields.contains_key("fileOp") {
                     let op = m2.fields.get("fileOp").unwrap_or(&"unknown".to_string()).clone();
-                    ::log::info!("critically ordered operation: {} {}", m2.rel_path, op);
+                    crate::info!("critically ordered operation: {} {}", m2.rel_path, op);
                     new_incoming.push(m2);
                     state.ok_delay.push(m1);
                 } else {
                     // Suppress the older intermediate message
-                    ::log::info!("intermediate version suppressed: {}", m1.rel_path);
+                    crate::info!("intermediate version suppressed: {}", m1.rel_path);
                     state.suppressions += 1;
                     m2.set_report(304, "intermediate version suppressed (mdelaylatest)");
                     wl.rejected.push(m2);
@@ -111,7 +111,7 @@ impl FlowCB for MDelayLatestPlugin {
         // 3. Drain if a stop was requested
         if state.stop_requested {
             new_incoming.extend(state.ok_delay.drain(..));
-            ::log::info!("stop requested, ok_delay queue drained");
+            crate::info!("stop requested, ok_delay queue drained");
         }
 
         wl.incoming = new_incoming;
@@ -121,7 +121,7 @@ impl FlowCB for MDelayLatestPlugin {
 
     async fn on_housekeeping(&self) -> anyhow::Result<()> {
         let mut state = self.state.lock().unwrap();
-        ::log::info!(
+        crate::info!(
             "suppressions={} currently delay queue length: {}",
             state.suppressions,
             state.ok_delay.len()

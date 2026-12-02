@@ -85,7 +85,7 @@ impl FlowCB for SmcDownloadCpPlugin {
             return Ok(None);
         }
 
-        ::log::info!("SmcDownloadCpPlugin executing: {}", cmd_str);
+        crate::info!("SmcDownloadCpPlugin executing: {}", cmd_str);
         let status = std::process::Command::new(parts[0])
             .args(&parts[1..])
             .status()

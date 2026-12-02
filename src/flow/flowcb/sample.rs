@@ -29,7 +29,7 @@ impl FlowCB for SamplePlugin {
     }
 
     async fn on_start(&mut self) -> anyhow::Result<()> {
-        ::log::info!("SamplePlugin '{}' starting.", self.name);
+        crate::info!("SamplePlugin '{}' starting.", self.name);
         Ok(())
     }
 
@@ -38,7 +38,7 @@ impl FlowCB for SamplePlugin {
         
         while let Some(msg) = cursor.next(wl) {
             if msg.rel_path.contains(&self.reject_pattern) {
-                ::log::info!("SamplePlugin: rejecting {} because it contains '{}'", msg.rel_path, self.reject_pattern);
+                crate::info!("SamplePlugin: rejecting {} because it contains '{}'", msg.rel_path, self.reject_pattern);
                 cursor.step(wl, Decision::Reject);
             } else {
                 // Modify the message
@@ -54,7 +54,7 @@ impl FlowCB for SamplePlugin {
         let mut cursor = wl.ok_cursor();
         
         while let Some(msg) = cursor.next(wl) {
-            ::log::info!("SamplePlugin: processed successful transfer of {}", msg.rel_path);
+            crate::info!("SamplePlugin: processed successful transfer of {}", msg.rel_path);
             cursor.advance();
         }
         

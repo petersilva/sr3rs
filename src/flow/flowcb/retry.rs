@@ -173,7 +173,7 @@ impl FlowCB for RetryPlugin {
         *self.post_retry.lock().unwrap() = Some(SimpleDiskQueue::new(post_path));
         *self.pending_post_retry.lock().unwrap() = Some(SimpleDiskQueue::new(post_pending_path));
         
-        ::log::debug!("RetryPlugin on_start: initialized queues in {}", self.cache_dir.display());
+        crate::debug!("RetryPlugin on_start: initialized queues in {}", self.cache_dir.display());
         Ok(())
     }
 
@@ -216,7 +216,7 @@ impl FlowCB for RetryPlugin {
         }
 
         if dl_rotated > 0 || post_rotated > 0 {
-            ::log::info!("RetryPlugin housekeeping: rotated pending retries into active queue. dl={}, post={}", dl_rotated, post_rotated);
+            crate::info!("RetryPlugin housekeeping: rotated pending retries into active queue. dl={}, post={}", dl_rotated, post_rotated);
         }
 
         // Purge expired messages from all queues
@@ -235,7 +235,7 @@ impl FlowCB for RetryPlugin {
                 purged += q.retain(|m| !self.is_expired(m));
             }
             if purged > 0 {
-                ::log::info!("RetryPlugin housekeeping: purged {} expired messages (retry_ttl={:.1}s)", purged, self.retry_ttl);
+                crate::info!("RetryPlugin housekeeping: purged {} expired messages (retry_ttl={:.1}s)", purged, self.retry_ttl);
             }
         }
 
@@ -268,7 +268,7 @@ impl FlowCB for RetryPlugin {
                     for m in msgs {
                         if self.is_expired(&m) {
                             let age = (chrono::Utc::now() - m.pub_time).num_milliseconds() as f64 / 1000.0;
-                            ::log::info!("RetryPlugin: dropping expired message from download retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
+                            crate::info!("RetryPlugin: dropping expired message from download retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
                         } else {
                             valid_msgs.push(m);
                         }
@@ -302,7 +302,7 @@ impl FlowCB for RetryPlugin {
             };
 
             if qty == 0 {
-                ::log::info!("{} messages to process, too busy to retry", wl.incoming.len());
+                crate::info!("{} messages to process, too busy to retry", wl.incoming.len());
                 return Ok(());
             }
 
@@ -312,7 +312,7 @@ impl FlowCB for RetryPlugin {
                 for m in msgs {
                     if self.is_expired(&m) {
                         let age = (chrono::Utc::now() - m.pub_time).num_milliseconds() as f64 / 1000.0;
-                        ::log::info!("RetryPlugin: dropping expired message from download retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
+                        crate::info!("RetryPlugin: dropping expired message from download retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
                     } else {
                         valid_msgs.push(m);
                     }
@@ -338,7 +338,7 @@ impl FlowCB for RetryPlugin {
                 let expired = self.is_expired(&m);
 
                 if (self.retry_count_max > 0 && count > self.retry_count_max) || expired {
-                    ::log::error!("gave up after {} retry rounds (expired={}): {}/{}", count, expired, m.base_url, m.rel_path);
+                    crate::error!("gave up after {} retry rounds (expired={}): {}/{}", count, expired, m.base_url, m.rel_path);
                     gave_up.push(m);
                 } else {
                     to_retry.push(m);
@@ -348,7 +348,7 @@ impl FlowCB for RetryPlugin {
             if !to_retry.is_empty() {
                 let mut pending_guard = self.pending_download_retry.lock().unwrap();
                 if let Some(pending) = pending_guard.as_mut() {
-                    ::log::debug!("putting {} messages into pending download retry queue", to_retry.len());
+                    crate::debug!("putting {} messages into pending download retry queue", to_retry.len());
                     let mut disk_copies = to_retry.clone();
                     for m in &mut disk_copies {
                         m.ack_id = None;
@@ -380,7 +380,7 @@ impl FlowCB for RetryPlugin {
             };
 
             if qty == 0 {
-                ::log::info!("{} messages to process, too busy to retry posting", wl.ok.len());
+                crate::info!("{} messages to process, too busy to retry posting", wl.ok.len());
                 return Ok(());
             }
 
@@ -390,13 +390,13 @@ impl FlowCB for RetryPlugin {
                 for m in msgs {
                     if self.is_expired(&m) {
                         let age = (chrono::Utc::now() - m.pub_time).num_milliseconds() as f64 / 1000.0;
-                        ::log::info!("RetryPlugin: dropping expired message from post retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
+                        crate::info!("RetryPlugin: dropping expired message from post retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
                     } else {
                         valid_msgs.push(m);
                     }
                 }
                 if !valid_msgs.is_empty() {
-                    ::log::debug!("loading from post retry: qty={} ... got: {}", qty, valid_msgs.len());
+                    crate::debug!("loading from post retry: qty={} ... got: {}", qty, valid_msgs.len());
                     wl.ok.extend(valid_msgs);
                 }
             }
@@ -417,7 +417,7 @@ impl FlowCB for RetryPlugin {
                 let expired = self.is_expired(&m);
 
                 if (self.retry_count_max > 0 && count > self.retry_count_max) || expired {
-                    ::log::error!("gave up after {} retry rounds (expired={}): {}/{}", count, expired, m.base_url, m.rel_path);
+                    crate::error!("gave up after {} retry rounds (expired={}): {}/{}", count, expired, m.base_url, m.rel_path);
                     gave_up.push(m);
                 } else {
                     to_retry.push(m);

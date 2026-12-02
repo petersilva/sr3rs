@@ -14,10 +14,10 @@ use pyo3::types::{PyDict, PyList};
 #[pyfunction]
 fn rust_log(level: u32, target: String, msg: String) {
     match level {
-        50 | 40 => ::log::error!(target: &target, "{}", msg),
-        30 => ::log::warn!(target: &target, "{}", msg),
-        20 => ::log::info!(target: &target, "{}", msg),
-        10 => ::log::debug!(target: &target, "{}", msg),
+        50 | 40 => crate::error!(target: &target, "{}", msg),
+        30 => crate::warn!(target: &target, "{}", msg),
+        20 => crate::info!(target: &target, "{}", msg),
+        10 => crate::debug!(target: &target, "{}", msg),
         _ => ::log::trace!(target: &target, "{}", msg),
     }
 }
@@ -68,7 +68,7 @@ impl PyWrapperPlugin {
                 }
             };
 
-            ::log::debug!("Loading Python plugin module '{}', class '{}'", module_name, class_name);
+            crate::debug!("Loading Python plugin module '{}', class '{}'", module_name, class_name);
 
             let module = match py.import(module_name.as_str()) {
                 Ok(m) => m,
@@ -275,14 +275,14 @@ impl FlowCB for PyWrapperPlugin {
     }
 
     async fn on_start(&mut self) -> anyhow::Result<()> {
-        ::log::info!("PyWrapperPlugin::on_start called for {}", self.name);
+        crate::info!("PyWrapperPlugin::on_start called for {}", self.name);
         let instance_clone = self.instance.clone();
         let join_handle: tokio::task::JoinHandle<PyResult<()>> = tokio::task::spawn_blocking(move || {
             Python::with_gil(|py| -> PyResult<()> {
                 if instance_clone.as_ref(py).hasattr("on_start")? {
                     instance_clone.call_method0(py, "on_start")?;
                 } else {
-                    ::log::info!("Python plugin does not have on_start method");
+                    crate::info!("Python plugin does not have on_start method");
                 }
                 Ok(())
             })

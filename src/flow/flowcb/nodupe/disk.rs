@@ -70,7 +70,7 @@ impl DiskNoDupePlugin {
         let qpath = utf8_percent_encode(relpath, NON_ALPHANUMERIC).to_string();
 
         if !state.cache_dict.contains_key(key) {
-            ::log::debug!("adding entry to NoDupe cache");
+            crate::debug!("adding entry to NoDupe cache");
             let mut kdict = HashMap::new();
             kdict.insert(relpath.to_string(), now);
             state.cache_dict.insert(key.to_string(), kdict);
@@ -97,10 +97,10 @@ impl DiskNoDupePlugin {
         state.count += 1;
 
         if present {
-            ::log::debug!("updated time of old NoDupe entry: relpath={}", relpath);
+            crate::debug!("updated time of old NoDupe entry: relpath={}", relpath);
             false // It IS in cache, so not_in_cache is false.
         } else {
-            ::log::debug!("added relpath={}", relpath);
+            crate::debug!("added relpath={}", relpath);
             true // It is NOT in cache (or expired), so not_in_cache is true.
         }
     }
@@ -119,7 +119,7 @@ impl DiskNoDupePlugin {
             if kdict.is_empty() {
                 state.cache_dict.remove(&key);
             }
-            ::log::debug!("DiskNoDupePlugin: removed failed item from cache: key={} path={}", key, path);
+            crate::debug!("DiskNoDupePlugin: removed failed item from cache: key={} path={}", key, path);
         }
     }
 
@@ -160,7 +160,7 @@ impl DiskNoDupePlugin {
                         }
                     }
                 } else {
-                    ::log::error!("load corrupted: lineno={}, cache_file={}", lineno + 1, state.cache_file.display());
+                    crate::error!("load corrupted: lineno={}, cache_file={}", lineno + 1, state.cache_file.display());
                 }
             }
         }
@@ -250,7 +250,7 @@ impl FlowCB for DiskNoDupePlugin {
                         if path.is_file() {
                             if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
                                 if file_name.starts_with("recent") {
-                                    ::log::info!("Cleaning up nodupe cache file: {}", path.display());
+                                    crate::info!("Cleaning up nodupe cache file: {}", path.display());
                                     let _ = std::fs::remove_file(path);
                                 }
                             }
