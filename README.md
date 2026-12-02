@@ -39,6 +39,7 @@ Status: This is a proof of concept for now.
    * add mqtt support. Pass the tests with that.
    * see if we can add the shim library.
    * extend gui to work with ssh accessible configs.
+   * should we take on convert?
 
 
 ## Getting Started
