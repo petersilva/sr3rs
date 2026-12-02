@@ -14,6 +14,12 @@ use std::time::SystemTime;
 use notify::{Watcher, RecursiveMode, RecommendedWatcher, Event, EventKind};
 use tokio::sync::mpsc;
 
+#[derive(Debug, Clone)]
+pub enum FileWatcherEvent {
+    CreateOrModify(PathBuf),
+    Remove(PathBuf),
+}
+
 pub struct GatherFilePlugin {
     pub name: String,
     pub config: Config,
@@ -22,7 +28,7 @@ pub struct GatherFilePlugin {
     pub queued_messages: Vec<Message>,
     pub pending_paths: Vec<PathBuf>,
     pub watcher: Option<RecommendedWatcher>,
-    pub rx: Option<mpsc::Receiver<anyhow::Result<PathBuf>>>,
+    pub rx: Option<mpsc::Receiver<anyhow::Result<FileWatcherEvent>>>,
 }
 
 impl GatherFilePlugin {
@@ -199,6 +205,38 @@ impl GatherFilePlugin {
         Ok(msg)
     }
 
+    fn make_remove_message(&self, path: &Path, base_dir: &Path) -> anyhow::Result<Message> {
+        let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let abs_base = fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
+
+        let rel_path = match abs_path.strip_prefix(&abs_base) {
+            Ok(rel) => rel.to_string_lossy().to_string(),
+            Err(_) => match path.strip_prefix(base_dir) {
+                Ok(rel) => rel.to_string_lossy().to_string(),
+                Err(_) => path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+            },
+        };
+        let rel_path = rel_path.trim_start_matches('/').to_string();
+
+        if rel_path.is_empty() || rel_path == "." {
+            return Err(anyhow::anyhow!("Invalid rel_path for remove"));
+        }
+
+        let base_url = if let Some(ref pbu) = self.config.post_base_url {
+            pbu.clone()
+        } else {
+            "file:/".to_string()
+        };
+
+        let mut msg = Message::new(&base_url, &rel_path);
+        msg.file_operation.insert("remove".to_string(), "".to_string());
+        msg.fields.insert("pubTime".to_string(), chrono::Utc::now().format("%Y%m%dT%H%M%S.%f").to_string());
+        msg.delete_on_post.insert("new_dir".to_string(), self.config.directory.to_string_lossy().to_string());
+        msg.delete_on_post.insert("new_file".to_string(), rel_path);
+
+        Ok(msg)
+    }
+
     fn setup_watcher(&mut self) -> anyhow::Result<()> {
         if self.config.force_polling {
             crate::info!("GatherFile: force_polling is True, using periodic scans.");
@@ -216,16 +254,21 @@ impl GatherFilePlugin {
         let mut watcher = RecommendedWatcher::new(move |res: notify::Result<Event>| {
             match res {
                 Ok(event) => {
-                    // We care about creation and modification
                     match event.kind {
                         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any => {
                             for path in event.paths {
-                                if let Err(e) = tx_clone.try_send(Ok(path)) {
+                                if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::CreateOrModify(path))) {
                                     crate::warn!("GatherFile: watcher event dropped (channel full): {}", e);
                                 }
                             }
                         }
-                        // FIXME: we care about removals also.
+                        EventKind::Remove(_) => {
+                            for path in event.paths {
+                                if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Remove(path))) {
+                                    crate::warn!("GatherFile: watcher removal event dropped (channel full): {}", e);
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -372,7 +415,7 @@ impl FlowCB for GatherFilePlugin {
             let mut count = 0;
             while count < batch_size {
                 match rx.try_recv() {
-                    Ok(Ok(path)) => {
+                    Ok(Ok(FileWatcherEvent::CreateOrModify(path))) => {
                         let base_dir = self.longest_base_dir(&path);
                         if path.exists() {
                             if path.is_dir() {
@@ -392,6 +435,13 @@ impl FlowCB for GatherFilePlugin {
                                     }
                                 }
                             }
+                        }
+                    }
+                    Ok(Ok(FileWatcherEvent::Remove(path))) => {
+                        let base_dir = self.longest_base_dir(&path);
+                        if let Ok(msg) = self.make_remove_message(&path, &base_dir) {
+                            worklist.incoming.push(msg);
+                            count += 1;
                         }
                     }
                     Ok(Err(e)) => {
@@ -465,7 +515,7 @@ mod tests {
         plugin.primed = true;
 
         let (tx, rx) = mpsc::channel(100);
-        tx.send(Ok(sub_dir.clone())).await.unwrap();
+        tx.send(Ok(FileWatcherEvent::CreateOrModify(sub_dir.clone()))).await.unwrap();
         plugin.rx = Some(rx);
 
         let mut worklist = Worklist::new();
@@ -494,7 +544,7 @@ mod tests {
 
         // Simulate receiving inotify event for young_file.txt
         let (tx, rx) = mpsc::channel(100);
-        tx.send(Ok(file_path.clone())).await.unwrap();
+        tx.send(Ok(FileWatcherEvent::CreateOrModify(file_path.clone()))).await.unwrap();
         plugin.rx = Some(rx);
 
         let mut worklist = Worklist::new();
@@ -515,5 +565,31 @@ mod tests {
         assert_eq!(worklist2.incoming.len(), 1);
         assert_eq!(worklist2.incoming[0].rel_path, "young_file.txt");
         assert_eq!(plugin.pending_paths.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_gather_removal_event() {
+        let dir = tempdir().unwrap();
+        let base_dir = dir.path().to_path_buf();
+        let file_path = base_dir.join("deleted_file.txt");
+
+        let mut config = Config::default();
+        config.directory = base_dir.clone();
+
+        let mut plugin = GatherFilePlugin::new(&config);
+        plugin.initial_scan_done = true;
+        plugin.primed = true;
+
+        let (tx, rx) = mpsc::channel(100);
+        tx.send(Ok(FileWatcherEvent::Remove(file_path.clone()))).await.unwrap();
+        plugin.rx = Some(rx);
+
+        let mut worklist = Worklist::new();
+        plugin.gather(&mut worklist).await.unwrap();
+
+        assert_eq!(worklist.incoming.len(), 1);
+        let msg = &worklist.incoming[0];
+        assert!(msg.file_operation.contains_key("remove"));
+        assert_eq!(msg.rel_path, "deleted_file.txt");
     }
 }
