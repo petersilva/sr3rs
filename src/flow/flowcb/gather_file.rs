@@ -172,6 +172,7 @@ impl GatherFilePlugin {
                     if let Ok(duration) = SystemTime::now().duration_since(mtime) {
                         let age = duration.as_secs_f64();
                         if age < self.config.file_age_min {
+                            ::log::info!("GatherFile: file {} is too young (age {:.1}s < file_age_min {:.1}s), waiting in pending queue...", path.display(), age, self.config.file_age_min);
                             return Err(anyhow::anyhow!("File too young"));
                         }
                         if self.config.file_age_max > 0.0 && age > self.config.file_age_max {
@@ -254,6 +255,10 @@ impl GatherFilePlugin {
 impl FlowCB for GatherFilePlugin {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn has_pending_retries(&self) -> bool {
+        !self.pending_paths.is_empty() || !self.queued_messages.is_empty()
     }
 
     async fn on_start(&mut self) -> anyhow::Result<()> {

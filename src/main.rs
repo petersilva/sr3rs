@@ -1110,12 +1110,24 @@ async fn main() -> Result<()> {
                 loop {
                     let mut worklist = Worklist::new();
                     let batch_count = flow.run_once(&mut worklist).await?;
-                    total_found += batch_count; // Actually, gather gives us count in incoming, run_once returns total processed
+                    total_found += batch_count;
                     if batch_count == 0 {
-                         break;
+                        let mut has_pending = false;
+                        for cb_mutex in flow.callbacks() {
+                            let cb = cb_mutex.lock().await;
+                            if cb.has_pending_retries() {
+                                has_pending = true;
+                                break;
+                            }
+                        }
+                        if has_pending {
+                            log::info!("pending files/retries waiting: looping...");
+                            let _ = flow.housekeeping().await;
+                            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                            continue;
+                        }
+                        break;
                     }
-                    // Let's assume the gather puts it in worklist.incoming, then run_once moves it to worklist.ok
-                    // Actually run_once is returning `processed`
                     total_announced += batch_count;
                 }
                 flow.shutdown().await?;
