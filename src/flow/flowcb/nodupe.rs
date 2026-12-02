@@ -14,22 +14,28 @@ pub fn derive_key(msg: &Message) -> String {
         return key.clone();
     }
 
-    // 2nd: derive from fileOp if fileOp is link or is a non-remove directory op
-
-    // 3rd: use identity (checksum) if available (cod = calculate on download, i.e. no checksum yet)
-    if msg.identity.is_empty() {
-       if msg.file_operation.is_empty() {
-           // pass
-       } else if msg.file_operation.get("link").is_some() {
-           return format!("link,{}", msg.file_operation.get("link").unwrap().to_string() );
-       } else if msg.file_operation.get("directory").is_some() {
-           return msg.rel_path.clone();
-       }
-    } else { // regular file should have identity and checksum.
-
-       if msg.identity.get("method").is_some() && msg.identity.get("method").unwrap() != "cod" {
-           return format!("{},{}", msg.identity.get("method").unwrap().to_string(), msg.identity.get("value").unwrap().to_string());
-       }
+    // 2nd priority: derive from file_operation
+    if !msg.file_operation.is_empty() {
+        if let Some(link_target) = msg.file_operation.get("link").or_else(|| msg.file_operation.get("hlink")) {
+            return format!("link,{}", link_target);
+        } else if let Some(rename_target) = msg.file_operation.get("rename").or_else(|| msg.file_operation.get("move")) {
+            return format!("rename,{}", rename_target);
+        } else if msg.file_operation.get("directory").is_some() {
+            if !msg.file_operation.contains_key("remove") {
+                return msg.rel_path.clone();
+            }
+        } else if msg.file_operation.contains_key("remove") || msg.file_operation.contains_key("delete") {
+            return format!("remove,{}", msg.rel_path);
+        }
+    } else if !msg.identity.is_empty() {
+        // 3rd priority: use identity (checksum) for regular files if available
+        if let Some(method) = msg.identity.get("method") {
+            if method != "cod" {
+                if let Some(value) = msg.identity.get("value") {
+                    return format!("{},{}", method, value.replace('\n', ""));
+                }
+            }
+        }
     }
 
     // 4th: use relPath and time (and size, if known)
@@ -99,6 +105,11 @@ mod tests {
         // fileOp link
         let mut msg2 = make_message();
         msg2.file_operation.insert("link".to_string(), "SomeLinkTarget".to_string());
+        assert_eq!(derive_key(&msg2), "link,SomeLinkTarget");
+
+        // fileOp link with identity set: file_operation priority MUST win
+        msg2.identity.insert("method".to_string(), "sha512".to_string());
+        msg2.identity.insert("value".to_string(), "C/HbD77eLraAo".to_string());
         assert_eq!(derive_key(&msg2), "link,SomeLinkTarget");
 
         // fileOp directory

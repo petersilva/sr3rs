@@ -92,7 +92,7 @@ impl Message {
     pub fn from_file(path: &std::path::Path, config: &crate::Config, base_dir: &std::path::Path) -> anyhow::Result<Self> {
         let abs_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let abs_base_dir = std::fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
-        let metadata = std::fs::metadata(&abs_path)?;
+        let sym_metadata = std::fs::symlink_metadata(path).or_else(|_| std::fs::symlink_metadata(&abs_path))?;
 
         let rel_path = abs_path.strip_prefix(&abs_base_dir)
             .or_else(|_| path.strip_prefix(base_dir))
@@ -109,71 +109,78 @@ impl Message {
         };
 
         let mut msg = Self::new(&base_url, &rel_path.to_string_lossy());
-        msg.fields.insert("size".to_string(), metadata.len().to_string());
 
-        // identity if it is a file, fileOp if not.
-        if metadata.is_file() {
-            let file_mtime_str = metadata.modified().ok().map(|mt| {
-                let dt: chrono::DateTime<chrono::Utc> = mt.into();
-                dt.to_rfc3339()
-            });
+        let is_symlink = sym_metadata.file_type().is_symlink();
 
-            let mut fmd = crate::filemetadata::FileMetadata::new(&abs_path);
-            let cached_mtime = fmd.get_str("mtime");
+        if is_symlink {
+            if let Ok(destination) = std::fs::read_link(path).or_else(|_| std::fs::read_link(&abs_path)) {
+                msg.file_operation.insert("link".to_string(), destination.display().to_string());
+            }
+        } else if sym_metadata.is_dir() {
+            msg.file_operation.insert("directory".to_string(), "".to_string());
+        }
 
-            let mut cached_identity_used = false;
-            if let (Some(c_mtime), Some(ref f_mtime)) = (cached_mtime, &file_mtime_str) {
-                if c_mtime >= *f_mtime {
-                    if let Some(id_val) = fmd.get("identity") {
-                        let method_match = id_val.get("method").and_then(|v| v.as_str()) == Some(&config.identity_method);
-                        if method_match {
-                            if let (Some(m), Some(v)) = (
-                                id_val.get("method").and_then(|v| v.as_str()),
-                                id_val.get("value").and_then(|v| v.as_str()),
-                            ) {
-                                msg.identity.insert("method".to_string(), m.to_string());
-                                msg.identity.insert("value".to_string(), v.to_string());
-                                cached_identity_used = true;
+        if let Ok(metadata) = std::fs::metadata(&abs_path) {
+            msg.fields.insert("size".to_string(), metadata.len().to_string());
+
+            if let Ok(mtime) = metadata.modified() {
+                let dt: chrono::DateTime<chrono::Utc> = mtime.into();
+                msg.fields.insert("mtime".to_string(), dt.to_rfc3339());
+            }
+            if let Ok(atime) = metadata.accessed() {
+                let dt: chrono::DateTime<chrono::Utc> = atime.into();
+                msg.fields.insert("atime".to_string(), dt.to_rfc3339());
+            }
+
+            // Generate identity ONLY for regular files that have no file_operation and are not symlinks
+            if metadata.is_file() && !is_symlink && msg.file_operation.is_empty() {
+                let file_mtime_str = metadata.modified().ok().map(|mt| {
+                    let dt: chrono::DateTime<chrono::Utc> = mt.into();
+                    dt.to_rfc3339()
+                });
+
+                let mut fmd = crate::filemetadata::FileMetadata::new(&abs_path);
+                let cached_mtime = fmd.get_str("mtime");
+
+                let mut cached_identity_used = false;
+                if let (Some(c_mtime), Some(ref f_mtime)) = (cached_mtime, &file_mtime_str) {
+                    if c_mtime >= *f_mtime {
+                        if let Some(id_val) = fmd.get("identity") {
+                            let method_match = id_val.get("method").and_then(|v| v.as_str()) == Some(&config.identity_method);
+                            if method_match {
+                                if let (Some(m), Some(v)) = (
+                                    id_val.get("method").and_then(|v| v.as_str()),
+                                    id_val.get("value").and_then(|v| v.as_str()),
+                                ) {
+                                    msg.identity.insert("method".to_string(), m.to_string());
+                                    msg.identity.insert("value".to_string(), v.to_string());
+                                    cached_identity_used = true;
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if !cached_identity_used {
-                if let Some(mut id) = crate::identity::factory(&config.identity_method) {
-                    let _ = id.update_file(abs_path.to_str().unwrap_or(""));
-                    msg.identity.insert("method".to_string(), id.get_method());
-                    msg.identity.insert("value".to_string(), id.value());
+                if !cached_identity_used {
+                    if let Some(mut id) = crate::identity::factory(&config.identity_method) {
+                        let _ = id.update_file(abs_path.to_str().unwrap_or(""));
+                        msg.identity.insert("method".to_string(), id.get_method());
+                        msg.identity.insert("value".to_string(), id.value());
 
-                    let mut id_json = serde_json::Map::new();
-                    id_json.insert("method".to_string(), serde_json::Value::String(id.get_method()));
-                    id_json.insert("value".to_string(), serde_json::Value::String(id.value()));
-                    fmd.set("identity", serde_json::Value::Object(id_json));
-                    if let Some(ref mtime_str) = file_mtime_str {
-                        fmd.set("mtime", mtime_str.clone());
+                        let mut id_json = serde_json::Map::new();
+                        id_json.insert("method".to_string(), serde_json::Value::String(id.get_method()));
+                        id_json.insert("value".to_string(), serde_json::Value::String(id.value()));
+                        fmd.set("identity", serde_json::Value::Object(id_json));
+                        if let Some(ref mtime_str) = file_mtime_str {
+                            fmd.set("mtime", mtime_str.clone());
+                        }
+                        let _ = fmd.persist();
                     }
-                    let _ = fmd.persist();
                 }
             }
-        } else if metadata.is_dir() {
-            msg.file_operation.insert("directory".to_string(), "".to_string() );
-        } else if metadata.is_symlink() {
-            let destination = fs::read_link(&abs_path).unwrap() ;
-            msg.file_operation.insert("link".to_string(), destination.display().to_string() );
-        } // FIXME: missing special files.
-
-        // FIXME: missing username, groupname, mode
-
-        if let Ok(mtime) = metadata.modified() {
-            let dt: chrono::DateTime<chrono::Utc> = mtime.into();
-            msg.fields.insert("mtime".to_string(), dt.to_rfc3339());
         }
-        if let Ok(mtime) = metadata.accessed() {
-            let dt: chrono::DateTime<chrono::Utc> = mtime.into();
-            msg.fields.insert("atime".to_string(), dt.to_rfc3339());
-        }
-        log::warn!( "message::from_file Message {:?}", &msg );
+
+        log::warn!("message::from_file Message {:?}", &msg);
 
         Ok(msg)
     }
