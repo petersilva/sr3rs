@@ -172,7 +172,19 @@ impl Transfer for FtpTransfer {
             ftp.resume_transfer(remote_offset).await?;
         }
 
-        let full_remote_file = format!("/{}", rel_path.trim_start_matches('/'));
+        let base_path = match url::Url::parse(&msg.base_url) {
+            Ok(u) => u.path().to_string(),
+            Err(_) => "/".to_string(),
+        };
+
+        let full_remote_file = if base_path.is_empty() || base_path == "/" {
+            format!("/{}", rel_path.trim_start_matches('/'))
+        } else {
+            let clean_base = base_path.trim_end_matches('/');
+            let clean_rel = rel_path.trim_start_matches('/');
+            format!("{}/{}", clean_base, clean_rel)
+        };
+
         let mut reader = ftp.retr_as_stream(&full_remote_file).await?;
         let mut downloaded = 0;
         let mut buffer = [0; 16384];
