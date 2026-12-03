@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::fs;
 use std::time::SystemTime;
 use notify::{Watcher, RecursiveMode, RecommendedWatcher, Event, EventKind};
+use notify::event::{AccessKind, AccessMode};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
@@ -254,13 +255,11 @@ impl GatherFilePlugin {
             match res {
                 Ok(event) => {
                     match event.kind {
-                        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any => {
-                            for path in event.paths {
-                                if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::CreateOrModify(path))) {
-                                    crate::warn!("GatherFile: watcher event dropped (channel full): {}", e);
-                                }
-                            }
-                        }
+                        // Ignore read/open/close-nowrite access events (e.g. cclean reading files)
+                        EventKind::Access(AccessKind::Close(AccessMode::Read))
+                        | EventKind::Access(AccessKind::Open(_))
+                        | EventKind::Access(AccessKind::Read) => {}
+
                         EventKind::Remove(_) => {
                             for path in event.paths {
                                 if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Remove(path))) {
@@ -268,6 +267,15 @@ impl GatherFilePlugin {
                                 }
                             }
                         }
+
+                        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Access(_) | EventKind::Any => {
+                            for path in event.paths {
+                                if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::CreateOrModify(path))) {
+                                    crate::warn!("GatherFile: watcher event dropped (channel full): {}", e);
+                                }
+                            }
+                        }
+
                         _ => {}
                     }
                 }
@@ -412,9 +420,15 @@ impl FlowCB for GatherFilePlugin {
         // 4. Process kernel events if available
         if let Some(mut rx) = self.rx.take() {
             let mut count = 0;
+            let mut seen_in_batch = std::collections::HashSet::new();
+
             while count < batch_size {
                 match rx.try_recv() {
                     Ok(Ok(FileWatcherEvent::CreateOrModify(path))) => {
+                        if !seen_in_batch.insert(path.clone()) {
+                            // entries_done hit: ignore duplicate event in current batch pass (matches C sr3_cpost)
+                            continue;
+                        }
                         let base_dir = self.longest_base_dir(&path);
                         if path.exists() {
                             if path.is_dir() {
@@ -429,6 +443,9 @@ impl FlowCB for GatherFilePlugin {
                         }
                     }
                     Ok(Ok(FileWatcherEvent::Remove(path))) => {
+                        if !seen_in_batch.insert(path.clone()) {
+                            continue;
+                        }
                         let base_dir = self.longest_base_dir(&path);
                         if let Ok(msg) = self.make_remove_message(&path, &base_dir) {
                             worklist.incoming.push(msg);
