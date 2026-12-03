@@ -255,10 +255,11 @@ impl GatherFilePlugin {
             match res {
                 Ok(event) => {
                     match event.kind {
-                        // Ignore read/open/close-nowrite access events (e.g. cclean reading files)
+                        // Ignore read/open/close-nowrite access events and metadata updates (e.g. cclean reading/statting files)
                         EventKind::Access(AccessKind::Close(AccessMode::Read))
                         | EventKind::Access(AccessKind::Open(_))
-                        | EventKind::Access(AccessKind::Read) => {}
+                        | EventKind::Access(AccessKind::Read)
+                        | EventKind::Modify(notify::event::ModifyKind::Metadata(_)) => {}
 
                         EventKind::Remove(_) => {
                             for path in event.paths {
@@ -268,7 +269,11 @@ impl GatherFilePlugin {
                             }
                         }
 
-                        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Access(_) | EventKind::Any => {
+                        EventKind::Create(_)
+                        | EventKind::Access(AccessKind::Close(AccessMode::Write))
+                        | EventKind::Access(AccessKind::Close(AccessMode::Any))
+                        | EventKind::Modify(notify::event::ModifyKind::Data(_))
+                        | EventKind::Modify(notify::event::ModifyKind::Name(_)) => {
                             for path in event.paths {
                                 if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::CreateOrModify(path))) {
                                     crate::warn!("GatherFile: watcher event dropped (channel full): {}", e);
