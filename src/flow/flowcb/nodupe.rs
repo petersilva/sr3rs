@@ -14,18 +14,14 @@ pub fn derive_key(msg: &Message) -> String {
         return key.clone();
     }
 
-    // 2nd priority: derive from file_operation
+    // 2nd priority: derive from file_operation if link/hlink or non-remove directory
     if !msg.file_operation.is_empty() {
         if let Some(link_target) = msg.file_operation.get("link").or_else(|| msg.file_operation.get("hlink")) {
             return format!("link,{}", link_target);
-        } else if let Some(rename_target) = msg.file_operation.get("rename").or_else(|| msg.file_operation.get("move")) {
-            return format!("rename,{}", rename_target);
         } else if msg.file_operation.get("directory").is_some() {
-            if !msg.file_operation.contains_key("remove") {
+            if !msg.file_operation.contains_key("remove") && !msg.file_operation.contains_key("delete") {
                 return msg.rel_path.clone();
             }
-        } else if msg.file_operation.contains_key("remove") || msg.file_operation.contains_key("delete") {
-            return format!("remove,{}", msg.rel_path);
         }
     } else if !msg.identity.is_empty() {
         // 3rd priority: use identity (checksum) for regular files if available
@@ -42,7 +38,7 @@ pub fn derive_key(msg: &Message) -> String {
     let t = if let Some(mtime) = msg.fields.get("mtime") {
         mtime.clone()
     } else {
-        msg.pub_time.to_rfc3339() // pubTime is a DateTime<Utc>, need its string rep
+        msg.pub_time.format("%Y%m%dT%H%M%S.%f").to_string()
     };
 
     let path = if let Some(p) = msg.fields.get("_nodupe_override_path") {
