@@ -97,9 +97,14 @@ impl Transfer for FileTransfer {
         Ok(metadata.len())
     }
 
-    async fn put(&self, _msg: &Message, _local_file: &Path, _remote_file: &str) -> anyhow::Result<u64> {
-        // FIXME: implement put for local file if needed (sender to local)
-        Err(anyhow::anyhow!("PUT not implemented for FileTransfer"))
+    async fn put(&self, _msg: &Message, local_file: &Path, remote_file: &str) -> anyhow::Result<u64> {
+        let dst = Path::new(remote_file);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(local_file, dst)?;
+        let metadata = fs::metadata(dst)?;
+        Ok(metadata.len())
     }
 
     async fn mkdir(&self, remote_dir: &str) -> anyhow::Result<()> {
@@ -107,6 +112,49 @@ impl Transfer for FileTransfer {
         if !path.exists() {
             fs::create_dir_all(path)?;
         }
+        Ok(())
+    }
+
+    async fn remove(&self, remote_file: &str) -> anyhow::Result<()> {
+        let path = Path::new(remote_file);
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(path);
+        } else {
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
+    }
+
+    async fn rename(&self, old_file: &str, new_file: &str) -> anyhow::Result<()> {
+        let old_p = Path::new(old_file);
+        let new_p = Path::new(new_file);
+        if let Some(parent) = new_p.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(old_p, new_p)?;
+        Ok(())
+    }
+
+    async fn symlink(&self, target: &str, link_path: &str) -> anyhow::Result<()> {
+        let link_p = Path::new(link_path);
+        if let Some(parent) = link_p.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        #[cfg(unix)]
+        {
+            let _ = fs::remove_file(link_p);
+            std::os::unix::fs::symlink(target, link_p)?;
+        }
+        Ok(())
+    }
+
+    async fn hardlink(&self, target: &str, link_path: &str) -> anyhow::Result<()> {
+        let link_p = Path::new(link_path);
+        if let Some(parent) = link_p.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let _ = fs::remove_file(link_p);
+        fs::hard_link(target, link_p)?;
         Ok(())
     }
 }

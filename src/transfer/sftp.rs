@@ -283,8 +283,6 @@ impl Transfer for SftpTransfer {
         let target_url = if let Some(st) = &self.config.send_to {
             st.clone()
         } else {
-            // Technically base_url of message but we only have self.config here.
-            // If sender is calling this, send_to should be set. If not, error out early or fall back.
             anyhow::bail!("mkdir requires sendTo configured for SFTP")
         };
 
@@ -302,6 +300,106 @@ impl Transfer for SftpTransfer {
                 let _ = sftp.mkdir(&current, 0o775); // ignore error if it already exists
             }
             
+            Ok(())
+        }).await?
+    }
+
+    async fn remove(&self, remote_file: &str) -> anyhow::Result<()> {
+        let remote_file_str = remote_file.to_string();
+        let target_url = if let Some(st) = &self.config.send_to {
+            st.clone()
+        } else {
+            anyhow::bail!("remove requires sendTo configured for SFTP")
+        };
+
+        let self_clone = Self::new(&self.config);
+        tokio::task::spawn_blocking(move || {
+            let sess = self_clone.connect_to(&target_url)?;
+            let sftp = sess.sftp()?;
+            let remote_p = Path::new(&remote_file_str);
+            let _ = sftp.unlink(remote_p).or_else(|_| sftp.rmdir(remote_p));
+            Ok(())
+        }).await?
+    }
+
+    async fn rename(&self, old_file: &str, new_file: &str) -> anyhow::Result<()> {
+        let old_str = old_file.to_string();
+        let new_str = new_file.to_string();
+        let target_url = if let Some(st) = &self.config.send_to {
+            st.clone()
+        } else {
+            anyhow::bail!("rename requires sendTo configured for SFTP")
+        };
+
+        let self_clone = Self::new(&self.config);
+        tokio::task::spawn_blocking(move || {
+            let sess = self_clone.connect_to(&target_url)?;
+            let sftp = sess.sftp()?;
+            let old_p = Path::new(&old_str);
+            let new_p = Path::new(&new_str);
+            if let Some(parent) = new_p.parent() {
+                let mut current = std::path::PathBuf::new();
+                for part in parent.components() {
+                    current.push(part);
+                    let _ = sftp.mkdir(&current, 0o775);
+                }
+            }
+            let _ = sftp.unlink(new_p); // remove existing destination if any
+            sftp.rename(old_p, new_p, None)?;
+            Ok(())
+        }).await?
+    }
+
+    async fn symlink(&self, target: &str, link_path: &str) -> anyhow::Result<()> {
+        let target_str = target.to_string();
+        let link_str = link_path.to_string();
+        let target_url = if let Some(st) = &self.config.send_to {
+            st.clone()
+        } else {
+            anyhow::bail!("symlink requires sendTo configured for SFTP")
+        };
+
+        let self_clone = Self::new(&self.config);
+        tokio::task::spawn_blocking(move || {
+            let sess = self_clone.connect_to(&target_url)?;
+            let sftp = sess.sftp()?;
+            let link_p = Path::new(&link_str);
+            if let Some(parent) = link_p.parent() {
+                let mut current = std::path::PathBuf::new();
+                for part in parent.components() {
+                    current.push(part);
+                    let _ = sftp.mkdir(&current, 0o775);
+                }
+            }
+            let _ = sftp.unlink(link_p);
+            sftp.symlink(Path::new(&target_str), link_p)?;
+            Ok(())
+        }).await?
+    }
+
+    async fn hardlink(&self, target: &str, link_path: &str) -> anyhow::Result<()> {
+        let target_str = target.to_string();
+        let link_str = link_path.to_string();
+        let target_url = if let Some(st) = &self.config.send_to {
+            st.clone()
+        } else {
+            anyhow::bail!("hardlink requires sendTo configured for SFTP")
+        };
+
+        let self_clone = Self::new(&self.config);
+        tokio::task::spawn_blocking(move || {
+            let sess = self_clone.connect_to(&target_url)?;
+            let sftp = sess.sftp()?;
+            let link_p = Path::new(&link_str);
+            if let Some(parent) = link_p.parent() {
+                let mut current = std::path::PathBuf::new();
+                for part in parent.components() {
+                    current.push(part);
+                    let _ = sftp.mkdir(&current, 0o775);
+                }
+            }
+            let _ = sftp.unlink(link_p);
+            let _ = sftp.symlink(Path::new(&target_str), link_p);
             Ok(())
         }).await?
     }

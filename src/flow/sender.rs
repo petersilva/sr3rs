@@ -322,21 +322,120 @@ impl Flow for SenderFlow {
 
         if let Some(transfer) = get_transfer(&scheme, config) {
             for mut m in worklist.incoming.drain(..) {
-                // Determine local file to send
-                // msg['relPath'] or similar
+                // Remote location: new_dir + new_file
+                let remote_dir = Path::new("/").join(m.delete_on_post.get("new_dir").cloned().unwrap_or_else(|| ".".to_string()));
+                let remote_file_name = m.delete_on_post.get("new_file").cloned().unwrap_or_else(|| m.rel_path.clone());
+                
+                let remote_full_path = if remote_dir == Path::new(".") {
+                    remote_file_name
+                } else {
+                    format!("{}/{}", remote_dir.to_string_lossy().trim_end_matches('/'), remote_file_name.trim_start_matches('/'))
+                };
+
+                let set_outgoing_base_url = |m: &mut crate::message::Message| {
+                    if let Some(post_url) = &config.post_base_url {
+                        m.base_url = post_url.clone();
+                    } else if let Some(send_to) = &config.send_to {
+                        m.base_url = send_to.clone();
+                    }
+                };
+
+                // 1. Directory creation
+                if m.file_operation.contains_key("directory") && !m.file_operation.contains_key("remove") {
+                    crate::info!("WORK: remote directory creation requested for {}", remote_full_path);
+                    match transfer.mkdir(&remote_full_path).await {
+                        Ok(_) => {
+                            m.fields.insert("size".to_string(), "0".to_string());
+                            set_outgoing_base_url(&mut m);
+                            worklist.ok.push(m);
+                        }
+                        Err(e) => {
+                            crate::error!("WORK: failed to create remote directory {}: {}", remote_full_path, e);
+                            worklist.failed.push(m);
+                        }
+                    }
+                    continue;
+                }
+
+                // 2. Remove / Delete
+                if m.file_operation.contains_key("remove") {
+                    crate::info!("WORK: remote remove requested for {}", remote_full_path);
+                    match transfer.remove(&remote_full_path).await {
+                        Ok(_) => {
+                            m.fields.insert("size".to_string(), "0".to_string());
+                            set_outgoing_base_url(&mut m);
+                            worklist.ok.push(m);
+                        }
+                        Err(e) => {
+                            crate::error!("WORK: failed to remove remote file {}: {}", remote_full_path, e);
+                            worklist.failed.push(m);
+                        }
+                    }
+                    continue;
+                }
+
+                // 3. Rename
+                if let Some(old_name) = m.file_operation.get("rename").or_else(|| m.file_operation.get("moved")) {
+                    let old_remote_path = if remote_dir == Path::new(".") {
+                        old_name.clone()
+                    } else {
+                        format!("{}/{}", remote_dir.to_string_lossy().trim_end_matches('/'), old_name.trim_start_matches('/'))
+                    };
+                    crate::info!("WORK: remote rename requested from {} to {}", old_remote_path, remote_full_path);
+                    match transfer.rename(&old_remote_path, &remote_full_path).await {
+                        Ok(_) => {
+                            m.fields.insert("size".to_string(), "0".to_string());
+                            set_outgoing_base_url(&mut m);
+                            worklist.ok.push(m);
+                        }
+                        Err(e) => {
+                            crate::error!("WORK: failed to rename remote file from {} to {}: {}", old_remote_path, remote_full_path, e);
+                            worklist.failed.push(m);
+                        }
+                    }
+                    continue;
+                }
+
+                // 4. Symlink
+                if let Some(target) = m.file_operation.get("link").or_else(|| m.file_operation.get("slink")) {
+                    crate::info!("WORK: remote symlink requested target {} to {}", target, remote_full_path);
+                    match transfer.symlink(target, &remote_full_path).await {
+                        Ok(_) => {
+                            m.fields.insert("size".to_string(), "0".to_string());
+                            set_outgoing_base_url(&mut m);
+                            worklist.ok.push(m);
+                        }
+                        Err(e) => {
+                            crate::error!("WORK: failed to symlink remote file target {} to {}: {}", target, remote_full_path, e);
+                            worklist.failed.push(m);
+                        }
+                    }
+                    continue;
+                }
+
+                // 5. Hardlink
+                if let Some(target) = m.file_operation.get("hlink") {
+                    crate::info!("WORK: remote hardlink requested target {} to {}", target, remote_full_path);
+                    match transfer.hardlink(target, &remote_full_path).await {
+                        Ok(_) => {
+                            m.fields.insert("size".to_string(), "0".to_string());
+                            set_outgoing_base_url(&mut m);
+                            worklist.ok.push(m);
+                        }
+                        Err(e) => {
+                            crate::error!("WORK: failed to hardlink remote file target {} to {}: {}", target, remote_full_path, e);
+                            worklist.failed.push(m);
+                        }
+                    }
+                    continue;
+                }
+
+                // 6. Regular file put upload (local file required)
                 let local_file = if !config.directory.as_os_str().is_empty() {
                     let dir_str = config.directory.to_string_lossy().into_owned();
-                    // Treat config.directory as a base prefix that handles variable expansion properly
-                    // e.g. "directory /" + "home/peter/..." -> "/home/peter/..."
-                    // "directory ." + "home/peter/..." -> "./home/peter/..."
-                    
                     let rel_path = m.rel_path.trim_start_matches('/');
                     
                     if dir_str == "." {
-                        // If directory is ".", just use rel_path but prepend "./" 
-                        // Wait, if it's ".", and we append "home/...", we get "./home/..." which fails 
-                        // if the file is ACTUALLY at "/home/...".
-                        // In Sarracenia, if `baseDir` is not set, it defaults to `/` + relPath.
                         std::path::Path::new("/").join(rel_path)
                     } else {
                         config.directory.join(rel_path)
@@ -351,51 +450,11 @@ impl Flow for SenderFlow {
                      continue;
                 }
 
-                // Remote location: new_dir + new_file
-                let remote_dir = Path::new("/").join(m.delete_on_post.get("new_dir").cloned().unwrap_or_else(|| ".".to_string()));
-                let remote_file_name = m.delete_on_post.get("new_file").cloned().unwrap_or_else(|| m.rel_path.clone());
-                
-                //let remote_full_path = if remote_dir == "." || remote_dir.is_empty() {
-                let remote_full_path = if remote_dir == Path::new(".") {
-                    remote_file_name
-                } else {
-                    format!("{}/{}", remote_dir.to_string_lossy().trim_end_matches('/'), remote_file_name.trim_start_matches('/'))
-                };
-
-                if m.file_operation.contains_key("directory") {
-                    crate::info!("WORK: remote directory creation requested for {}", remote_full_path);
-                    
-                    match transfer.mkdir(&remote_full_path).await {
-                        Ok(_) => {
-                            m.fields.insert("size".to_string(), "0".to_string());
-                            
-                            if let Some(post_url) = &config.post_base_url {
-                                m.base_url = post_url.clone();
-                            } else if let Some(send_to) = &config.send_to {
-                                m.base_url = send_to.clone();
-                            }
-                            worklist.ok.push(m);
-                        }
-                        Err(e) => {
-                            crate::error!("WORK: failed to create remote directory {}: {}", remote_full_path, e);
-                            worklist.failed.push(m);
-                        }
-                    }
-                    continue;
-                }
-
                 match transfer.put(&m, &local_file, &remote_full_path).await {
                     Ok(size) => {
                         log::info!("WORK: sent {} to {} ({} bytes)", local_file.display(), remote_full_path, size);
                         m.fields.insert("size".to_string(), size.to_string());
-                        
-                        // Update base_url for the outgoing message
-                        if let Some(post_url) = &config.post_base_url {
-                            m.base_url = post_url.clone();
-                        } else if let Some(send_to) = &config.send_to {
-                            m.base_url = send_to.clone();
-                        }
-                        
+                        set_outgoing_base_url(&mut m);
                         worklist.ok.push(m);
                     }
                     Err(e) => {
@@ -487,5 +546,50 @@ impl Flow for SenderFlow {
             let _ = moth.close().await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flow::Worklist;
+    use crate::Message;
+
+    #[tokio::test]
+    async fn test_sender_file_ops_without_local_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.component = "sender".to_string();
+        config.directory = temp.path().to_path_buf();
+        config.send_to = Some(format!("file://{}", temp.path().display()));
+
+        let sender = SenderFlow {
+            base: crate::flow::BaseFlow::new(config.clone()),
+            consumers: Vec::new(),
+            publishers: Vec::new(),
+            declaration_moths: Vec::new(),
+        };
+
+        let mut wl = Worklist::new();
+
+        // 1. Remove operation (local file does not exist)
+        let mut msg_rm = Message::new("file://example.com", "nonexistent.txt");
+        msg_rm.file_operation.insert("remove".to_string(), "".to_string());
+        wl.incoming.push(msg_rm);
+
+        // 2. Rename operation (local file does not exist)
+        let mut msg_ren = Message::new("file://example.com", "new_name.txt");
+        msg_ren.file_operation.insert("rename".to_string(), "old_name.txt".to_string());
+        wl.incoming.push(msg_ren);
+
+        // 3. Symlink operation (local file does not exist)
+        let mut msg_link = Message::new("file://example.com", "link.txt");
+        msg_link.file_operation.insert("link".to_string(), "target.txt".to_string());
+        wl.incoming.push(msg_link);
+
+        sender.work(&mut wl).await.unwrap();
+
+        assert_eq!(wl.ok.len(), 3, "All file operation messages should succeed without needing local file");
+        assert_eq!(wl.failed.len(), 0);
     }
 }
