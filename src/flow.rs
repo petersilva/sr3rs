@@ -144,7 +144,6 @@ pub trait Flow: Send + Sync {
     /// to from which relative path trees would start.
 
     fn message_adjust_filter(&self, msg: &mut Message ) {
-        crate::info!("message_adjust_filter START" );
         let mirror = msg.delete_on_post.get("_mirror").map(|s| s == "true").unwrap_or(false);
         let raw_dest_dir = msg.delete_on_post.get("_dest_dir").cloned().unwrap_or_else(|| ".".to_string());
         let config = self.config();
@@ -193,7 +192,7 @@ pub trait Flow: Send + Sync {
             }
         }
 
-        crate::info!("initial dest_dir: {:?} mirror: {:?}, rel_path: {:?}", dest_dir, mirror, rel_path);
+        // crate::info!("initial dest_dir: {:?} mirror: {:?}, rel_path: {:?}", dest_dir, mirror, rel_path);
 
         let clean_rel = rel_path.trim_start_matches('/');
         let clean_dest = dest_dir.trim_start_matches('/');
@@ -214,7 +213,7 @@ pub trait Flow: Send + Sync {
             ("".to_string(), parts.last().unwrap_or(&"").to_string())
         };
 
-        crate::info!("2nd raw_dest_dir: {:?} mirror: {:?}, dir_parts: {:?}, filename: {:?}", raw_dest_dir, mirror, dir_parts, filename);
+        //crate::info!("2nd raw_dest_dir: {:?} mirror: {:?}, dir_parts: {:?}, filename: {:?}", raw_dest_dir, mirror, dir_parts, filename);
         if (mirror || is_dir_msg) && !dir_parts.is_empty() {
             if !new_dir.is_empty() && new_dir != "." {
                 if !new_dir.ends_with('/') { 
@@ -229,7 +228,7 @@ pub trait Flow: Send + Sync {
         msg.delete_on_post.insert("new_file".to_string(), filename.to_string());
 
 
-        crate::info!(" new_dir: {:?}, filename: {:?}", new_dir, filename);
+        //crate::info!(" new_dir: {:?}, filename: {:?}", new_dir, filename);
 
         let new_full_path = if new_dir.is_empty() || new_dir == "." {
              PathBuf::from(&filename)
@@ -249,7 +248,7 @@ pub trait Flow: Send + Sync {
         }
 
         crate::info!(" post_base_dir: {:?}, new_full_path: {:?}, rel_path: {:?}", config.post_base_dir, new_full_path, msg.rel_path);
-        crate::info!("message_adjust_filter END" );
+        //crate::info!("message_adjust_filter END" );
 
     }
 
@@ -748,9 +747,7 @@ pub trait Flow: Send + Sync {
 
     fn message_adjust_post(&self, m: &mut Message, p: &crate::config::publisher::Publisher ) {
 
-        crate::info!("message_adjust_post START" );
-        crate::info!("message_adjust_post publisher p: {:?}", p );
-
+        //crate::info!("message_adjust_post publisher p: {:?}", p );
         crate::info!("message_adjust_post new_dir: {:?} new_file: {:?}",  m.delete_on_post.get("new_dir").unwrap(), m.delete_on_post.get("new_file").unwrap() );
 
         let new_dir = match m.delete_on_post.get("new_dir") {
@@ -771,9 +768,7 @@ pub trait Flow: Send + Sync {
 
         let new_full_path = PathBuf::from(new_dir).join(new_file);
 
-        crate::info!("message_adjust_post new_full_path: {:?}", new_full_path );
-        crate::info!("message_adjust_post post_base_url: {:?}, post_base_dir: {:?}", p.base_url, p.base_dir );
-
+        crate::info!("message_adjust_post new_full_path: {:?}, post_base_url: {:?}, post_base_dir: {:?}", new_full_path, p.base_url, p.base_dir );
 
         if let Some(base_dir) = &p.base_dir {
             match new_full_path.strip_prefix(base_dir) {
@@ -795,7 +790,6 @@ pub trait Flow: Send + Sync {
 
         // deferred: convert to windows backslashes in path.
         crate::info!("message_adjust_post new_rel_path: {:?}", m.rel_path );
-        crate::info!("message_adjust_post END" );
     }
 
     async fn post(&self, worklist: &mut Worklist) -> anyhow::Result<()> {
