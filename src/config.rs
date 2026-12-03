@@ -394,7 +394,7 @@ impl Config {
             }
             "post" | "cpost" => {
                 self.download = false;
-                self.post_on_start = true;
+                self.post_on_start = false;
                 self.sleep = std::time::Duration::ZERO;
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("file".to_string());
