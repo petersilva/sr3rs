@@ -90,7 +90,7 @@ pub struct RetryPlugin {
     pub retry_refilter: bool,
     pub attempts: u32,
     pub retry_count_max: u32,
-    pub retry_ttl: f64,
+    pub retry_ttl: std::time::Duration,
     pub batch_size: usize,
     pub download_retry: Mutex<Option<SimpleDiskQueue>>,
     pub pending_download_retry: Mutex<Option<SimpleDiskQueue>>,
@@ -138,9 +138,10 @@ impl RetryPlugin {
     }
 
     fn is_expired(&self, msg: &Message) -> bool {
-        if self.retry_ttl > 0.0 {
-            let age = (chrono::Utc::now() - msg.pub_time).num_seconds() as f64;
-            age > self.retry_ttl
+        if !self.retry_ttl.is_zero() {
+            let age_secs = (chrono::Utc::now() - msg.pub_time).num_seconds().max(0) as u64;
+            let age_dur = std::time::Duration::from_secs(age_secs);
+            age_dur > self.retry_ttl
         } else {
             false
         }
@@ -220,7 +221,7 @@ impl FlowCB for RetryPlugin {
         }
 
         // Purge expired messages from all queues
-        if self.retry_ttl > 0.0 {
+        if !self.retry_ttl.is_zero() {
             let mut purged = 0;
             if let Some(q) = self.download_retry.lock().unwrap().as_mut() {
                 purged += q.retain(|m| !self.is_expired(m));
@@ -235,7 +236,7 @@ impl FlowCB for RetryPlugin {
                 purged += q.retain(|m| !self.is_expired(m));
             }
             if purged > 0 {
-                crate::info!("RetryPlugin housekeeping: purged {} expired messages (retry_ttl={:.1}s)", purged, self.retry_ttl);
+                crate::info!("RetryPlugin housekeeping: purged {} expired messages (retry_ttl={:.1}s)", purged, self.retry_ttl.as_secs_f64());
             }
         }
 
@@ -268,7 +269,7 @@ impl FlowCB for RetryPlugin {
                     for m in msgs {
                         if self.is_expired(&m) {
                             let age = (chrono::Utc::now() - m.pub_time).num_milliseconds() as f64 / 1000.0;
-                            crate::info!("RetryPlugin: dropping expired message from download retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
+                            crate::info!("RetryPlugin: dropping expired message from download retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl.as_secs_f64(), m.base_url, m.rel_path);
                         } else {
                             valid_msgs.push(m);
                         }
@@ -312,7 +313,7 @@ impl FlowCB for RetryPlugin {
                 for m in msgs {
                     if self.is_expired(&m) {
                         let age = (chrono::Utc::now() - m.pub_time).num_milliseconds() as f64 / 1000.0;
-                        crate::info!("RetryPlugin: dropping expired message from download retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
+                        crate::info!("RetryPlugin: dropping expired message from download retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl.as_secs_f64(), m.base_url, m.rel_path);
                     } else {
                         valid_msgs.push(m);
                     }
@@ -390,7 +391,7 @@ impl FlowCB for RetryPlugin {
                 for m in msgs {
                     if self.is_expired(&m) {
                         let age = (chrono::Utc::now() - m.pub_time).num_milliseconds() as f64 / 1000.0;
-                        crate::info!("RetryPlugin: dropping expired message from post retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl, m.base_url, m.rel_path);
+                        crate::info!("RetryPlugin: dropping expired message from post retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl.as_secs_f64(), m.base_url, m.rel_path);
                     } else {
                         valid_msgs.push(m);
                     }
@@ -575,10 +576,10 @@ mod tests {
         config.host_dir = Some(temp_dir.path().to_string_lossy().to_string());
         config.component = "shovel".to_string();
         config.configname = Some("test_retry_ttl".to_string());
-        config.expire = Some(10.0); // 10 seconds expire
+        config.expire = Some(std::time::Duration::from_secs(10)); // 10 seconds expire
         config.finalize().unwrap();
 
-        assert_eq!(config.retry_ttl, 10.0);
+        assert_eq!(config.retry_ttl, std::time::Duration::from_secs(10));
 
         let mut plugin = RetryPlugin::new(&config);
         plugin.on_start().await.unwrap();

@@ -5,7 +5,6 @@
 
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
-use std::fs;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Report {

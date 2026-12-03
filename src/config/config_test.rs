@@ -150,16 +150,16 @@ fn test_read_line_duration() {
     let mut config = Config::default();
     
     config.parse_string("sleep 30", "test.conf").unwrap();
-    assert_eq!(config.sleep, 30.0);
+    assert_eq!(config.sleep, std::time::Duration::from_secs(30));
 
     config.parse_string("sleep 30m", "test.conf").unwrap();
-    assert_eq!(config.sleep, (30 * 60) as f64);
+    assert_eq!(config.sleep, std::time::Duration::from_secs(30 * 60));
 
     config.parse_string("sleep 3h", "test.conf").unwrap();
-    assert_eq!(config.sleep, (3 * 60 * 60) as f64);
+    assert_eq!(config.sleep, std::time::Duration::from_secs(3 * 60 * 60));
 
     config.parse_string("sleep 2d", "test.conf").unwrap();
-    assert_eq!(config.sleep, (2 * 24 * 60 * 60) as f64);
+    assert_eq!(config.sleep, std::time::Duration::from_secs(2 * 24 * 60 * 60));
 }
 
 #[test]
@@ -179,11 +179,12 @@ fn test_nodupe_ttl_parsing() {
     let mut config = Config::default();
     config.apply_component_defaults("subscribe");
     
-    assert_eq!(config.nodupe_ttl, 0);
+    assert!(config.nodupe_ttl.is_zero());
     
-    assert_eq!(parse_duration("on"), 300);
-    assert_eq!(parse_duration("30m"), 1800);
-    assert_eq!(parse_duration("off"), 0);
+    assert_eq!(parse_duration("on"), std::time::Duration::from_secs(300));
+    assert_eq!(parse_duration("30m"), std::time::Duration::from_secs(1800));
+    assert_eq!(parse_duration("0.1"), std::time::Duration::from_millis(100));
+    assert!(parse_duration("off").is_zero());
 }
 
 #[test]
@@ -502,31 +503,31 @@ fn test_inflight_file_age_min_parsing() {
     // Numeric value setting file_age_min
     let mut config1 = Config::default();
     config1.parse_string("inflight 10", "test.conf").unwrap();
-    assert_eq!(config1.file_age_min, 10.0);
+    assert_eq!(config1.file_age_min, std::time::Duration::from_secs(10));
     assert_eq!(config1.options.get("inflight"), Some(&"10".to_string()));
 
     // Duration string setting file_age_min
     let mut config2 = Config::default();
     config2.parse_string("inflight 2m", "test.conf").unwrap();
-    assert_eq!(config2.file_age_min, 120.0);
+    assert_eq!(config2.file_age_min, std::time::Duration::from_secs(120));
 
     // Non-numeric prefix/suffix setting does NOT modify file_age_min
     let mut config3 = Config::default();
     config3.parse_string("inflight .tmp", "test.conf").unwrap();
-    assert_eq!(config3.file_age_min, 0.0);
+    assert!(config3.file_age_min.is_zero());
     assert_eq!(config3.options.get("inflight"), Some(&".tmp".to_string()));
 
     // "None" setting does NOT modify file_age_min
     let mut config4 = Config::default();
     config4.parse_string("inflight None", "test.conf").unwrap();
-    assert_eq!(config4.file_age_min, 0.0);
+    assert!(config4.file_age_min.is_zero());
 }
 
 #[test]
 fn test_callback_ordering_in_finalize() {
     let mut config = Config::default();
     config.component = "shovel".to_string();
-    config.nodupe_ttl = 300;
+    config.nodupe_ttl = std::time::Duration::from_secs(300);
     config.parse_string("callback filter.fdelay", "test.conf").unwrap();
     config.parse_string("callback filter.pclean_f90", "test.conf").unwrap();
     config.finalize().unwrap();
@@ -536,6 +537,25 @@ fn test_callback_ordering_in_finalize() {
     assert_eq!(config.flow_callbacks[2], "retry");
     assert_eq!(config.flow_callbacks[3], "filter.fdelay");
     assert_eq!(config.flow_callbacks[4], "filter.pclean_f90");
+}
+
+#[test]
+fn test_poll_sleep_to_scheduled_interval() {
+    let mut config1 = Config::default();
+    config1.component = "poll".to_string();
+    config1.sleep = std::time::Duration::from_secs(30);
+    config1.finalize().unwrap();
+
+    assert_eq!(config1.scheduled_interval, std::time::Duration::from_secs(30));
+    assert_eq!(config1.sleep, std::time::Duration::from_secs(1));
+
+    let mut config2 = Config::default();
+    config2.component = "poll".to_string();
+    config2.sleep = std::time::Duration::from_millis(100);
+    config2.finalize().unwrap();
+
+    assert!(config2.scheduled_interval.is_zero());
+    assert_eq!(config2.sleep, std::time::Duration::from_millis(100));
 }
 
 

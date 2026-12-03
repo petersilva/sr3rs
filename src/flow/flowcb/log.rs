@@ -78,7 +78,7 @@ impl LogPlugin {
         }
 
         let log_duplicates = config.options.get("logDuplicates").map(|v| is_true(v)).unwrap_or(false)
-            || config.nodupe_ttl > 0
+            || !config.nodupe_ttl.is_zero()
             || config.flow_callbacks.iter().any(|c| c == "nodupe" || c.starts_with("nodupe."));
 
         if log_duplicates {
@@ -382,7 +382,7 @@ mod tests {
     #[tokio::test]
     async fn test_log_plugin_nodupe_304() {
         let mut config = Config::default();
-        config.nodupe_ttl = 1200;
+        config.nodupe_ttl = std::time::Duration::from_secs(1200);
         config.flow_callbacks.push("nodupe".to_string());
 
         let plugin = LogPlugin::new(&config);

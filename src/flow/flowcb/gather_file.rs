@@ -176,12 +176,11 @@ impl GatherFilePlugin {
             if metadata.is_file() {
                 if let Ok(mtime) = metadata.modified() {
                     if let Ok(duration) = SystemTime::now().duration_since(mtime) {
-                        let age = duration.as_secs_f64();
-                        if age < self.config.file_age_min {
-                            crate::info!("GatherFile: file {} is too young (age {:.1}s < file_age_min {:.1}s), waiting in pending queue...", path.display(), age, self.config.file_age_min);
+                        if !self.config.file_age_min.is_zero() && duration < self.config.file_age_min {
+                            crate::info!("GatherFile: file {} is too young (age {:.1}s < file_age_min {:?}), waiting in pending queue...", path.display(), duration.as_secs_f64(), self.config.file_age_min);
                             return Err(anyhow::anyhow!("File too young"));
                         }
-                        if self.config.file_age_max > 0.0 && age > self.config.file_age_max {
+                        if !self.config.file_age_max.is_zero() && duration > self.config.file_age_max {
                             return Err(anyhow::anyhow!("File too old"));
                         }
                     }
@@ -244,7 +243,7 @@ impl GatherFilePlugin {
         }
 
         // If sleep <= 0 or directory is not explicitly set (defaulting to "."), don't start a watcher.
-        if self.config.sleep <= 0.0 || self.config.directory.as_os_str().is_empty() || self.config.directory == Path::new(".") {
+        if self.config.sleep.is_zero() || self.config.directory.as_os_str().is_empty() || self.config.directory == Path::new(".") {
             return Ok(());
         }
 
@@ -309,7 +308,7 @@ impl FlowCB for GatherFilePlugin {
         self.pending_paths.clear();
         self.primed = false;
         self.initial_scan_done = false;
-        if self.config.sleep > 0.0 {
+        if !self.config.sleep.is_zero() {
             let _ = self.setup_watcher();
         }
         Ok(())
@@ -333,7 +332,7 @@ impl FlowCB for GatherFilePlugin {
         }
 
         // Try setting up watcher if not active yet and sleep > 0
-        if self.config.sleep > 0.0 && self.watcher.is_none() && self.rx.is_none() {
+        if !self.config.sleep.is_zero() && self.watcher.is_none() && self.rx.is_none() {
             let _ = self.setup_watcher();
         }
 
@@ -459,7 +458,7 @@ impl FlowCB for GatherFilePlugin {
 
         // 4. Fallback/Reset for next polling cycle if no watcher
         if self.watcher.is_none() && self.primed {
-            if self.config.sleep > 0.0 {
+            if !self.config.sleep.is_zero() {
                 self.primed = false;
             }
         }
@@ -536,7 +535,7 @@ mod tests {
 
         let mut config = Config::default();
         config.directory = base_dir.clone();
-        config.file_age_min = 1.0; // 1 second minimum age
+        config.file_age_min = std::time::Duration::from_secs(1); // 1 second minimum age
 
         let mut plugin = GatherFilePlugin::new(&config);
         plugin.initial_scan_done = true;

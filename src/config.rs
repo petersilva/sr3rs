@@ -58,7 +58,6 @@ pub struct Config {
     pub report_exchange: Option<String>,
     pub queue_name: String,
     pub prefetch: u32,
-    pub expire: Option<f64>,
     pub cluster: Option<String>,
     pub hostname: Option<String>,
     pub source: Option<String>,
@@ -76,7 +75,8 @@ pub struct Config {
     pub message_debug_dump: bool,
     pub mirror: bool,
     pub instances: u32,
-    pub housekeeping: u32, // seconds
+    pub housekeeping: std::time::Duration,
+    pub expire: Option<std::time::Duration>,
     pub message_count_max: u32,
     pub message_rate_max: f64,
     pub max_inflight_messages: u32,
@@ -103,21 +103,23 @@ pub struct Config {
     // Advanced options from default_options
     pub attempts: u32,
     pub retry_count_max: u32,
-    pub retry_ttl: f64,
+    pub retry_ttl: std::time::Duration,
     pub retry_empty_before_exit: bool,
     pub batch: u32,
     pub delete: bool,
     pub dry_run: bool,
     pub log_reject: bool,
-    pub nodupe_ttl: u32,
-    pub file_age_min: f64,
-    pub file_age_max: f64,
+    pub nodupe_ttl: std::time::Duration,
+    pub file_age_min: std::time::Duration,
+    pub file_age_max: std::time::Duration,
+    pub message_age_max: std::time::Duration,
+    pub post_message_age_max: std::time::Duration,
     pub file_size_max: u64,
     pub overwrite: bool,
     pub recursive: bool,
     pub follow_symlinks: bool,
-    pub timeout: u32,
-    pub sleep: f64,
+    pub timeout: std::time::Duration,
+    pub sleep: std::time::Duration,
     pub perm_default: u32,
     pub perm_dir_default: u32,
     pub perm_log: u32,
@@ -133,7 +135,7 @@ pub struct Config {
     pub memory_multiplier: f64,
     pub statehost: bool,
     pub host_dir: Option<String>,
-    pub scheduled_interval: u32,
+    pub scheduled_interval: std::time::Duration,
     pub scheduled_hour: Vec<String>,
     pub scheduled_minute: Vec<String>,
     pub scheduled_time: Vec<String>,
@@ -191,7 +193,7 @@ impl Default for Config {
             do_download: None,
             mirror: true, // Default for most components in SR3
             instances: 1,
-            housekeeping: 300,
+            housekeeping: std::time::Duration::from_secs(300),
             message_count_max: 0,
             message_rate_max: 0.0,
             message_debug_dump: false,
@@ -212,21 +214,23 @@ impl Default for Config {
 
             attempts: 3,
             retry_count_max: 0,
-            retry_ttl: 0.0,
+            retry_ttl: std::time::Duration::ZERO,
             retry_empty_before_exit: false,
             batch: 100,
             delete: false,
             dry_run: false,
             log_reject: false,
-            nodupe_ttl: 0,
-            file_age_min: 0.0,
-            file_age_max: 0.0,
+            nodupe_ttl: std::time::Duration::ZERO,
+            file_age_min: std::time::Duration::ZERO,
+            file_age_max: std::time::Duration::ZERO,
+            message_age_max: std::time::Duration::ZERO,
+            post_message_age_max: std::time::Duration::ZERO,
             file_size_max: 0,
             overwrite: true,
             recursive: true,
             follow_symlinks: false,
-            timeout: 300,
-            sleep: 0.1,
+            timeout: std::time::Duration::from_secs(300),
+            sleep: std::time::Duration::from_millis(100),
             perm_default: 0,
             perm_dir_default: 0o775,
             perm_log: 0o600,
@@ -243,7 +247,7 @@ impl Default for Config {
             memory_multiplier: 3.0,
             statehost: false,
             host_dir: None,
-            scheduled_interval: 0,
+            scheduled_interval: std::time::Duration::ZERO,
             scheduled_hour: Vec::new(),
             scheduled_minute: Vec::new(),
             scheduled_time: Vec::new(),
@@ -358,9 +362,9 @@ impl Config {
 
         match component {
             "poll" => {
-                self.nodupe_ttl = 7 * 3600;
+                self.nodupe_ttl = std::time::Duration::from_secs(7 * 3600);
                 self.perm_default = 0o400;
-                self.sleep = 5.0;
+                self.sleep = std::time::Duration::from_secs(5);
                 self.flow_callbacks.push("scheduled".to_string());
                 self.flow_callbacks.push("poll".to_string());
                 self.flow_callbacks.push("nodupe".to_string());
@@ -370,7 +374,7 @@ impl Config {
             "subscribe" => {
                 self.download = true;
                 self.mirror = false;
-                self.nodupe_ttl = 0;
+                self.nodupe_ttl = std::time::Duration::ZERO;
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
@@ -378,7 +382,7 @@ impl Config {
             "sarra" => {
                 self.download = true;
                 self.mirror = true;
-                self.nodupe_ttl = 0;
+                self.nodupe_ttl = std::time::Duration::ZERO;
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
@@ -391,7 +395,7 @@ impl Config {
             "post" | "cpost" => {
                 self.download = false;
                 self.post_on_start = true;
-                self.sleep = 0.0;
+                self.sleep = std::time::Duration::ZERO;
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("file".to_string());
                 self.flow_callbacks.push("log".to_string());
@@ -399,7 +403,7 @@ impl Config {
             }            
             "watch" => {
                 self.download = false;
-                self.sleep = 5.0;
+                self.sleep = std::time::Duration::from_secs(5);
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("file".to_string());
                 self.flow_callbacks.push("log".to_string());
@@ -412,7 +416,7 @@ impl Config {
                 self.flow_callbacks.push("retry".to_string());
             }
             "winnow" => {
-                self.nodupe_ttl = 300;
+                self.nodupe_ttl = std::time::Duration::from_secs(300);
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
@@ -719,7 +723,7 @@ impl Config {
                 }
                 "expire" => {
                     if let Some(ref val) = v {
-                        self.expire = Some(parse_duration(val) as f64);
+                        self.expire = Some(parse_duration(val));
                     }
                     Ok(())
                 }
@@ -843,7 +847,7 @@ impl Config {
                 }
                 "retryTTL" | "retry_ttl" => {
                     if let Some(ref val) = v {
-                        self.retry_ttl = parse_duration(val) as f64;
+                        self.retry_ttl = parse_duration(val);
                     }
                     Ok(())
                 }
@@ -876,13 +880,13 @@ impl Config {
                 }
                 "fileAgeMin" | "file_age_min" => {
                     if let Some(ref val) = v {
-                        self.file_age_min = parse_duration(val) as f64;
+                        self.file_age_min = parse_duration(val);
                     }
                     Ok(())
                 }
                 "fileAgeMax" | "file_age_max" => {
                     if let Some(ref val) = v {
-                        self.file_age_max = parse_duration(val) as f64;
+                        self.file_age_max = parse_duration(val);
                     }
                     Ok(())
                 }
@@ -915,7 +919,7 @@ impl Config {
                 }
                 "sleep" => {
                     if let Some(ref val) = v {
-                        self.sleep = parse_duration(val) as f64;
+                        self.sleep = parse_duration(val);
                     }
                     Ok(())
                 }
@@ -1022,7 +1026,7 @@ impl Config {
                     if let Some(ref val) = v {
                         self.options.insert(k.to_string(), val.to_string());
                         if val.trim().chars().next().map_or(false, |c| c.is_ascii_digit()) {
-                            let dur = parse_duration(val) as f64;
+                            let dur = parse_duration(val);
                             self.file_age_min = dur;
                         }
                     }
@@ -1125,7 +1129,7 @@ impl Config {
                                 topic: topic.clone(),
                             });
                         }
-                        sub.queue.expire = self.expire;
+                        sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
                         found = true;
                         break;
                     }
@@ -1142,7 +1146,7 @@ impl Config {
                     Some(exchange),
                     topic,
                 );
-                new_sub.queue.expire = self.expire;
+                new_sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
                 self.subscriptions.push(new_sub);
             }
         }
@@ -1413,7 +1417,7 @@ impl Config {
                 log::info!("POLL/VIP: setting loopback subscription to post_broker for cache warming.");
                 self.broker = self.post_broker.clone();
             }
-            if (self.nodupe_ttl as f64) < self.file_age_max {
+            if !self.nodupe_ttl.is_zero() && self.nodupe_ttl < self.file_age_max {
                 log::warn!("nodupe_ttl < fileAgeMax means some files could age out of the cache and be re-ingested ( see : https://github.com/MetPX/sarracenia/issues/904 )");
             }
         } else if self.component == "sender" {
@@ -1529,13 +1533,25 @@ impl Config {
             }
         }
 
-        if self.retry_ttl == 0.0 {
+        if self.component == "poll" {
+            let has_scheduled = !self.scheduled_interval.is_zero()
+                || !self.scheduled_hour.is_empty()
+                || !self.scheduled_minute.is_empty()
+                || !self.scheduled_time.is_empty();
+
+            if !has_scheduled && self.sleep > std::time::Duration::from_secs(1) {
+                self.scheduled_interval = self.sleep;
+                self.sleep = std::time::Duration::from_secs(1);
+            }
+        }
+
+        if self.retry_ttl.is_zero() {
             if let Some(exp) = self.expire {
                 self.retry_ttl = exp;
             }
         }
 
-        if self.nodupe_ttl > 0 && !self.flow_callbacks.iter().any(|c| c == "nodupe" || c.starts_with("nodupe.")) {
+        if !self.nodupe_ttl.is_zero() && !self.flow_callbacks.iter().any(|c| c == "nodupe" || c.starts_with("nodupe.")) {
             self.flow_callbacks.insert(0, "nodupe".to_string());
         }
 
@@ -1570,28 +1586,43 @@ pub fn is_true(s: &str) -> bool {
     s == "true" || s == "yes" || s == "on" || s == "1"
 }
 
-fn parse_duration(s: &str) -> u32 {
-    if s.is_empty() { return 0; }
+pub fn parse_duration(s: &str) -> std::time::Duration {
+    let s = s.trim();
+    if s.is_empty() {
+        return std::time::Duration::ZERO;
+    }
     let s_lower = s.to_lowercase();
     if is_true(&s_lower) {
-        return 300;
+        return std::time::Duration::from_secs(300);
     }
-    if s_lower == "false" || s_lower == "off" || s_lower == "no" || s_lower == "0" {
-        return 0;
+    if s_lower == "false" || s_lower == "off" || s_lower == "no" || s_lower == "0" || s_lower == "none" {
+        return std::time::Duration::ZERO;
     }
-    let last_char = s_lower.chars().last().unwrap();
-    if last_char.is_ascii_digit() {
-        return s_lower.parse().unwrap_or(0);
+
+    if let Ok(secs) = s_lower.parse::<f64>() {
+        return std::time::Duration::from_secs_f64(secs.max(0.0));
     }
-    let val: u32 = s_lower[..s_lower.len()-1].parse().unwrap_or(0);
-    match last_char {
-        's' => val,
-        'm' => val * 60,
-        'h' => val * 3600,
-        'd' => val * 86400,
-        'w' => val * 604800,
-        _ => val,
-    }
+
+    let (num_str, unit) = if s_lower.ends_with("ms") {
+        (&s_lower[..s_lower.len() - 2], "ms")
+    } else if s_lower.ends_with('s') || s_lower.ends_with('m') || s_lower.ends_with('h') || s_lower.ends_with('d') || s_lower.ends_with('w') {
+        (&s_lower[..s_lower.len() - 1], &s_lower[s_lower.len() - 1..])
+    } else {
+        (s_lower.as_str(), "s")
+    };
+
+    let val: f64 = num_str.trim().parse().unwrap_or(0.0);
+    let mult = match unit {
+        "ms" => 0.001,
+        "s" => 1.0,
+        "m" => 60.0,
+        "h" => 3600.0,
+        "d" => 86400.0,
+        "w" => 604800.0,
+        _ => 1.0,
+    };
+
+    std::time::Duration::from_secs_f64((val * mult).max(0.0))
 }
 
 fn parse_count(s: &str) -> u32 {
@@ -1688,10 +1719,11 @@ mod tests {
 
     #[test]
     fn test_parse_duration() {
-        assert_eq!(parse_duration("300"), 300);
-        assert_eq!(parse_duration("5m"), 300);
-        assert_eq!(parse_duration("1h"), 3600);
-        assert_eq!(parse_duration("1d"), 86400);
+        assert_eq!(parse_duration("300"), std::time::Duration::from_secs(300));
+        assert_eq!(parse_duration("5m"), std::time::Duration::from_secs(300));
+        assert_eq!(parse_duration("1h"), std::time::Duration::from_secs(3600));
+        assert_eq!(parse_duration("1d"), std::time::Duration::from_secs(86400));
+        assert_eq!(parse_duration("0.1"), std::time::Duration::from_millis(100));
     }
 
     #[test]

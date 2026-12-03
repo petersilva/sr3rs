@@ -395,7 +395,7 @@ async fn main() -> Result<()> {
             // Save state for foreground run
             config.save_state()?;
 
-            let is_interactive = (component == "post" || component == "cpost") && config.sleep <= 0.0;
+            let is_interactive = (component == "post" || component == "cpost") && config.sleep.is_zero();
 
             let pid_file = if !is_interactive {
                 let p = paths::get_pid_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), 1);
@@ -456,7 +456,7 @@ async fn main() -> Result<()> {
                 }
 
                 // Skip interactive components for start command unless sleep > 0
-                let is_interactive = (comp == "post" || comp == "cpost") && config.sleep <= 0.0;
+                let is_interactive = (comp == "post" || comp == "cpost") && config.sleep.is_zero();
                 if is_interactive {
                     sr3rs::info!("Skipping start for interactive component: {} ({})", comp, config_file);
                     continue;
@@ -678,7 +678,7 @@ async fn main() -> Result<()> {
                     false
                 };
 
-                let is_interactive = (comp == "post" || comp == "cpost") && config.sleep <= 0.0;
+                let is_interactive = (comp == "post" || comp == "cpost") && config.sleep.is_zero();
 
                 let mut state = if state_dir.join("disabled").exists() {
                     "stop".to_string()

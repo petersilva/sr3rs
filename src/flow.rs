@@ -994,7 +994,7 @@ pub trait Flow: Send + Sync {
     async fn run_with_shutdown(&self, token: CancellationToken) -> anyhow::Result<()> {
         let mut worklist = Worklist::new();
         let mut last_housekeeping = std::time::Instant::now();
-        let housekeeping_interval = std::time::Duration::from_secs(self.config().housekeeping as u64);
+        let housekeeping_interval = self.config().housekeeping;
         let mut total_messages: usize = 0;
         let message_count_max = self.config().message_count_max as usize;
 
@@ -1052,9 +1052,7 @@ pub trait Flow: Send + Sync {
                         return Ok(());
                     }
 
-                    _ = tokio::time::sleep(
-                        tokio::time::Duration::from_secs_f64(self.config().sleep)
-                    ) => {}
+                    _ = tokio::time::sleep(self.config().sleep) => {}
                 }
             }
         

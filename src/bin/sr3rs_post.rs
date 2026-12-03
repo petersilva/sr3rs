@@ -93,7 +93,7 @@ async fn main() -> Result<()> {
         let mut flow = SubscribeFlow::new(config_obj.clone());
         flow.connect().await?;
 
-        let is_daemon = config_obj.sleep > 0.0;
+        let is_daemon = !config_obj.sleep.is_zero();
         let pid_file = if is_daemon {
             let p = sr3rs::config::paths::get_pid_filename(
                 config_obj.host_dir.as_deref(),
@@ -113,7 +113,7 @@ async fn main() -> Result<()> {
         };
 
         let run_res = if is_daemon {
-            sr3rs::info!("sleep > 0.0 ({}s): running as continuous watcher for {}.", config_obj.sleep, config_file);
+            sr3rs::info!("sleep > 0 ({:?}): running as continuous watcher for {}.", config_obj.sleep, config_file);
             let token = tokio_util::sync::CancellationToken::new();
             let token_clone = token.clone();
             tokio::spawn(async move {

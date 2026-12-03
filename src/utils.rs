@@ -507,7 +507,7 @@ pub fn get_state(config_file: &str) -> String {
         false
     };
 
-    let is_interactive = (comp == "post" || comp == "cpost") && config.sleep <= 0.0;
+    let is_interactive = (comp == "post" || comp == "cpost") && config.sleep.is_zero();
 
     let mut state = if state_dir.join("disabled").exists() {
         "stop".to_string()

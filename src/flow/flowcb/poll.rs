@@ -12,9 +12,12 @@ use crate::utils::redact_url;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 
+use crate::flow::flowcb::scheduled::Scheduler;
+
 pub struct PollPlugin {
     pub name: String,
     pub config: Config,
+    pub scheduler: Scheduler,
 }
 
 impl PollPlugin {
@@ -22,6 +25,7 @@ impl PollPlugin {
         Self {
             name: "poll".to_string(),
             config: config.clone(),
+            scheduler: Scheduler::new(config, std::time::Duration::from_secs(10)), // Default 10s polling interval
         }
     }
 
@@ -97,6 +101,10 @@ impl FlowCB for PollPlugin {
             return Ok(());
         }
 
+        if !self.scheduler.ready_to_gather() {
+            return Ok(());
+        }
+
         let poll_url_str = match &self.config.poll_url {
             Some(u) => u.clone(),
             None => {
@@ -163,5 +171,18 @@ mod tests {
         let config = Config::default();
         let plugin = PollPlugin::new(&config);
         assert_eq!(plugin.name, "poll");
+    }
+
+    #[test]
+    fn test_poll_plugin_scheduler_pacing() {
+        let mut config = Config::default();
+        config.scheduled_interval = std::time::Duration::from_secs(10);
+
+        let mut plugin = PollPlugin::new(&config);
+        // First check ready immediately on startup
+        assert!(plugin.scheduler.ready_to_gather());
+
+        // Second check immediately after should be false due to 10s interval pacing
+        assert!(!plugin.scheduler.ready_to_gather());
     }
 }

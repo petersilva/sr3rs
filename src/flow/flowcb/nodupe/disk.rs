@@ -42,9 +42,9 @@ impl DiskNoDupePlugin {
             .join(&config_part)
             .join(format!("recent_files_001.cache"));
 
-        let file_age_min = config.file_age_min;
-        let file_age_max = config.file_age_max;
-        let nodupe_ttl = config.nodupe_ttl as f64;
+        let file_age_min = config.file_age_min.as_secs_f64();
+        let file_age_max = config.file_age_max.as_secs_f64();
+        let nodupe_ttl = config.nodupe_ttl.as_secs_f64();
 
         Self {
             name: "nodupe.disk".to_string(),
@@ -364,7 +364,7 @@ mod tests {
         let mut config = Config::default();
         config.component = "sarra".to_string();
         config.configname = Some("test".to_string());
-        config.nodupe_ttl = 3600;
+        config.nodupe_ttl = std::time::Duration::from_secs(3600);
 
         let now = DiskNoDupePlugin::now_flt();
         let mtime = (now - 100.0).to_string();
@@ -412,9 +412,9 @@ mod tests {
     async fn test_disk_nodupe_file_ages() {
         let tmp = tempdir().unwrap();
         let mut config = Config::default();
-        config.file_age_min = 10.0;
-        config.file_age_max = 3600.0;
-        config.nodupe_ttl = 3600;
+        config.file_age_min = std::time::Duration::from_secs(10);
+        config.file_age_max = std::time::Duration::from_secs(3600);
+        config.nodupe_ttl = std::time::Duration::from_secs(3600);
 
         let now = DiskNoDupePlugin::now_flt();
         
@@ -459,7 +459,7 @@ mod tests {
         let mut config = Config::default();
         config.component = "sarra".to_string();
         config.configname = Some("test_hk".to_string());
-        config.nodupe_ttl = 1; // 1 second TTL
+        config.nodupe_ttl = std::time::Duration::from_secs(1); // 1 second TTL
 
         let mut plugin = DiskNoDupePlugin::new(&config);
         {
