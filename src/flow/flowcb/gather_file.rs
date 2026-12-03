@@ -422,16 +422,8 @@ impl FlowCB for GatherFilePlugin {
                                 count += walked.len();
                                 worklist.incoming.extend(walked);
                             } else {
-                                match self.make_message(&path, &base_dir) {
-                                    Ok(msg) => {
-                                        worklist.incoming.push(msg);
-                                        count += 1;
-                                    }
-                                    Err(_) => {
-                                        if !self.pending_paths.contains(&path) {
-                                            self.pending_paths.push(path);
-                                        }
-                                    }
+                                if !self.pending_paths.contains(&path) {
+                                    self.pending_paths.push(path);
                                 }
                             }
                         }
@@ -451,7 +443,34 @@ impl FlowCB for GatherFilePlugin {
                 }
             }
             self.rx = Some(rx);
-            if count > 0 {
+
+            // Process pending paths collected from watcher events or previous attempts
+            if !self.pending_paths.is_empty() {
+                let mut remaining = Vec::new();
+                let paths = std::mem::take(&mut self.pending_paths);
+                for path in paths {
+                    let base_dir = self.longest_base_dir(&path);
+                    if path.exists() {
+                        if path.is_dir() {
+                            let walked = self.walk(&path, &base_dir);
+                            worklist.incoming.extend(walked);
+                        } else {
+                            match self.make_message(&path, &base_dir) {
+                                Ok(msg) => {
+                                    worklist.incoming.push(msg);
+                                    count += 1;
+                                }
+                                Err(_) => {
+                                    remaining.push(path);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.pending_paths = remaining;
+            }
+
+            if count > 0 || !worklist.incoming.is_empty() {
                 return Ok(());
             }
         }
@@ -590,5 +609,35 @@ mod tests {
         let msg = &worklist.incoming[0];
         assert!(msg.file_operation.contains_key("remove"));
         assert_eq!(msg.rel_path, "deleted_file.txt");
+    }
+
+    #[tokio::test]
+    async fn test_gather_coalesce_events() {
+        let dir = tempdir().unwrap();
+        let base_dir = dir.path().to_path_buf();
+        let file_path = base_dir.join("coalesce_test.txt");
+        fs::write(&file_path, "initial content").unwrap();
+
+        let mut config = Config::default();
+        config.directory = base_dir.clone();
+
+        let mut plugin = GatherFilePlugin::new(&config);
+        plugin.initial_scan_done = true;
+        plugin.primed = true;
+
+        // Send 4 Create/Modify events for the same file
+        let (tx, rx) = mpsc::channel(100);
+        tx.send(Ok(FileWatcherEvent::CreateOrModify(file_path.clone()))).await.unwrap();
+        tx.send(Ok(FileWatcherEvent::CreateOrModify(file_path.clone()))).await.unwrap();
+        tx.send(Ok(FileWatcherEvent::CreateOrModify(file_path.clone()))).await.unwrap();
+        tx.send(Ok(FileWatcherEvent::CreateOrModify(file_path.clone()))).await.unwrap();
+        plugin.rx = Some(rx);
+
+        let mut worklist = Worklist::new();
+        plugin.gather(&mut worklist).await.unwrap();
+
+        // All 4 watcher events should be coalesced into a single message
+        assert_eq!(worklist.incoming.len(), 1);
+        assert_eq!(worklist.incoming[0].rel_path, "coalesce_test.txt");
     }
 }
