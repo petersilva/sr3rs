@@ -27,10 +27,12 @@ Status: This is a proof of concept for now.
    * improved directory tree walks:
      * properly 1 batch at a time... python walks the whole tree in one shot.
      * fileAgeMin implemented properly, ignoring files until old enough, then posting them.
+     * detects hardlinks properly in looping cpost/post/walk.
      
    * there is a beautiful plugin architecture for rust plugins, but they need to be compiled in, so it´s kind of *built-in plugins*.
    * one of the built-in rust plugins is a plugin to run existing sr3 python flowcb plugins if it cannot find a rust one.
    * has little (no?) documentation yet.
+
 
  * Next steps:
    * dynamic, to expose it to "foreign" messages.

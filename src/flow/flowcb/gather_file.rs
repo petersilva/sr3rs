@@ -30,11 +30,12 @@ pub struct GatherFilePlugin {
     pub pending_paths: Vec<PathBuf>,
     pub watcher: Option<RecommendedWatcher>,
     pub rx: Option<mpsc::Receiver<anyhow::Result<FileWatcherEvent>>>,
+    pub inode_map: std::collections::HashMap<(u64, u64), String>,
 }
 
 impl GatherFilePlugin {
     pub fn new(config: &Config) -> Self {
-        Self {
+        let mut plugin = Self {
             name: "gather.file".to_string(),
             config: config.clone(),
             primed: false,
@@ -43,6 +44,74 @@ impl GatherFilePlugin {
             pending_paths: Vec::new(),
             watcher: None,
             rx: None,
+            inode_map: std::collections::HashMap::new(),
+        };
+        plugin.load_inode_map();
+        plugin
+    }
+
+    fn get_state_path(&self) -> Option<PathBuf> {
+        let configname = self.config.configname.as_deref().unwrap_or("default");
+        let dir = crate::config::paths::get_user_cache_dir(self.config.host_dir.as_deref())
+            .join(&self.config.component)
+            .join(configname);
+        let _ = fs::create_dir_all(&dir);
+        Some(dir.join("inode_map.json"))
+    }
+
+    fn load_inode_map(&mut self) {
+        if let Some(path) = self.get_state_path() {
+            if path.exists() {
+                if let Ok(content) = fs::read_to_string(&path) {
+                    if let Ok(raw_map) = serde_json::from_str::<std::collections::HashMap<String, String>>(&content) {
+                        for (k, v) in raw_map {
+                            let parts: Vec<&str> = k.split(':').collect();
+                            if parts.len() == 2 {
+                                if let (Ok(dev), Ok(ino)) = (parts[0].parse::<u64>(), parts[1].parse::<u64>()) {
+                                    self.inode_map.insert((dev, ino), v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_inode_map(&self) {
+        if let Some(path) = self.get_state_path() {
+            let mut raw_map = std::collections::HashMap::new();
+            for ((dev, ino), rel_path) in &self.inode_map {
+                raw_map.insert(format!("{}:{}", dev, ino), rel_path.clone());
+            }
+            if let Ok(content) = serde_json::to_string_pretty(&raw_map) {
+                let _ = fs::write(path, content);
+            }
+        }
+    }
+
+    fn walk_priming(&mut self, dir: &Path, base_dir: &Path) {
+        let abs_base = fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
+
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_symlink = entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(false);
+
+                #[cfg(unix)]
+                if let Ok(metadata) = fs::symlink_metadata(&path) {
+                    use std::os::unix::fs::MetadataExt;
+                    let abs_p = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    let rel_p = abs_p.strip_prefix(&abs_base)
+                        .or_else(|_| path.strip_prefix(base_dir))
+                        .unwrap_or(&path);
+                    self.inode_map.insert((metadata.dev(), metadata.ino()), rel_p.to_string_lossy().trim_start_matches('/').to_string());
+                }
+
+                if path.is_dir() && !is_symlink {
+                    self.walk_priming(&path, base_dir);
+                }
+            }
         }
     }
 
@@ -155,7 +224,7 @@ impl GatherFilePlugin {
         messages
     }
 
-    fn make_message(&self, path: &Path, base_dir: &Path) -> anyhow::Result<Message> {
+    fn make_message(&mut self, path: &Path, base_dir: &Path) -> anyhow::Result<Message> {
         // Skip hidden files/directories
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if file_name == "." || file_name == ".." {
@@ -166,6 +235,25 @@ impl GatherFilePlugin {
 
         if msg.file_operation.contains_key("directory") && msg.rel_path.is_empty() {
             return Err(anyhow::anyhow!("Skipping root directory"));
+        }
+
+        #[cfg(unix)]
+        if let Ok(metadata) = fs::symlink_metadata(path) {
+            use std::os::unix::fs::MetadataExt;
+            let dev = metadata.dev();
+            let ino = metadata.ino();
+            let nlink = metadata.nlink();
+
+            if nlink > 1 && !msg.file_operation.contains_key("link") && !msg.file_operation.contains_key("directory") {
+                if let Some(target_rel) = self.inode_map.get(&(dev, ino)) {
+                    if target_rel != &msg.rel_path {
+                        msg.file_operation.insert("hlink".to_string(), target_rel.clone());
+                    }
+                }
+            }
+            if !msg.rel_path.is_empty() {
+                self.inode_map.insert((dev, ino), msg.rel_path.clone());
+            }
         }
 
         if self.config.inline && msg.file_operation.is_empty() {
@@ -321,13 +409,26 @@ impl FlowCB for GatherFilePlugin {
         self.pending_paths.clear();
         self.primed = false;
         self.initial_scan_done = false;
+        self.load_inode_map();
+
+        let watch_dir = self.config.directory.clone();
+        if watch_dir.exists() && watch_dir != Path::new(".") {
+            self.walk_priming(&watch_dir, &watch_dir);
+        }
+
         if !self.config.sleep.is_zero() {
             let _ = self.setup_watcher();
         }
         Ok(())
     }
 
+    async fn on_housekeeping(&self) -> anyhow::Result<()> {
+        self.save_inode_map();
+        Ok(())
+    }
+
     async fn on_stop(&mut self) -> anyhow::Result<()> {
+        self.save_inode_map();
         self.watcher = None;
         self.rx = None;
         Ok(())
@@ -661,5 +762,34 @@ mod tests {
         // All 4 watcher events should be coalesced into a single message
         assert_eq!(worklist.incoming.len(), 1);
         assert_eq!(worklist.incoming[0].rel_path, "coalesce_test.txt");
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn test_gather_hardlink_detection() {
+        let dir = tempdir().unwrap();
+        let base_dir = dir.path().to_path_buf();
+        let original_path = base_dir.join("original.txt");
+        let link_path = base_dir.join("link.txt");
+
+        fs::write(&original_path, "hardlink data content").unwrap();
+
+        let mut config = Config::default();
+        config.directory = base_dir.clone();
+
+        let mut plugin = GatherFilePlugin::new(&config);
+        
+        // 1. Process original file to populate inode_map
+        let msg_orig = plugin.make_message(&original_path, &base_dir).unwrap();
+        assert_eq!(msg_orig.rel_path, "original.txt");
+        assert!(msg_orig.file_operation.get("hlink").is_none());
+
+        // 2. Create hardlink to original file
+        fs::hard_link(&original_path, &link_path).unwrap();
+
+        // 3. Process hardlink file
+        let msg_link = plugin.make_message(&link_path, &base_dir).unwrap();
+        assert_eq!(msg_link.rel_path, "link.txt");
+        assert_eq!(msg_link.file_operation.get("hlink"), Some(&"original.txt".to_string()));
     }
 }
