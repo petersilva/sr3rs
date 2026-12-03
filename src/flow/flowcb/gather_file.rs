@@ -395,8 +395,8 @@ impl FlowCB for GatherFilePlugin {
                  }
              }
 
-             if !self.config.post_on_start && self.config.post_paths.is_empty() {
-                 crate::info!("GatherFile: initial scan done, ignoring {} existing files (post_on_start is False)", messages.len());
+             if self.config.sleep > std::time::Duration::ZERO && !self.config.post_on_start && self.config.post_paths.is_empty() {
+                 crate::info!("GatherFile: initial scan done, ignoring {} existing files in daemon mode (post_on_start is False)", messages.len());
                  self.initial_scan_done = true;
                  self.primed = true;
                  return Ok(());
