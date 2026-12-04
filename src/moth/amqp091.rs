@@ -12,7 +12,7 @@ use lapin::{
     options::*, types::FieldTable, Connection, ConnectionProperties, Channel, Consumer, 
     ExchangeKind, BasicProperties
 };
-use futures_util::stream::StreamExt;
+use futures_util::{stream::StreamExt, FutureExt};
 
 static CONNECTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -201,14 +201,17 @@ impl Moth for Amqp091 {
         }
         let consumer = self.consumer.as_mut().unwrap();
 
-        match tokio::time::timeout(tokio::time::Duration::ZERO, consumer.next()).await {
-            Ok(Some(Ok(delivery))) => self.handle_delivery(delivery).await,
-            Ok(Some(Err(e))) => Err(anyhow::Error::from(e)),
-            Ok(None) => {
-                self.consumer = None;
-                Ok(None)
+        if let Some(res) = consumer.next().now_or_never() {
+            match res {
+                Some(Ok(delivery)) => self.handle_delivery(delivery).await,
+                Some(Err(e)) => Err(anyhow::Error::from(e)),
+                None => {
+                    self.consumer = None;
+                    Ok(None)
+                }
             }
-            Err(_) => Ok(None), // Zero timeout elapsed, no prefetched message available
+        } else {
+            Ok(None)
         }
     }
 
