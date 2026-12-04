@@ -454,19 +454,28 @@ impl Flow for SenderFlow {
 
                 // 5. Hardlink
                 if let Some(target) = m.file_operation.get("hlink") {
-                    crate::info!("WORK: remote hardlink requested target {} to {}", target, remote_full_path);
-                    match transfer.hardlink(target, &remote_full_path).await {
+                    let target_remote_path = if remote_dir == Path::new(".") {
+                        target.clone()
+                    } else {
+                        format!("{}/{}", remote_dir.to_string_lossy().trim_end_matches('/'), target.trim_start_matches('/'))
+                    };
+                    crate::info!("WORK: remote hardlink requested target {} to {}", target_remote_path, remote_full_path);
+                    let mut hl_res = transfer.hardlink(&target_remote_path, &remote_full_path).await;
+                    if hl_res.is_err() {
+                        hl_res = transfer.hardlink(target, &remote_full_path).await;
+                    }
+                    match hl_res {
                         Ok(_) => {
                             m.fields.insert("size".to_string(), "0".to_string());
                             set_outgoing_base_url(&mut m);
                             worklist.ok.push(m);
+                            continue;
                         }
                         Err(e) => {
-                            crate::error!("WORK: failed to hardlink remote file target {} to {}: {}", target, remote_full_path, e);
-                            worklist.failed.push(m);
+                            crate::warn!("WORK: hardlink remote file target {} to {} failed: {}. Falling back to file copy...", target_remote_path, remote_full_path, e);
+                            // Fall through to regular file put upload
                         }
                     }
-                    continue;
                 }
 
                 // 6. Regular file put upload (local file required)
@@ -483,7 +492,7 @@ impl Flow for SenderFlow {
                     std::path::Path::new("/").join(m.rel_path.trim_start_matches('/'))
                 };
 
-                if !local_file.exists() {
+                if !local_file.exists() && !std::fs::symlink_metadata(&local_file).is_ok() {
                      log::error!("WORK: local file does not exist: {}", local_file.display());
                      worklist.failed.push(m);
                      continue;
