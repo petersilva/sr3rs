@@ -288,7 +288,8 @@ impl Config {
 
     pub fn load(&mut self, input_path: &str) -> Result<(), ConfigError> {
         if self.component.is_empty() {
-            self.component = crate::utils::detect_component(input_path);
+            let comp = crate::utils::detect_component(input_path);
+            self.apply_component_defaults(&comp);
         }
         let path = self.resolve_config_path(input_path)?;
         
