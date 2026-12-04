@@ -360,7 +360,6 @@ impl GatherFilePlugin {
                         EventKind::Create(_)
                         | EventKind::Access(AccessKind::Close(AccessMode::Write))
                         | EventKind::Access(AccessKind::Close(AccessMode::Any))
-                        | EventKind::Modify(notify::event::ModifyKind::Data(_))
                         | EventKind::Modify(notify::event::ModifyKind::Name(_)) => {
                             for path in event.paths {
                                 if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::CreateOrModify(path))) {

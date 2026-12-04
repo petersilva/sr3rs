@@ -17,6 +17,7 @@ use futures_util::stream::StreamExt;
 static CONNECTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub struct Amqp091 {
+    broker: Broker,
     connection: Connection,
     channel: Channel,
     consumer: Option<Consumer>,
@@ -45,6 +46,7 @@ impl Amqp091 {
         let channel = connection.create_channel().await?;
 
         Ok(Self {
+            broker: broker.clone(),
             connection,
             channel,
             consumer: None,
@@ -78,23 +80,54 @@ impl Moth for Amqp091 {
             }
         }
 
-        self.channel.queue_declare(
+        let decl_res = self.channel.queue_declare(
             queue_name,
             QueueDeclareOptions {
                 durable: true,
                 ..Default::default()
             },
-            args,
-        ).await?;
+            args.clone(),
+        ).await;
+
+        if decl_res.is_err() {
+            log::warn!("MOTH: queue_declare failed for queue {}. Reconnecting and recreating queue...", queue_name);
+            if let Ok(mut fresh_moth) = Self::new(&self.broker, false).await {
+                let _ = fresh_moth.channel.queue_delete(queue_name, lapin::options::QueueDeleteOptions::default()).await;
+                let _ = fresh_moth.channel.queue_declare(
+                    queue_name,
+                    QueueDeclareOptions {
+                        durable: true,
+                        ..Default::default()
+                    },
+                    args.clone(),
+                ).await;
+                self.connection = fresh_moth.connection;
+                self.channel = fresh_moth.channel;
+            }
+        }
 
         for topic in topics {
-            self.channel.queue_bind(
+            let bind_res = self.channel.queue_bind(
                 queue_name,
                 exchange,
                 topic,
                 QueueBindOptions::default(),
                 FieldTable::default(),
-            ).await?;
+            ).await;
+
+            if bind_res.is_err() {
+                log::warn!("MOTH: queue_bind failed for queue {} to exchange {} topic {}. Recreating channel...", queue_name, exchange, topic);
+                if let Ok(ch) = self.connection.create_channel().await {
+                    self.channel = ch;
+                    self.channel.queue_bind(
+                        queue_name,
+                        exchange,
+                        topic,
+                        QueueBindOptions::default(),
+                        FieldTable::default(),
+                    ).await?;
+                }
+            }
         }
 
         self.queue_name = Some(queue_name.to_string());

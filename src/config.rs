@@ -1545,8 +1545,12 @@ impl Config {
             }
         }
 
-        if self.retry_ttl.is_zero() {
-            if let Some(exp) = self.expire {
+        if let Some(exp) = self.expire {
+            let exp_secs = exp.as_secs_f64();
+            for sub in &mut self.subscriptions {
+                sub.queue.expire = Some(exp_secs);
+            }
+            if self.retry_ttl.is_zero() {
                 self.retry_ttl = exp;
             }
         }
