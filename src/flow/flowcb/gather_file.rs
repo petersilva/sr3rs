@@ -455,7 +455,7 @@ impl FlowCB for GatherFilePlugin {
             let paths = std::mem::take(&mut self.pending_paths);
             for path in paths {
                 let base_dir = self.longest_base_dir(&path);
-                if path.exists() {
+                if path.exists() || fs::symlink_metadata(&path).is_ok() {
                     if path.is_dir() {
                         let walked = self.walk(&path, &base_dir);
                         worklist.incoming.extend(walked);
@@ -535,7 +535,7 @@ impl FlowCB for GatherFilePlugin {
                             continue;
                         }
                         let base_dir = self.longest_base_dir(&path);
-                        if path.exists() {
+                        if path.exists() || fs::symlink_metadata(&path).is_ok() {
                             if path.is_dir() {
                                 let walked = self.walk(&path, &base_dir);
                                 count += walked.len();
@@ -572,7 +572,7 @@ impl FlowCB for GatherFilePlugin {
                 let paths = std::mem::take(&mut self.pending_paths);
                 for path in paths {
                     let base_dir = self.longest_base_dir(&path);
-                    if path.exists() {
+                    if path.exists() || fs::symlink_metadata(&path).is_ok() {
                         if path.is_dir() {
                             let walked = self.walk(&path, &base_dir);
                             worklist.incoming.extend(walked);

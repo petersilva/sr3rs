@@ -244,10 +244,6 @@ impl FlowCB for RetryPlugin {
     }
 
     async fn after_gather(&self, wl: &mut Worklist) -> anyhow::Result<()> {
-        if !self.retry_refilter {
-            return Ok(());
-        }
-
         let mut dl_queue_guard = self.download_retry.lock().unwrap();
         if let Some(dl_queue) = dl_queue_guard.as_mut() {
             if dl_queue.len() == 0 {
@@ -283,46 +279,7 @@ impl FlowCB for RetryPlugin {
         Ok(())
     }
 
-    async fn after_accept(&self, wl: &mut Worklist) -> anyhow::Result<()> {
-        if self.retry_refilter {
-            return Ok(());
-        }
-
-        let mut dl_queue_guard = self.download_retry.lock().unwrap();
-        if let Some(dl_queue) = dl_queue_guard.as_mut() {
-            if dl_queue.len() == 0 {
-                return Ok(());
-            }
-
-            let qty = if self.batch_size > 2 {
-                (self.batch_size / 2).saturating_sub(wl.incoming.len())
-            } else if wl.incoming.len() < self.batch_size {
-                self.batch_size - wl.incoming.len()
-            } else {
-                0
-            };
-
-            if qty == 0 {
-                crate::info!("{} messages to process, too busy to retry", wl.incoming.len());
-                return Ok(());
-            }
-
-            let msgs = dl_queue.get(qty);
-            if !msgs.is_empty() {
-                let mut valid_msgs = Vec::with_capacity(msgs.len());
-                for m in msgs {
-                    if self.is_expired(&m) {
-                        let age = (chrono::Utc::now() - m.pub_time).num_milliseconds() as f64 / 1000.0;
-                        crate::info!("RetryPlugin: dropping expired message from download retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl.as_secs_f64(), m.base_url, m.rel_path);
-                    } else {
-                        valid_msgs.push(m);
-                    }
-                }
-                if !valid_msgs.is_empty() {
-                    wl.incoming.extend(valid_msgs);
-                }
-            }
-        }
+    async fn after_accept(&self, _wl: &mut Worklist) -> anyhow::Result<()> {
         Ok(())
     }
 
@@ -484,16 +441,16 @@ mod tests {
         assert_eq!(wl.rejected.len(), 1);
         assert_eq!(wl.failed.len(), 0);
 
-        // 2. before housekeeping, after_accept should NOT pull the pending message
+        // 2. before housekeeping, after_gather should NOT pull the pending message
         let mut wl2 = Worklist::new();
-        plugin.after_accept(&mut wl2).await.unwrap();
+        plugin.after_gather(&mut wl2).await.unwrap();
         assert_eq!(wl2.incoming.len(), 0);
 
         // 3. run on_housekeeping -> rotates pending to active
         plugin.on_housekeeping().await.unwrap();
 
-        // 4. now after_accept SHOULD pull the message from active queue
-        plugin.after_accept(&mut wl2).await.unwrap();
+        // 4. now after_gather SHOULD pull the message from active queue
+        plugin.after_gather(&mut wl2).await.unwrap();
         assert_eq!(wl2.incoming.len(), 1);
         assert_eq!(wl2.incoming[0].rel_path, "file.txt");
 
@@ -525,9 +482,9 @@ mod tests {
         // Rotate pending to active via housekeeping
         plugin.on_housekeeping().await.unwrap();
 
-        // after_accept should pull the message even with batch=1 when incoming is empty
+        // after_gather should pull the message even with batch=1 when incoming is empty
         let mut wl2 = Worklist::new();
-        plugin.after_accept(&mut wl2).await.unwrap();
+        plugin.after_gather(&mut wl2).await.unwrap();
         assert_eq!(wl2.incoming.len(), 1);
         assert_eq!(wl2.incoming[0].rel_path, "file_small_batch.txt");
 
@@ -562,7 +519,7 @@ mod tests {
 
         // 3. Retried message loaded into incoming must have ack_id == None
         let mut wl2 = Worklist::new();
-        plugin.after_accept(&mut wl2).await.unwrap();
+        plugin.after_gather(&mut wl2).await.unwrap();
         assert_eq!(wl2.incoming.len(), 1);
         assert_eq!(wl2.incoming[0].ack_id, None);
 

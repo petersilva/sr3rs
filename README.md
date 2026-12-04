@@ -21,7 +21,7 @@ Status: This is a proof of concept for now.
 * Rust version:
    * There is a GUI? really? there is!
    * There is a web ui too... it's the same as the GUI.
-   * is completely async, heavily based on tokio.
+   * is completely async, using mature tokio crate.
    * was researched to be idiomatic rust, and use rust conventions.
      * internal vars do not use camel_case for example.
    * improved directory tree walks:

@@ -927,6 +927,10 @@ pub trait Flow: Send + Sync {
                 let mut cb = cb_mutex.lock().await;
                 cb.gather(worklist).await?;
             }
+            for cb_mutex in self.callbacks() {
+                let cb = cb_mutex.lock().await;
+                cb.after_gather(worklist).await?;
+            }
         }
 
         let gathered_count = worklist.incoming.len();
