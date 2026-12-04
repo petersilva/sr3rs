@@ -168,12 +168,51 @@ impl Flow for SenderFlow {
         Ok(())
     }
 
-    async fn connect_queues(&mut self) -> anyhow::Result<()> {
+    async fn declare_queues(&mut self) -> anyhow::Result<()> {
         let subscriptions_count = self.base.config.subscriptions.len();
         for idx in 0..subscriptions_count {
-            self.connect_subscription_full(idx, true, false).await?;
+            let sub = &self.base.config.subscriptions[idx];
+            let cred = sub.broker.as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
+            
+            let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
+            broker.user = Some(cred.url.username().to_string());
+            broker.password = cred.url.password().map(String::from);
+
+            let mut moth = MothFactory::new(&broker, true).await?;
+            moth.set_consume_options(&sub.queue.name, self.base.config.prefetch as u16, sub.queue.expire);
+            moth.declare_queue(&sub.queue.name).await?;
+            self.declaration_moths.push(Arc::new(Mutex::new(moth)));
         }
         Ok(())
+    }
+
+    async fn declare_bindings(&mut self) -> anyhow::Result<()> {
+        let subscriptions_count = self.base.config.subscriptions.len();
+        for idx in 0..subscriptions_count {
+            let sub = &self.base.config.subscriptions[idx];
+            let cred = sub.broker.as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
+            
+            let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
+            broker.user = Some(cred.url.username().to_string());
+            broker.password = cred.url.password().map(String::from);
+
+            let mut moth = MothFactory::new(&broker, true).await?;
+            moth.set_consume_options(&sub.queue.name, self.base.config.prefetch as u16, sub.queue.expire);
+            let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
+            let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
+            for topic in &topics {
+                moth.bind_queue(&sub.queue.name, exchange, topic).await?;
+            }
+            self.declaration_moths.push(Arc::new(Mutex::new(moth)));
+        }
+        Ok(())
+    }
+
+    async fn connect_queues(&mut self) -> anyhow::Result<()> {
+        self.declare_queues().await?;
+        self.declare_bindings().await
     }
 
     async fn cleanup(&self) -> anyhow::Result<()> {

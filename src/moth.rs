@@ -41,6 +41,20 @@ pub trait Moth: Send + Sync {
     /// Declare an exchange (optional, implementation-specific)
     async fn declare_exchange(&mut self, exchange: &str, kind: &str) -> Result<()>;
 
+    /// Declare a queue
+    async fn declare_queue(&mut self, queue_name: &str) -> Result<()> {
+        let _ = queue_name;
+        Ok(())
+    }
+
+    /// Bind a queue to an exchange and topic
+    async fn bind_queue(&mut self, queue_name: &str, exchange: &str, topic: &str) -> Result<()> {
+        let _ = queue_name;
+        let _ = exchange;
+        let _ = topic;
+        Ok(())
+    }
+
     /// Delete a queue
     async fn delete_queue(&mut self, queue_name: &str) -> Result<()>;
 

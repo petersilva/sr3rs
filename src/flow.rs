@@ -1133,15 +1133,25 @@ pub trait Flow: Send + Sync {
 
     async fn declare(&mut self) -> anyhow::Result<()> {
         self.connect_exchanges().await?;
-        self.connect_queues().await?;
+        self.declare_queues().await?;
+        self.declare_bindings().await?;
         Ok(())
     }
 
     /// Declare exchanges used by this flow
     async fn connect_exchanges(&mut self) -> anyhow::Result<()>;
 
-    /// Declare queues and bindings used by this flow
-    async fn connect_queues(&mut self) -> anyhow::Result<()>;
+    /// Declare queues used by this flow
+    async fn declare_queues(&mut self) -> anyhow::Result<()> { Ok(()) }
+
+    /// Declare bindings used by this flow
+    async fn declare_bindings(&mut self) -> anyhow::Result<()> { Ok(()) }
+
+    /// Legacy combined connect_queues
+    async fn connect_queues(&mut self) -> anyhow::Result<()> {
+        self.declare_queues().await?;
+        self.declare_bindings().await
+    }
 
     async fn cleanup(&self) -> anyhow::Result<()> {
         Ok(())

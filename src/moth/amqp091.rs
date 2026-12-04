@@ -66,12 +66,7 @@ impl Moth for Amqp091 {
         self.expire = expire;
     }
 
-    async fn subscribe(&mut self, topics: &[String], exchange: &str, queue_name: &str) -> Result<()> {
-        log::info!("MOTH: AMQP 0.9.1 subscribing to topics {:?} on exchange {} with queue {}", topics, exchange, queue_name);
-        
-        // Attempt declaring exchange if possible (subscribers with permissions ensure exchange exists early)
-        let _ = self.declare_exchange(exchange, "topic").await;
-
+    async fn declare_queue(&mut self, queue_name: &str) -> Result<()> {
         let mut args = FieldTable::default();
         if let Some(expire) = self.expire {
             let expire_ms = (expire * 1000.0) as u32;
@@ -105,51 +100,62 @@ impl Moth for Amqp091 {
                 self.channel = fresh_moth.channel;
             }
         }
+        self.queue_name = Some(queue_name.to_string());
+        Ok(())
+    }
 
-        for topic in topics {
-            let mut bound = false;
-            for attempt in 1..=5 {
-                let bind_res = self.channel.queue_bind(
-                    queue_name,
-                    exchange,
-                    topic,
-                    QueueBindOptions::default(),
-                    FieldTable::default(),
-                ).await;
-
-                if bind_res.is_ok() {
-                    bound = true;
-                    break;
-                }
-
-                log::warn!("MOTH: queue_bind attempt {}/5 failed for queue {} to exchange {} topic {}. Retrying in 500ms...", attempt, queue_name, exchange, topic);
-                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
-                if self.is_closed() {
-                    if let Ok(fresh) = Self::new(&self.broker, false).await {
-                        let _ = fresh.channel.exchange_declare(
-                            exchange,
-                            lapin::ExchangeKind::Topic,
-                            lapin::options::ExchangeDeclareOptions { durable: true, ..Default::default() },
-                            FieldTable::default(),
-                        ).await;
-                        let _ = fresh.channel.queue_declare(
-                            queue_name,
-                            QueueDeclareOptions { durable: true, ..Default::default() },
-                            args.clone(),
-                        ).await;
-                        self.connection = fresh.connection;
-                        self.channel = fresh.channel;
-                    }
-                }
-            }
-
-            if !bound {
-                anyhow::bail!("MOTH: failed to bind queue {} to exchange {} topic {} after 5 attempts", queue_name, exchange, topic);
+    async fn bind_queue(&mut self, queue_name: &str, exchange: &str, topic: &str) -> Result<()> {
+        let mut args = FieldTable::default();
+        if let Some(expire) = self.expire {
+            let expire_ms = (expire * 1000.0) as u32;
+            if expire_ms > 0 {
+                args.insert("x-expires".into(), lapin::types::AMQPValue::LongUInt(expire_ms));
             }
         }
 
-        self.queue_name = Some(queue_name.to_string());
+        let mut bound = false;
+        for attempt in 1..=10 {
+            let bind_res = self.channel.queue_bind(
+                queue_name,
+                exchange,
+                topic,
+                QueueBindOptions::default(),
+                FieldTable::default(),
+            ).await;
+
+            if bind_res.is_ok() {
+                bound = true;
+                break;
+            }
+
+            log::warn!("MOTH: queue_bind attempt {}/10 failed for queue {} to exchange {} topic {}. Retrying in 500ms...", attempt, queue_name, exchange, topic);
+            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+
+            if self.is_closed() {
+                if let Ok(fresh) = Self::new(&self.broker, false).await {
+                    let _ = fresh.channel.queue_declare(
+                        queue_name,
+                        QueueDeclareOptions { durable: true, ..Default::default() },
+                        args.clone(),
+                    ).await;
+                    self.connection = fresh.connection;
+                    self.channel = fresh.channel;
+                }
+            }
+        }
+
+        if !bound {
+            anyhow::bail!("MOTH: failed to bind queue {} to exchange {} topic {} after 10 attempts", queue_name, exchange, topic);
+        }
+        Ok(())
+    }
+
+    async fn subscribe(&mut self, topics: &[String], exchange: &str, queue_name: &str) -> Result<()> {
+        log::info!("MOTH: AMQP 0.9.1 subscribing to topics {:?} on exchange {} with queue {}", topics, exchange, queue_name);
+        self.declare_queue(queue_name).await?;
+        for topic in topics {
+            self.bind_queue(queue_name, exchange, topic).await?;
+        }
         Ok(())
     }
 

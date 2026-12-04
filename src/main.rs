@@ -1029,16 +1029,24 @@ async fn main() -> Result<()> {
                 flows.push((config_file.clone(), component, flow));
             }
 
-            // Phase 7: Declare queues and bindings for all configs
-            sr3rs::info!("Phase 7: Declaring queues and bindings...");
-            for (config_file, _component, mut flow) in flows {
+            // Phase 7: Declare queues for all configs
+            sr3rs::info!("Phase 7: Declaring queues...");
+            for (config_file, _component, flow) in &mut flows {
                 // Save state first so that queue name persistence happens even if bindings fail
                 if let Err(e) = flow.config().save_state() {
                     log::error!("Failed to save state for {}: {}", config_file, e);
                 }
                 
-                if let Err(e) = flow.connect_queues().await {
-                    log::error!("Failed to declare queues/bindings for {}: {}", config_file, e);
+                if let Err(e) = flow.declare_queues().await {
+                    log::error!("Failed to declare queues for {}: {}", config_file, e);
+                }
+            }
+
+            // Phase 8: Declare bindings for all configs
+            sr3rs::info!("Phase 8: Declaring bindings...");
+            for (config_file, _component, mut flow) in flows {
+                if let Err(e) = flow.declare_bindings().await {
+                    log::error!("Failed to declare bindings for {}: {}", config_file, e);
                 } else {
                     println!("Declaration complete for {}.", config_file);
                 }
