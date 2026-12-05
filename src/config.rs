@@ -346,6 +346,39 @@ impl Config {
         self.parse_string(&content, path)
     }
 
+    fn get_component_default_conf_content(component: &str) -> Option<&'static str> {
+        match component {
+            "poll" => Some("# Component defaults for poll\nnodupe_ttl 7h\npermDefault 400\nsleep 5\nreject .*\\.tmp$\n"),
+            "subscribe" => Some("# Component defaults for subscribe\ndownload on\nmirror off\n"),
+            "sarra" => Some("# Component defaults for sarra\ndownload on\n"),
+            "sender" => Some("# Component defaults for sender\ndownload on\n"),
+            "post" | "cpost" => Some("# Component defaults for post\ndownload off\npost_on_start off\nsleep 0\nreject .*\\.tmp$\n"),
+            "watch" => Some("# Component defaults for watch\ndownload off\nsleep 5\nreject .*\\.tmp$\n"),
+            "shovel" | "cpump" | "report" => Some("# Component defaults for shovel\ndownload off\n"),
+            "winnow" => Some("# Component defaults for winnow\ndownload off\nnodupe_ttl 300\n"),
+            _ => None,
+        }
+    }
+
+    fn ensure_and_load_component_default_conf(&mut self, component: &str) {
+        let config_dir = paths::get_user_config_dir();
+        let comp_dir = config_dir.join(component);
+        let default_conf_path = comp_dir.join("default.conf");
+
+        if !default_conf_path.exists() {
+            if let Some(content) = Self::get_component_default_conf_content(component) {
+                let _ = std::fs::create_dir_all(&comp_dir);
+                let _ = std::fs::write(&default_conf_path, content);
+            }
+        }
+
+        if default_conf_path.exists() {
+            if let Err(e) = self.read_file(default_conf_path.to_str().unwrap()) {
+                log::warn!("Failed to load component default config {}: {}", default_conf_path.display(), e);
+            }
+        }
+    }
+
     pub fn apply_component_defaults(&mut self, component: &str) {
         self.component = component.to_string();
         
@@ -363,9 +396,6 @@ impl Config {
 
         match component {
             "poll" => {
-                self.nodupe_ttl = std::time::Duration::from_secs(7 * 3600);
-                self.perm_default = 0o400;
-                self.sleep = std::time::Duration::from_secs(5);
                 self.flow_callbacks.push("scheduled".to_string());
                 self.flow_callbacks.push("poll".to_string());
                 self.flow_callbacks.push("nodupe".to_string());
@@ -373,57 +403,45 @@ impl Config {
                 self.flow_callbacks.push("retry".to_string());
             }
             "subscribe" => {
-                self.download = true;
-                self.mirror = false;
-                self.nodupe_ttl = std::time::Duration::ZERO;
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
             }
             "sarra" => {
-                self.download = true;
-                self.mirror = true;
-                self.nodupe_ttl = std::time::Duration::ZERO;
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
             }
             "sender" => {
-                self.download = true;
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
             }
             "post" | "cpost" => {
-                self.download = false;
-                self.post_on_start = false;
-                self.sleep = std::time::Duration::ZERO;
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("file".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
             }            
             "watch" => {
-                self.download = false;
-                self.sleep = std::time::Duration::from_secs(5);
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("file".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
             }
             "shovel" | "cpump" | "report"  => {
-                self.download = false;
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
             }
             "winnow" => {
-                self.nodupe_ttl = std::time::Duration::from_secs(300);
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
             }
             _ => {}
         }
+
+        self.ensure_and_load_component_default_conf(component);
     }
 
     pub fn parse_string(&mut self, content: &str, filename: &str) -> Result<(), ConfigError> {
