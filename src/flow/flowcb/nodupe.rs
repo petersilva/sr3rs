@@ -14,10 +14,12 @@ pub fn derive_key(msg: &Message) -> String {
         return key.clone();
     }
 
-    // 2nd priority: derive from file_operation if link/hlink or non-remove directory
+    // 2nd priority: derive from file_operation if link/slink/hlink or non-remove directory
     if !msg.file_operation.is_empty() {
-        if let Some(link_target) = msg.file_operation.get("link").or_else(|| msg.file_operation.get("hlink")) {
-            return format!("link,{}", link_target);
+        if let Some(link_target) = msg.file_operation.get("link")
+            .or_else(|| msg.file_operation.get("slink"))
+            .or_else(|| msg.file_operation.get("hlink")) {
+                return format!("link,{}", link_target);
         } else if msg.file_operation.get("directory").is_some() {
             if !msg.file_operation.contains_key("remove") && !msg.file_operation.contains_key("delete") {
                 return msg.rel_path.clone();
@@ -98,10 +100,18 @@ mod tests {
         msg.fields.insert("_nodupe_override_key".to_string(), "SomeKeyValue".to_string());
         assert_eq!(derive_key(&msg), "SomeKeyValue");
 
-        // fileOp link
+        // fileOp link/slink/hlink
         let mut msg2 = make_message();
         msg2.file_operation.insert("link".to_string(), "SomeLinkTarget".to_string());
         assert_eq!(derive_key(&msg2), "link,SomeLinkTarget");
+
+        let mut msg_slink = make_message();
+        msg_slink.file_operation.insert("slink".to_string(), "SomeSlinkTarget".to_string());
+        assert_eq!(derive_key(&msg_slink), "link,SomeSlinkTarget");
+
+        let mut msg_hlink = make_message();
+        msg_hlink.file_operation.insert("hlink".to_string(), "SomeHlinkTarget".to_string());
+        assert_eq!(derive_key(&msg_hlink), "link,SomeHlinkTarget");
 
         // fileOp link with identity set: file_operation priority MUST win
         msg2.identity.insert("method".to_string(), "sha512".to_string());
