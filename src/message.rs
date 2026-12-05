@@ -127,9 +127,25 @@ impl Message {
                 let dt: chrono::DateTime<chrono::Utc> = atime.into();
                 msg.fields.insert("atime".to_string(), dt.to_rfc3339());
             }
+        }
 
-            // Generate identity ONLY for regular files that have no file_operation and are not symlinks
-            if metadata.is_file() && !is_symlink && msg.file_operation.is_empty() {
+        log::warn!("message::from_file Message {:?}", &msg);
+        Ok(msg)
+    }
+
+    pub fn compute_identity(&mut self, path: &std::path::Path, config: &crate::Config) -> anyhow::Result<()> {
+        if !self.file_operation.is_empty() {
+            return Ok(());
+        }
+
+        let abs_path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(path)
+        };
+
+        if let Ok(metadata) = std::fs::metadata(&abs_path) {
+            if metadata.is_file() {
                 let file_mtime_str = metadata.modified().ok().map(|mt| {
                     let dt: chrono::DateTime<chrono::Utc> = mt.into();
                     dt.to_rfc3339()
@@ -148,8 +164,8 @@ impl Message {
                                     id_val.get("method").and_then(|v| v.as_str()),
                                     id_val.get("value").and_then(|v| v.as_str()),
                                 ) {
-                                    msg.identity.insert("method".to_string(), m.to_string());
-                                    msg.identity.insert("value".to_string(), v.to_string());
+                                    self.identity.insert("method".to_string(), m.to_string());
+                                    self.identity.insert("value".to_string(), v.to_string());
                                     cached_identity_used = true;
                                 }
                             }
@@ -160,8 +176,8 @@ impl Message {
                 if !cached_identity_used {
                     if let Some(mut id) = crate::identity::factory(&config.identity_method) {
                         let _ = id.update_file(abs_path.to_str().unwrap_or(""));
-                        msg.identity.insert("method".to_string(), id.get_method());
-                        msg.identity.insert("value".to_string(), id.value());
+                        self.identity.insert("method".to_string(), id.get_method());
+                        self.identity.insert("value".to_string(), id.value());
 
                         let mut id_json = serde_json::Map::new();
                         id_json.insert("method".to_string(), serde_json::Value::String(id.get_method()));
@@ -175,10 +191,7 @@ impl Message {
                 }
             }
         }
-
-        log::warn!("message::from_file Message {:?}", &msg);
-
-        Ok(msg)
+        Ok(())
     }
 
     pub fn put_content_inline(&mut self, path: &std::path::Path, inline_byte_max: u64) {
@@ -300,7 +313,8 @@ fn test_from_file_caches_identity_in_filemetadata() {
     let mut config = crate::Config::default();
     config.identity_method = "sha512".to_string();
 
-    let msg1 = Message::from_file(path, &config, parent).unwrap();
+    let mut msg1 = Message::from_file(path, &config, parent).unwrap();
+    msg1.compute_identity(path, &config).unwrap();
     assert_eq!(msg1.identity.get("method"), Some(&"sha512".to_string()));
     let id_val1 = msg1.identity.get("value").cloned().unwrap();
 
@@ -311,8 +325,9 @@ fn test_from_file_caches_identity_in_filemetadata() {
         assert_eq!(id_val.get("value").and_then(|v| v.as_str()), Some(id_val1.as_str()));
     }
 
-    // Call from_file a second time to ensure it reuses cached identity
-    let msg2 = Message::from_file(path, &config, parent).unwrap();
+    // Call compute_identity a second time to ensure it reuses cached identity from FileMetadata
+    let mut msg2 = Message::from_file(path, &config, parent).unwrap();
+    msg2.compute_identity(path, &config).unwrap();
     assert_eq!(msg2.identity.get("value"), Some(&id_val1));
 }
 }

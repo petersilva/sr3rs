@@ -17,8 +17,14 @@ use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
 pub enum FileWatcherEvent {
-    CreateOrModify(PathBuf),
+    Create(PathBuf),
+    Modify(PathBuf),
+    Move { src: PathBuf, dst: PathBuf },
     Remove(PathBuf),
+    Mkdir(PathBuf),
+    Rmdir(PathBuf),
+    Symlink { path: PathBuf, target: String },
+    Hardlink { path: PathBuf, target: String },
 }
 
 pub struct GatherFilePlugin {
@@ -30,7 +36,7 @@ pub struct GatherFilePlugin {
     pub pending_paths: Vec<PathBuf>,
     pub watcher: Option<RecommendedWatcher>,
     pub rx: Option<mpsc::Receiver<anyhow::Result<FileWatcherEvent>>>,
-    pub inode_map: std::collections::HashMap<(u64, u64), String>,
+    pub inode_map: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(u64, u64), String>>>,
 }
 
 impl GatherFilePlugin {
@@ -44,7 +50,7 @@ impl GatherFilePlugin {
             pending_paths: Vec::new(),
             watcher: None,
             rx: None,
-            inode_map: std::collections::HashMap::new(),
+            inode_map: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         };
         plugin.load_inode_map();
         plugin
@@ -64,11 +70,12 @@ impl GatherFilePlugin {
             if path.exists() {
                 if let Ok(content) = fs::read_to_string(&path) {
                     if let Ok(raw_map) = serde_json::from_str::<std::collections::HashMap<String, String>>(&content) {
+                        let mut map = self.inode_map.lock().unwrap();
                         for (k, v) in raw_map {
                             let parts: Vec<&str> = k.split(':').collect();
                             if parts.len() == 2 {
                                 if let (Ok(dev), Ok(ino)) = (parts[0].parse::<u64>(), parts[1].parse::<u64>()) {
-                                    self.inode_map.insert((dev, ino), v);
+                                    map.insert((dev, ino), v);
                                 }
                             }
                         }
@@ -81,7 +88,8 @@ impl GatherFilePlugin {
     fn save_inode_map(&self) {
         if let Some(path) = self.get_state_path() {
             let mut raw_map = std::collections::HashMap::new();
-            for ((dev, ino), rel_path) in &self.inode_map {
+            let map = self.inode_map.lock().unwrap();
+            for ((dev, ino), rel_path) in map.iter() {
                 raw_map.insert(format!("{}:{}", dev, ino), rel_path.clone());
             }
             if let Ok(content) = serde_json::to_string_pretty(&raw_map) {
@@ -105,7 +113,7 @@ impl GatherFilePlugin {
                     let rel_p = abs_p.strip_prefix(&abs_base)
                         .or_else(|_| path.strip_prefix(base_dir))
                         .unwrap_or(&path);
-                    self.inode_map.insert((metadata.dev(), metadata.ino()), rel_p.to_string_lossy().trim_start_matches('/').to_string());
+                    self.inode_map.lock().unwrap().insert((metadata.dev(), metadata.ino()), rel_p.to_string_lossy().trim_start_matches('/').to_string());
                 }
 
                 if path.is_dir() && !is_symlink {
@@ -244,15 +252,16 @@ impl GatherFilePlugin {
             let ino = metadata.ino();
             let nlink = metadata.nlink();
 
+            let mut map = self.inode_map.lock().unwrap();
             if nlink > 1 && !msg.file_operation.contains_key("link") && !msg.file_operation.contains_key("directory") {
-                if let Some(target_rel) = self.inode_map.get(&(dev, ino)) {
+                if let Some(target_rel) = map.get(&(dev, ino)) {
                     if target_rel != &msg.rel_path {
                         msg.file_operation.insert("hlink".to_string(), target_rel.clone());
                     }
                 }
             }
             if !msg.rel_path.is_empty() {
-                self.inode_map.insert((dev, ino), msg.rel_path.clone());
+                map.insert((dev, ino), msg.rel_path.clone());
             }
         }
 
@@ -280,15 +289,10 @@ impl GatherFilePlugin {
             }
         }
 
-        // Calculate identity
-        /* this is already done in Message::from_file ...
-        if let Some(mut id_obj) = crate::identity::factory(&self.config.identity_method) {
-            if let Ok(_) = id_obj.update_file(path.to_str().unwrap_or("")) {
-                msg.identity.insert("method".to_string(), self.config.identity_method.clone() );
-                msg.identity.insert("value".to_string(), id_obj.value() );
-            }
-        }
-         */ 
+        // Calculate identity only for ordinary data files after all age/size checks pass
+        if msg.file_operation.is_empty() {
+            let _ = msg.compute_identity(path, &self.config);
+        } 
 
         Ok(msg)
     }
@@ -338,6 +342,7 @@ impl GatherFilePlugin {
 
         let (tx, rx) = mpsc::channel(10240);
         let tx_clone = tx.clone();
+        let inode_map_clone = self.inode_map.clone();
 
         let mut watcher = RecommendedWatcher::new(move |res: notify::Result<Event>| {
             match res {
@@ -349,6 +354,14 @@ impl GatherFilePlugin {
                         | EventKind::Access(AccessKind::Read)
                         | EventKind::Modify(notify::event::ModifyKind::Metadata(_)) => {}
 
+                        EventKind::Remove(notify::event::RemoveKind::Folder) => {
+                            for path in event.paths {
+                                if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Rmdir(path))) {
+                                    crate::warn!("GatherFile: watcher rmdir event dropped (channel full): {}", e);
+                                }
+                            }
+                        }
+
                         EventKind::Remove(_) => {
                             for path in event.paths {
                                 if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Remove(path))) {
@@ -357,12 +370,69 @@ impl GatherFilePlugin {
                             }
                         }
 
+                        EventKind::Modify(notify::event::ModifyKind::Name(_)) => {
+                            if event.paths.len() >= 2 {
+                                let src = event.paths[0].clone();
+                                let dst = event.paths[1].clone();
+                                if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Move { src, dst })) {
+                                    crate::warn!("GatherFile: watcher move event dropped (channel full): {}", e);
+                                }
+                            } else {
+                                for path in event.paths {
+                                    let is_sym = fs::symlink_metadata(&path).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+                                    let evt = if is_sym {
+                                        let target = fs::read_link(&path).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+                                        FileWatcherEvent::Symlink { path, target }
+                                    } else if path.is_dir() {
+                                        FileWatcherEvent::Mkdir(path)
+                                    } else {
+                                        FileWatcherEvent::Modify(path)
+                                    };
+                                    if let Err(e) = tx_clone.try_send(Ok(evt)) {
+                                        crate::warn!("GatherFile: watcher event dropped (channel full): {}", e);
+                                    }
+                                }
+                            }
+                        }
+
+                        EventKind::Create(notify::event::CreateKind::Folder) => {
+                            for path in event.paths {
+                                if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Mkdir(path))) {
+                                    crate::warn!("GatherFile: watcher mkdir event dropped (channel full): {}", e);
+                                }
+                            }
+                        }
+
                         EventKind::Create(_)
                         | EventKind::Access(AccessKind::Close(AccessMode::Write))
-                        | EventKind::Access(AccessKind::Close(AccessMode::Any))
-                        | EventKind::Modify(notify::event::ModifyKind::Name(_)) => {
+                        | EventKind::Access(AccessKind::Close(AccessMode::Any)) => {
                             for path in event.paths {
-                                if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::CreateOrModify(path))) {
+                                let is_sym = fs::symlink_metadata(&path).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+                                let evt = if is_sym {
+                                    let target = fs::read_link(&path).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+                                    FileWatcherEvent::Symlink { path, target }
+                                } else if path.is_dir() {
+                                    FileWatcherEvent::Mkdir(path)
+                                } else {
+                                    let mut hlink_target = None;
+                                    #[cfg(unix)]
+                                    if let Ok(metadata) = fs::symlink_metadata(&path) {
+                                        use std::os::unix::fs::MetadataExt;
+                                        if metadata.nlink() > 1 {
+                                            let map = inode_map_clone.lock().unwrap();
+                                            if let Some(target_rel) = map.get(&(metadata.dev(), metadata.ino())) {
+                                                hlink_target = Some(target_rel.clone());
+                                            }
+                                        }
+                                    }
+
+                                    if let Some(target) = hlink_target {
+                                        FileWatcherEvent::Hardlink { path, target }
+                                    } else {
+                                        FileWatcherEvent::Create(path)
+                                    }
+                                };
+                                if let Err(e) = tx_clone.try_send(Ok(evt)) {
                                     crate::warn!("GatherFile: watcher event dropped (channel full): {}", e);
                                 }
                             }
@@ -529,9 +599,9 @@ impl FlowCB for GatherFilePlugin {
 
             while count < batch_size {
                 match rx.try_recv() {
-                    Ok(Ok(FileWatcherEvent::CreateOrModify(path))) => {
+                    Ok(Ok(FileWatcherEvent::Create(path)))
+                    | Ok(Ok(FileWatcherEvent::Modify(path))) => {
                         if !seen_in_batch.insert(path.clone()) {
-                            // entries_done hit: ignore duplicate event in current batch pass (matches C sr3_cpost)
                             continue;
                         }
                         let base_dir = self.longest_base_dir(&path);
@@ -541,13 +611,85 @@ impl FlowCB for GatherFilePlugin {
                                 count += walked.len();
                                 worklist.incoming.extend(walked);
                             } else {
-                                if !self.pending_paths.contains(&path) {
-                                    self.pending_paths.push(path);
+                                match self.make_message(&path, &base_dir) {
+                                    Ok(msg) => {
+                                        worklist.incoming.push(msg);
+                                        count += 1;
+                                    }
+                                    Err(_) => {
+                                        if !self.pending_paths.contains(&path) {
+                                            self.pending_paths.push(path);
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                    Ok(Ok(FileWatcherEvent::Remove(path))) => {
+                    Ok(Ok(FileWatcherEvent::Symlink { path, target })) => {
+                        if !seen_in_batch.insert(path.clone()) {
+                            continue;
+                        }
+                        let base_dir = self.longest_base_dir(&path);
+                        if let Ok(mut msg) = self.make_message(&path, &base_dir) {
+                            if !target.is_empty() {
+                                msg.file_operation.insert("link".to_string(), target);
+                            }
+                            worklist.incoming.push(msg);
+                            count += 1;
+                        } else if !self.pending_paths.contains(&path) {
+                            self.pending_paths.push(path);
+                        }
+                    }
+                    Ok(Ok(FileWatcherEvent::Hardlink { path, target })) => {
+                        if !seen_in_batch.insert(path.clone()) {
+                            continue;
+                        }
+                        let base_dir = self.longest_base_dir(&path);
+                        if let Ok(mut msg) = self.make_message(&path, &base_dir) {
+                            if !target.is_empty() {
+                                msg.file_operation.insert("hlink".to_string(), target);
+                            }
+                            worklist.incoming.push(msg);
+                            count += 1;
+                        } else if !self.pending_paths.contains(&path) {
+                            self.pending_paths.push(path);
+                        }
+                    }
+                    Ok(Ok(FileWatcherEvent::Mkdir(path))) => {
+                        if !seen_in_batch.insert(path.clone()) {
+                            continue;
+                        }
+                        let base_dir = self.longest_base_dir(&path);
+                        if path.exists() {
+                            let walked = self.walk(&path, &base_dir);
+                            count += walked.len();
+                            worklist.incoming.extend(walked);
+                        }
+                    }
+                    Ok(Ok(FileWatcherEvent::Move { src, dst })) => {
+                        if !seen_in_batch.insert(dst.clone()) {
+                            continue;
+                        }
+                        let base_dir = self.longest_base_dir(&dst);
+                        let abs_src = fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
+                        let abs_base = fs::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
+                        let src_rel = abs_src.strip_prefix(&abs_base)
+                            .or_else(|_| src.strip_prefix(&base_dir))
+                            .unwrap_or(&src)
+                            .to_string_lossy()
+                            .trim_start_matches('/')
+                            .to_string();
+
+                        if let Ok(mut msg) = self.make_message(&dst, &base_dir) {
+                            msg.file_operation.insert("rename".to_string(), src_rel);
+                            worklist.incoming.push(msg);
+                            count += 1;
+                        } else if !self.pending_paths.contains(&dst) {
+                            self.pending_paths.push(dst);
+                        }
+                    }
+                    Ok(Ok(FileWatcherEvent::Remove(path)))
+                    | Ok(Ok(FileWatcherEvent::Rmdir(path))) => {
                         if !seen_in_batch.insert(path.clone()) {
                             continue;
                         }
@@ -655,7 +797,7 @@ mod tests {
         plugin.primed = true;
 
         let (tx, rx) = mpsc::channel(100);
-        tx.send(Ok(FileWatcherEvent::CreateOrModify(sub_dir.clone()))).await.unwrap();
+        tx.send(Ok(FileWatcherEvent::Mkdir(sub_dir.clone()))).await.unwrap();
         plugin.rx = Some(rx);
 
         let mut worklist = Worklist::new();
@@ -684,7 +826,7 @@ mod tests {
 
         // Simulate receiving inotify event for young_file.txt
         let (tx, rx) = mpsc::channel(100);
-        tx.send(Ok(FileWatcherEvent::CreateOrModify(file_path.clone()))).await.unwrap();
+        tx.send(Ok(FileWatcherEvent::Create(file_path.clone()))).await.unwrap();
         plugin.rx = Some(rx);
 
         let mut worklist = Worklist::new();
@@ -749,10 +891,10 @@ mod tests {
 
         // Send 4 Create/Modify events for the same file
         let (tx, rx) = mpsc::channel(100);
-        tx.send(Ok(FileWatcherEvent::CreateOrModify(file_path.clone()))).await.unwrap();
-        tx.send(Ok(FileWatcherEvent::CreateOrModify(file_path.clone()))).await.unwrap();
-        tx.send(Ok(FileWatcherEvent::CreateOrModify(file_path.clone()))).await.unwrap();
-        tx.send(Ok(FileWatcherEvent::CreateOrModify(file_path.clone()))).await.unwrap();
+        tx.send(Ok(FileWatcherEvent::Create(file_path.clone()))).await.unwrap();
+        tx.send(Ok(FileWatcherEvent::Create(file_path.clone()))).await.unwrap();
+        tx.send(Ok(FileWatcherEvent::Create(file_path.clone()))).await.unwrap();
+        tx.send(Ok(FileWatcherEvent::Create(file_path.clone()))).await.unwrap();
         plugin.rx = Some(rx);
 
         let mut worklist = Worklist::new();
