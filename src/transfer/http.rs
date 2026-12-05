@@ -26,7 +26,13 @@ impl HttpTransfer {
 #[async_trait]
 impl Transfer for HttpTransfer {
     async fn get(&self, msg: &Message, local_file: &Path) -> anyhow::Result<u64> {
-        let url = format!("{}{}", msg.base_url, msg.rel_path);
+        let base = if msg.base_url.ends_with('/') {
+            msg.base_url.clone()
+        } else {
+            format!("{}/", msg.base_url)
+        };
+        let rel = msg.rel_path.trim_start_matches('/');
+        let url = format!("{}{}", base, rel);
         log::debug!("HTTP GET: {}", redact_url(&url));
 
         let response = self.client.get(&url).send().await?;

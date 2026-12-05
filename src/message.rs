@@ -37,10 +37,7 @@ pub struct Message {
 
 impl Message {
     pub fn new(base_url: &str, rel_path: &str) -> Self {
-        let mut b = base_url.to_string();
-        if !b.ends_with('/') {
-            b.push('/');
-        }
+        let b = base_url.to_string();
         let r = rel_path.trim_start_matches('/').to_string();
         Self {
             base_url: b,
@@ -98,11 +95,7 @@ impl Message {
             .unwrap_or_else(|_| abs_path.as_path());
 
         let base_url = if let Some(ref pbu) = config.post_base_url {
-            let mut u = pbu.clone();
-            if !u.ends_with('/') {
-                u.push('/');
-            }
-            u
+            pbu.clone()
         } else {
             format!("file:{}", abs_base_dir.to_string_lossy())
         };

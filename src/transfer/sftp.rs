@@ -207,8 +207,7 @@ impl Transfer for SftpTransfer {
                 }
             };
 
-            let mut remote_file = sftp.open(&full_remote_path)
-                .or_else(|_| sftp.open(Path::new(&clean_rel)))?;
+            let mut remote_file = sftp.open(&full_remote_path)?;
             
             // Ensure parent directory exists
             if let Some(parent) = local_path.parent() {
