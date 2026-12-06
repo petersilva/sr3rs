@@ -34,6 +34,14 @@ Status: This is a proof of concept for now.
    * has little (no?) documentation yet.
 
 
+ * Development method:
+   * Asked Gemini AI to start coding a rust version, where the forked basically happenned at at v3.02.00
+   * Other than AI assistance it is still being developed in small, single purpose, well-explained commits.
+   * features added later will require parallel implementation. 
+   * Almost all development is AI driven, in that a human asks the AI to build something, then there is a dialog
+     as it usually has various defects, until the implementation passes tests.
+
+
  * Next steps:
    * dynamic, to expose it to "foreign" messages.
    * audits.
