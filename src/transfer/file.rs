@@ -11,6 +11,32 @@ use std::path::Path;
 use std::fs;
 use std::process::Command;
 
+pub fn resolve_local_source_path(msg: &Message) -> std::path::PathBuf {
+    let raw_path = if let Ok(u) = url::Url::parse(&msg.base_url) {
+        u.path().to_string()
+    } else {
+        msg.base_url.clone()
+    };
+
+    let clean_raw = raw_path.trim_end_matches('/');
+    let clean_rel = msg.rel_path.trim_start_matches('/');
+
+    if !clean_raw.is_empty() && clean_raw != "/" {
+        let base_p = std::path::PathBuf::from(clean_raw);
+        if clean_rel.starts_with(clean_raw.trim_start_matches('/')) {
+            std::path::PathBuf::from("/").join(clean_rel)
+        } else {
+            base_p.join(clean_rel)
+        }
+    } else if clean_rel.starts_with('/') || clean_rel.starts_with("home/") {
+        std::path::PathBuf::from("/").join(clean_rel)
+    } else if let Ok(home) = std::env::var("HOME") {
+        std::path::PathBuf::from(home).join(clean_rel)
+    } else {
+        std::path::PathBuf::from("/").join(clean_rel)
+    }
+}
+
 pub struct FileTransfer {
     config: Config,
 }
@@ -70,15 +96,7 @@ impl FileTransfer {
 #[async_trait]
 impl Transfer for FileTransfer {
     async fn get(&self, msg: &Message, local_file: &Path) -> anyhow::Result<u64> {
-        let remote_url = url::Url::parse(&msg.base_url)?;
-        let remote_path = remote_url.path(); // Don't trim the leading slash for absolute file URLs!
-        
-        let source_path = if remote_path.starts_with('/') {
-            Path::new(remote_path).join(&msg.rel_path)
-        } else {
-            // Fallback for relative paths, though file:// URLs typically specify absolute paths.
-            Path::new("/").join(remote_path).join(&msg.rel_path)
-        };
+        let source_path = resolve_local_source_path(msg);
 
         if !source_path.exists() {
             return Err(anyhow::anyhow!("Source file not found: {}", source_path.display()));

@@ -7,7 +7,7 @@ use crate::flow::flowcb::FlowCB;
 use crate::message::Message;
 use crate::Config;
 use async_trait::async_trait;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub struct SmcDownloadCpPlugin {
     config: Config,
@@ -34,38 +34,7 @@ impl FlowCB for SmcDownloadCpPlugin {
             .cloned()
             .unwrap_or_else(|| "cp --preserve=timestamps".to_string());
 
-        let url_res = url::Url::parse(&m.base_url);
-        let raw_path = if let Ok(u) = &url_res {
-            u.path().to_string()
-        } else {
-            m.base_url.clone()
-        };
-        let clean_raw = raw_path.trim_start_matches('/');
-        let clean_rel = m.rel_path.trim_start_matches('/');
-
-        let combined_path = if clean_raw.is_empty() {
-            clean_rel.to_string()
-        } else if clean_rel.starts_with(clean_raw) {
-            clean_rel.to_string()
-        } else {
-            format!("{}/{}", clean_raw, clean_rel)
-        };
-
-        let source_path = {
-            let p_abs = PathBuf::from("/").join(&combined_path);
-            if p_abs.exists() {
-                p_abs
-            } else if let Ok(home) = std::env::var("HOME") {
-                let p_home = PathBuf::from(&home).join(&combined_path);
-                if p_home.exists() {
-                    p_home
-                } else {
-                    p_abs
-                }
-            } else {
-                p_abs
-            }
-        };
+        let source_path = crate::transfer::file::resolve_local_source_path(m);
 
         if let Some(parent) = local_file.parent() {
             std::fs::create_dir_all(parent)?;
