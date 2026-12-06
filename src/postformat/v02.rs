@@ -209,7 +209,9 @@ impl PostFormat for V02 {
 
         if !msg.file_operation.is_empty() {
             headers.insert("fileOp".to_string(), serde_json::to_string(&msg.file_operation).unwrap_or_default());
-            if msg.file_operation.contains_key("directory") {
+            if msg.file_operation.contains_key("directory") && msg.file_operation.contains_key("remove") {
+                headers.insert("sum".to_string(), "r".to_string());
+            } else if msg.file_operation.contains_key("directory") {
                 headers.insert("sum".to_string(), "m".to_string());
             } else if let Some(target) = msg.file_operation.get("link") {
                 headers.insert("link".to_string(), target.clone());

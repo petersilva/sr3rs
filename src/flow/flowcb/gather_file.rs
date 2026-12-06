@@ -302,7 +302,7 @@ impl GatherFilePlugin {
         Ok(msg)
     }
 
-    fn make_remove_message(&self, path: &Path, base_dir: &Path) -> anyhow::Result<Message> {
+    fn make_remove_message(&self, path: &Path, base_dir: &Path, is_directory: bool) -> anyhow::Result<Message> {
         let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let abs_base = fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
 
@@ -327,6 +327,9 @@ impl GatherFilePlugin {
 
         let mut msg = Message::new(&base_url, &rel_path);
         msg.file_operation.insert("remove".to_string(), "".to_string());
+        if is_directory {
+            msg.file_operation.insert("directory".to_string(), "".to_string());
+        }
         msg.fields.insert("pubTime".to_string(), chrono::Utc::now().format("%Y%m%dT%H%M%S.%f").to_string());
         msg.delete_on_post.insert("new_dir".to_string(), self.config.directory.to_string_lossy().to_string());
         msg.delete_on_post.insert("new_file".to_string(), rel_path);
@@ -693,13 +696,22 @@ impl FlowCB for GatherFilePlugin {
                             self.pending_paths.push(dst);
                         }
                     }
-                    Ok(Ok(FileWatcherEvent::Remove(path)))
-                    | Ok(Ok(FileWatcherEvent::Rmdir(path))) => {
+                    Ok(Ok(FileWatcherEvent::Remove(path))) => {
                         if !seen_in_batch.insert(path.clone()) {
                             continue;
                         }
                         let base_dir = self.longest_base_dir(&path);
-                        if let Ok(msg) = self.make_remove_message(&path, &base_dir) {
+                        if let Ok(msg) = self.make_remove_message(&path, &base_dir, false) {
+                            worklist.incoming.push(msg);
+                            count += 1;
+                        }
+                    }
+                    Ok(Ok(FileWatcherEvent::Rmdir(path))) => {
+                        if !seen_in_batch.insert(path.clone()) {
+                            continue;
+                        }
+                        let base_dir = self.longest_base_dir(&path);
+                        if let Ok(msg) = self.make_remove_message(&path, &base_dir, true) {
                             worklist.incoming.push(msg);
                             count += 1;
                         }
@@ -877,7 +889,35 @@ mod tests {
         assert_eq!(worklist.incoming.len(), 1);
         let msg = &worklist.incoming[0];
         assert!(msg.file_operation.contains_key("remove"));
+        assert!(!msg.file_operation.contains_key("directory"));
         assert_eq!(msg.rel_path, "deleted_file.txt");
+    }
+
+    #[tokio::test]
+    async fn test_gather_rmdir_event() {
+        let dir = tempdir().unwrap();
+        let base_dir = dir.path().to_path_buf();
+        let sub_dir = base_dir.join("deleted_subdir");
+
+        let mut config = Config::default();
+        config.directory = base_dir.clone();
+
+        let mut plugin = GatherFilePlugin::new(&config);
+        plugin.initial_scan_done = true;
+        plugin.primed = true;
+
+        let (tx, rx) = mpsc::channel(100);
+        tx.send(Ok(FileWatcherEvent::Rmdir(sub_dir.clone()))).await.unwrap();
+        plugin.rx = Some(rx);
+
+        let mut worklist = Worklist::new();
+        plugin.gather(&mut worklist).await.unwrap();
+
+        assert_eq!(worklist.incoming.len(), 1);
+        let msg = &worklist.incoming[0];
+        assert!(msg.file_operation.contains_key("remove"));
+        assert!(msg.file_operation.contains_key("directory"));
+        assert_eq!(msg.rel_path, "deleted_subdir");
     }
 
     #[tokio::test]

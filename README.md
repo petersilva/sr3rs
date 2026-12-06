@@ -51,6 +51,9 @@ Status: This is a proof of concept for now.
    * extend gui to work with ssh accessible configs.
    * should we take on convert?
 
+* Know Gaps / FIXME.
+   * Added rmdir support to the rust implementation, but the flow tests do not cover it.
+
 
 ## Getting Started
 
