@@ -378,6 +378,21 @@ impl Flow for SenderFlow {
                     format!("{}/{}", remote_dir.to_string_lossy().trim_end_matches('/'), remote_file_name.trim_start_matches('/'))
                 };
 
+                let dest_root = m.delete_on_post.get("_dest_dir")
+                    .or_else(|| m.delete_on_post.get("post_base_dir"))
+                    .cloned()
+                    .unwrap_or_else(|| base_remote_dir.to_string_lossy().into_owned());
+
+                let resolve_remote_source = |src_name: &str| -> String {
+                    if Path::new(src_name).is_absolute() {
+                        src_name.to_string()
+                    } else if Path::new(src_name).components().count() == 1 {
+                        format!("{}/{}", remote_dir.to_string_lossy().trim_end_matches('/'), src_name)
+                    } else {
+                        format!("{}/{}", dest_root.trim_end_matches('/'), src_name.trim_start_matches('/'))
+                    }
+                };
+
                 let set_outgoing_base_url = |m: &mut crate::message::Message| {
                     if let Some(post_url) = &config.post_base_url {
                         m.base_url = post_url.clone();
@@ -422,13 +437,7 @@ impl Flow for SenderFlow {
 
                 // 3. Rename
                 if let Some(old_name) = m.file_operation.get("rename").or_else(|| m.file_operation.get("moved")) {
-                    let old_remote_path = if Path::new(old_name).is_absolute() {
-                        old_name.clone()
-                    } else if base_remote_dir == Path::new(".") {
-                        old_name.clone()
-                    } else {
-                        format!("{}/{}", base_remote_dir.to_string_lossy().trim_end_matches('/'), old_name.trim_start_matches('/'))
-                    };
+                    let old_remote_path = resolve_remote_source(old_name);
                     crate::info!("WORK: remote rename requested from {} to {}", old_remote_path, remote_full_path);
                     match transfer.rename(&old_remote_path, &remote_full_path).await {
                         Ok(_) => {
@@ -463,18 +472,7 @@ impl Flow for SenderFlow {
 
                 // 5. Hardlink
                 if let Some(target) = m.file_operation.get("hlink") {
-                    let target_remote_path = if Path::new(target).is_absolute() {
-                        target.clone()
-                    } else if base_remote_dir == Path::new(".") {
-                        target.clone()
-                    } else {
-                        format!("{}/{}", base_remote_dir.to_string_lossy().trim_end_matches('/'), target.trim_start_matches('/'))
-                    };
-                    crate::info!("WORK: remote hardlink requested target {} to {}", target_remote_path, remote_full_path);
-                    let mut hl_res = transfer.hardlink(&target_remote_path, &remote_full_path).await;
-                    if hl_res.is_err() {
-                        hl_res = transfer.hardlink(target, &remote_full_path).await;
-                    }
+                    let target_remote_path = resolve_remote_source(target);
                     crate::info!("WORK: remote hardlink requested target {} to {}", target_remote_path, remote_full_path);
                     let mut hl_res = transfer.hardlink(&target_remote_path, &remote_full_path).await;
                     if hl_res.is_err() {
