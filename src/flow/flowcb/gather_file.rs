@@ -128,15 +128,20 @@ impl GatherFilePlugin {
     /// look for the value of each on in path;
     /// return the longest post_path that is in path.
     fn longest_base_dir(&self, path: &Path ) -> PathBuf {
+        if let Some(ref pbd) = self.config.post_base_dir {
+            let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let abs_pbd = fs::canonicalize(pbd).unwrap_or_else(|_| pbd.clone());
+            if abs_path.starts_with(&abs_pbd) || path.starts_with(pbd) {
+                return pbd.clone();
+            }
+        }
+
         let mut longest = PathBuf::from("/");
         let mut candidates = Vec::new();
         for p in &self.config.post_paths {
             if p.is_dir() {
                 candidates.push(p.clone());
             }
-        }
-        if let Some(ref pbd) = self.config.post_base_dir {
-            candidates.push(pbd.clone());
         }
         candidates.push( self.config.directory.clone() );
 
