@@ -458,7 +458,6 @@ impl Flow for SenderFlow {
                     crate::info!("WORK: remote symlink requested target {} to {}", target, remote_full_path);
                     match transfer.symlink(target, &remote_full_path).await {
                         Ok(_) => {
-                            m.fields.insert("size".to_string(), "0".to_string());
                             set_outgoing_base_url(&mut m);
                             worklist.ok.push(m);
                         }
@@ -480,7 +479,6 @@ impl Flow for SenderFlow {
                     }
                     match hl_res {
                         Ok(_) => {
-                            m.fields.insert("size".to_string(), "0".to_string());
                             set_outgoing_base_url(&mut m);
                             worklist.ok.push(m);
                             continue;
@@ -653,5 +651,34 @@ mod tests {
 
         assert_eq!(wl.ok.len(), 3, "All file operation messages should succeed without needing local file");
         assert_eq!(wl.failed.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_sender_hardlink_sftp_ftp_skipped_and_propagated() {
+        for scheme in ["sftp", "ftp"] {
+            let mut config = Config::default();
+            config.component = "sender".to_string();
+            config.send_to = Some(format!("{}://example.com/remote/dir", scheme));
+
+            let sender = SenderFlow {
+                base: crate::flow::BaseFlow::new(config.clone()),
+                consumers: Vec::new(),
+                publishers: Vec::new(),
+                declaration_moths: Vec::new(),
+            };
+
+            let mut wl = Worklist::new();
+            let mut msg_hlink = Message::new("file://example.com", "hlink.txt");
+            msg_hlink.file_operation.insert("hlink".to_string(), "orig.txt".to_string());
+            msg_hlink.fields.insert("size".to_string(), "12345".to_string());
+            wl.incoming.push(msg_hlink);
+
+            sender.work(&mut wl).await.unwrap();
+
+            assert_eq!(wl.ok.len(), 1, "Hardlink for {} should be placed in worklist.ok", scheme);
+            assert_eq!(wl.failed.len(), 0);
+            assert_eq!(wl.rejected.len(), 0);
+            assert_eq!(wl.ok[0].fields.get("size"), Some(&"12345".to_string()), "Size header should be preserved");
+        }
     }
 }

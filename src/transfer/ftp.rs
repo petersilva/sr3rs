@@ -251,4 +251,9 @@ impl Transfer for FtpTransfer {
         let _ = ftp.quit().await;
         Ok(())
     }
+
+    async fn hardlink(&self, _target: &str, link_path: &str) -> anyhow::Result<()> {
+        crate::info!("hardlinks not supported by ftp, skipped {}", link_path);
+        Ok(())
+    }
 }

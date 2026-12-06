@@ -376,30 +376,8 @@ impl Transfer for SftpTransfer {
         }).await?
     }
 
-    async fn hardlink(&self, target: &str, link_path: &str) -> anyhow::Result<()> {
-        let target_str = target.to_string();
-        let link_str = link_path.to_string();
-        let target_url = if let Some(st) = &self.config.send_to {
-            st.clone()
-        } else {
-            anyhow::bail!("hardlink requires sendTo configured for SFTP")
-        };
-
-        let self_clone = Self::new(&self.config);
-        tokio::task::spawn_blocking(move || {
-            let sess = self_clone.connect_to(&target_url)?;
-            let sftp = sess.sftp()?;
-            let link_p = Path::new(&link_str);
-            if let Some(parent) = link_p.parent() {
-                let mut current = std::path::PathBuf::new();
-                for part in parent.components() {
-                    current.push(part);
-                    let _ = sftp.mkdir(&current, 0o775);
-                }
-            }
-            let _ = sftp.unlink(link_p);
-            let _ = sftp.symlink(Path::new(&target_str), link_p);
-            Ok(())
-        }).await?
+    async fn hardlink(&self, _target: &str, link_path: &str) -> anyhow::Result<()> {
+        crate::info!("hardlinks not supported by sftp, skipped {}", link_path);
+        Ok(())
     }
 }
