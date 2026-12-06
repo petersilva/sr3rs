@@ -776,7 +776,7 @@ pub trait Flow: Send + Sync {
                     m.rel_path = new_rel_path.to_string_lossy().into_owned();
                 }
                 Err(_) => {
-                   crate::warn!("strip_prefix failed");
+                   crate::debug!("strip_prefix {:?} from {:?} failed", base_dir, new_full_path);
                 }
             }
         }
