@@ -578,14 +578,15 @@ pub trait Flow: Send + Sync {
                             worklist.ok.push(m);
                             ok_count += 1;
                             bytes_in += bytes.len() as u64;
+                            continue;
                         }
                         Err(e) => {
                             crate::error!("WORK: failed to write content to {}: {}", local_file.display(), e);
                             worklist.failed.push(m);
                             failed_count += 1;
+                            continue;
                         }
                     }
-                    continue;
                 }
 
                 if local_file.is_file() {
