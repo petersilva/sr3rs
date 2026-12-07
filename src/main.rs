@@ -433,6 +433,9 @@ async fn main() -> Result<()> {
             if let Some(ref p) = pid_file {
                 let _ = std::fs::remove_file(p);
             }
+            if let Err(ref e) = res {
+                sr3rs::error!("Foreground failed: {:?}", e);
+            }
             res?;
         }
         Commands::Start { config_patterns } => {
@@ -1224,6 +1227,9 @@ async fn main() -> Result<()> {
             };
 
             let _ = std::fs::remove_file(pid_file);
+            if let Err(ref e) = res {
+                sr3rs::error!("Instance {} of {} failed: {:?}", instance, config_file, e);
+            }
             res?;
         }
        Commands::Sanity { } => {

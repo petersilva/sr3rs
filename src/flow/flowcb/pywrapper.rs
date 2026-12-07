@@ -268,6 +268,14 @@ class MockConfig:
     }
 }
 
+fn format_py_exception(py: Python, e: &PyErr) -> String {
+    py.import("traceback")
+        .and_then(|m| m.call_method1("format_exception", (e,)))
+        .and_then(|res| res.extract::<Vec<String>>())
+        .map(|lines| lines.join(""))
+        .unwrap_or_else(|_| format!("{:?}", e))
+}
+
 #[async_trait]
 impl FlowCB for PyWrapperPlugin {
     fn name(&self) -> &str {
@@ -277,10 +285,15 @@ impl FlowCB for PyWrapperPlugin {
     async fn on_start(&mut self) -> anyhow::Result<()> {
         crate::info!("PyWrapperPlugin::on_start called for {}", self.name);
         let instance_clone = self.instance.clone();
+        let plugin_name = self.name.clone();
         let join_handle: tokio::task::JoinHandle<PyResult<()>> = tokio::task::spawn_blocking(move || {
             Python::with_gil(|py| -> PyResult<()> {
                 if instance_clone.as_ref(py).hasattr("on_start")? {
-                    instance_clone.call_method0(py, "on_start")?;
+                    if let Err(e) = instance_clone.call_method0(py, "on_start") {
+                        let tb = format_py_exception(py, &e);
+                        crate::error!("Python on_start exception in plugin {}:\n{}", plugin_name, tb);
+                        return Err(e);
+                    }
                 } else {
                     crate::info!("Python plugin does not have on_start method");
                 }
@@ -298,6 +311,7 @@ impl FlowCB for PyWrapperPlugin {
         let failed = std::mem::take(&mut wl.failed);
 
         let instance_clone = self.instance.clone();
+        let plugin_name = self.name.clone();
 
         let join_handle: tokio::task::JoinHandle<PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)>> = tokio::task::spawn_blocking(move || {
             Python::with_gil(|py| -> PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)> {
@@ -315,12 +329,8 @@ impl FlowCB for PyWrapperPlugin {
 
                 if instance_clone.as_ref(py).hasattr("after_accept")? {
                     if let Err(e) = instance_clone.call_method1(py, "after_accept", (py_wl,)) {
-                        let tb = py.import("traceback")
-                            .and_then(|m| m.call_method1("format_exception", (&e,)))
-                            .and_then(|res| res.extract::<Vec<String>>())
-                            .map(|lines| lines.join(""))
-                            .unwrap_or_else(|_| format!("{:?}", e));
-                        eprintln!("Python after_accept exception:\n{}", tb);
+                        let tb = format_py_exception(py, &e);
+                        crate::error!("Python after_accept exception in plugin {}:\n{}", plugin_name, tb);
                         return Err(e);
                     }
                 }
@@ -351,6 +361,7 @@ impl FlowCB for PyWrapperPlugin {
         let failed = std::mem::take(&mut wl.failed);
 
         let instance_clone = self.instance.clone();
+        let plugin_name = self.name.clone();
 
         let join_handle: tokio::task::JoinHandle<PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)>> = tokio::task::spawn_blocking(move || {
             Python::with_gil(|py| -> PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)> {
@@ -367,7 +378,11 @@ impl FlowCB for PyWrapperPlugin {
                 py_wl.setattr("failed", temp_plugin.vec_to_py_list(py, &failed)?)?;
 
                 if instance_clone.as_ref(py).hasattr("after_work")? {
-                    instance_clone.call_method1(py, "after_work", (py_wl,))?;
+                    if let Err(e) = instance_clone.call_method1(py, "after_work", (py_wl,)) {
+                        let tb = format_py_exception(py, &e);
+                        crate::error!("Python after_work exception in plugin {}:\n{}", plugin_name, tb);
+                        return Err(e);
+                    }
                 }
 
                 let ret_incoming = temp_plugin.py_list_to_vec(py_wl.getattr("incoming")?)?;
@@ -391,15 +406,20 @@ impl FlowCB for PyWrapperPlugin {
 
     async fn on_housekeeping(&self) -> anyhow::Result<()> {
         let instance_clone = self.instance.clone();
+        let plugin_name = self.name.clone();
         let join_handle: tokio::task::JoinHandle<PyResult<()>> = tokio::task::spawn_blocking(move || {
             Python::with_gil(|py| -> PyResult<()> {
                 if instance_clone.as_ref(py).hasattr("on_housekeeping")? {
-                    instance_clone.call_method0(py, "on_housekeeping")?;
+                    if let Err(e) = instance_clone.call_method0(py, "on_housekeeping") {
+                        let tb = format_py_exception(py, &e);
+                        crate::error!("Python on_housekeeping exception in plugin {}:\n{}", plugin_name, tb);
+                        return Err(e);
+                    }
                 }
                 Ok(())
             })
         });
-        join_handle.await.unwrap().map_err(|e| anyhow::anyhow!("Python plugin error: {:?}", e))?;
+        join_handle.await.unwrap().map_err(|e| anyhow::anyhow!("Python plugin error in on_housekeeping: {:?}", e))?;
         Ok(())
     }
 }
