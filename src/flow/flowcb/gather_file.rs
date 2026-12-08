@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::fs;
 use std::time::SystemTime;
 use notify::{Watcher, RecursiveMode, RecommendedWatcher, Event, EventKind};
-use notify::event::{AccessKind, AccessMode};
+use notify::event::{AccessKind, AccessMode, RenameMode};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
@@ -37,6 +37,7 @@ pub struct GatherFilePlugin {
     pub watcher: Option<RecommendedWatcher>,
     pub rx: Option<mpsc::Receiver<anyhow::Result<FileWatcherEvent>>>,
     pub inode_map: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(u64, u64), String>>>,
+    pub pending_renames: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<usize, (PathBuf, std::time::Instant)>>>,
 }
 
 impl GatherFilePlugin {
@@ -51,6 +52,7 @@ impl GatherFilePlugin {
             watcher: None,
             rx: None,
             inode_map: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            pending_renames: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         };
         plugin.load_inode_map();
         plugin
@@ -351,6 +353,7 @@ impl GatherFilePlugin {
         let (tx, rx) = mpsc::channel(10240);
         let tx_clone = tx.clone();
         let inode_map_clone = self.inode_map.clone();
+        let pending_renames_clone = self.pending_renames.clone();
 
         let mut watcher = RecommendedWatcher::new(move |res: notify::Result<Event>| {
             match res {
@@ -378,12 +381,54 @@ impl GatherFilePlugin {
                             }
                         }
 
-                        EventKind::Modify(notify::event::ModifyKind::Name(_)) => {
+                        EventKind::Modify(notify::event::ModifyKind::Name(mode)) => {
                             if event.paths.len() >= 2 {
                                 let src = event.paths[0].clone();
                                 let dst = event.paths[1].clone();
                                 if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Move { src, dst })) {
                                     crate::warn!("GatherFile: watcher move event dropped (channel full): {}", e);
+                                }
+                            } else if let Some(cookie) = event.attrs.tracker() {
+                                let mut map = pending_renames_clone.lock().unwrap();
+                                match mode {
+                                    RenameMode::From => {
+                                        if let Some(path) = event.paths.first() {
+                                            map.insert(cookie, (path.clone(), std::time::Instant::now()));
+                                        }
+                                    }
+                                    RenameMode::To => {
+                                        if let Some(dst) = event.paths.first() {
+                                            if let Some((src, _)) = map.remove(&cookie) {
+                                                if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Move { src, dst: dst.clone() })) {
+                                                    crate::warn!("GatherFile: watcher move event dropped (channel full): {}", e);
+                                                }
+                                            } else {
+                                                let is_sym = fs::symlink_metadata(dst).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+                                                let evt = if is_sym {
+                                                    let target = fs::read_link(dst).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+                                                    FileWatcherEvent::Symlink { path: dst.clone(), target }
+                                                } else if dst.is_dir() {
+                                                    FileWatcherEvent::Mkdir(dst.clone())
+                                                } else {
+                                                    FileWatcherEvent::Modify(dst.clone())
+                                                };
+                                                if let Err(e) = tx_clone.try_send(Ok(evt)) {
+                                                    crate::warn!("GatherFile: watcher event dropped (channel full): {}", e);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ => {
+                                        if let Some(path) = event.paths.first() {
+                                            if let Some((src, _)) = map.remove(&cookie) {
+                                                if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Move { src, dst: path.clone() })) {
+                                                    crate::warn!("GatherFile: watcher move event dropped (channel full): {}", e);
+                                                }
+                                            } else {
+                                                map.insert(cookie, (path.clone(), std::time::Instant::now()));
+                                            }
+                                        }
+                                    }
                                 }
                             } else {
                                 for path in event.paths {
@@ -725,6 +770,35 @@ impl FlowCB for GatherFilePlugin {
             }
             self.rx = Some(rx);
 
+            // Check for timed-out From rename events (files moved out of the watched tree)
+            let expired: Vec<PathBuf> = {
+                let mut map = self.pending_renames.lock().unwrap();
+                let now = std::time::Instant::now();
+                let mut expired_keys = Vec::new();
+                let mut expired_paths = Vec::new();
+                for (&k, (path, time)) in map.iter() {
+                    if now.duration_since(*time).as_millis() > 1000 {
+                        expired_keys.push(k);
+                        expired_paths.push(path.clone());
+                    }
+                }
+                for k in expired_keys {
+                    map.remove(&k);
+                }
+                expired_paths
+            };
+
+            for path in expired {
+                if !seen_in_batch.insert(path.clone()) {
+                    continue;
+                }
+                let base_dir = self.longest_base_dir(&path);
+                if let Ok(msg) = self.make_remove_message(&path, &base_dir, false) {
+                    worklist.incoming.push(msg);
+                    count += 1;
+                }
+            }
+
             // Process pending paths collected from watcher events or previous attempts
             if !self.pending_paths.is_empty() {
                 let mut remaining = Vec::new();
@@ -977,5 +1051,33 @@ mod tests {
         let msg_link = plugin.make_message(&link_path, &base_dir).unwrap();
         assert_eq!(msg_link.rel_path, "link.txt");
         assert_eq!(msg_link.file_operation.get("hlink"), Some(&"original.txt".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_gather_rename_event_handling() {
+        let dir = tempdir().unwrap();
+        let base_dir = dir.path().to_path_buf();
+        let src_path = base_dir.join("src_file.txt");
+        let dst_path = base_dir.join("dst_file.txt");
+        fs::write(&dst_path, "renamed content").unwrap();
+
+        let mut config = Config::default();
+        config.directory = base_dir.clone();
+
+        let mut plugin = GatherFilePlugin::new(&config);
+        plugin.initial_scan_done = true;
+        plugin.primed = true;
+
+        let (tx, rx) = mpsc::channel(100);
+        tx.send(Ok(FileWatcherEvent::Move { src: src_path.clone(), dst: dst_path.clone() })).await.unwrap();
+        plugin.rx = Some(rx);
+
+        let mut worklist = Worklist::new();
+        plugin.gather(&mut worklist).await.unwrap();
+
+        assert_eq!(worklist.incoming.len(), 1);
+        let msg = &worklist.incoming[0];
+        assert_eq!(msg.rel_path, "dst_file.txt");
+        assert_eq!(msg.file_operation.get("rename"), Some(&"src_file.txt".to_string()));
     }
 }

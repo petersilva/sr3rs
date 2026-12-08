@@ -360,13 +360,6 @@ impl Flow for SenderFlow {
         };
 
         if let Some(transfer) = get_transfer(&scheme, config) {
-            let base_remote_dir = Path::new("/").join(
-                url::Url::parse(send_to).ok()
-                    .map(|u| u.path().trim_start_matches('/').trim_end_matches('/').to_string())
-                    .filter(|p| !p.is_empty())
-                    .unwrap_or_else(|| ".".to_string())
-            );
-
             for mut m in worklist.incoming.drain(..) {
                 // Remote location: new_dir + new_file
                 let remote_dir = Path::new("/").join(m.delete_on_post.get("new_dir").cloned().unwrap_or_else(|| ".".to_string()));
@@ -378,18 +371,12 @@ impl Flow for SenderFlow {
                     format!("{}/{}", remote_dir.to_string_lossy().trim_end_matches('/'), remote_file_name.trim_start_matches('/'))
                 };
 
-                let dest_root = m.delete_on_post.get("_dest_dir")
-                    .or_else(|| m.delete_on_post.get("post_base_dir"))
-                    .cloned()
-                    .unwrap_or_else(|| base_remote_dir.to_string_lossy().into_owned());
-
                 let resolve_remote_source = |src_name: &str| -> String {
-                    if Path::new(src_name).is_absolute() {
-                        src_name.to_string()
-                    } else if Path::new(src_name).components().count() == 1 {
+                    if Path::new(src_name).components().count() == 1 {
                         format!("{}/{}", remote_dir.to_string_lossy().trim_end_matches('/'), src_name)
                     } else {
-                        format!("{}/{}", dest_root.trim_end_matches('/'), src_name.trim_start_matches('/'))
+                        let clean = src_name.trim_start_matches('.').trim_start_matches('/');
+                        format!("/{}", clean)
                     }
                 };
 
@@ -680,5 +667,39 @@ mod tests {
             assert_eq!(wl.rejected.len(), 0);
             assert_eq!(wl.ok[0].fields.get("size"), Some(&"12345".to_string()), "Size header should be preserved");
         }
+    }
+
+    #[tokio::test]
+    async fn test_sender_rename_remote_source_no_leading_dot() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let old_file = temp_dir.path().join("old_test.txt");
+        let new_file = temp_dir.path().join("new_test.txt");
+        std::fs::write(&old_file, "rename content").unwrap();
+
+        let mut config = Config::default();
+        config.component = "sender".to_string();
+        config.download = true;
+        config.send_to = Some(format!("file://{}", temp_dir.path().display()));
+
+        let sender = SenderFlow {
+            base: crate::flow::BaseFlow::new(config.clone()),
+            consumers: Vec::new(),
+            publishers: Vec::new(),
+            declaration_moths: Vec::new(),
+        };
+
+        let mut wl = Worklist::new();
+        let mut msg_ren = Message::new("file://example.com", "new_test.txt");
+        msg_ren.delete_on_post.insert("new_dir".to_string(), temp_dir.path().to_string_lossy().to_string());
+        msg_ren.delete_on_post.insert("new_file".to_string(), "new_test.txt".to_string());
+        msg_ren.file_operation.insert("rename".to_string(), old_file.to_string_lossy().trim_start_matches('/').to_string());
+        wl.incoming.push(msg_ren);
+
+        sender.work(&mut wl).await.unwrap();
+
+        assert_eq!(wl.ok.len(), 1, "Rename should succeed without leading dot path error");
+        assert_eq!(wl.failed.len(), 0);
+        assert!(!old_file.exists());
+        assert!(new_file.exists());
     }
 }
