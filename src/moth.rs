@@ -15,7 +15,7 @@ pub mod mqtt;
 #[async_trait]
 pub trait Moth: Send + Sync {
     /// Initialize consumer settings
-    fn set_consume_options(&mut self, queue_name: &str, prefetch: u16, expire: Option<f64>);
+    fn set_consume_options(&mut self, queue_name: &str, instance: Option<u32>, prefetch: u16, expire: Option<f64>);
 
     /// Subscribe to topics (for consumers)
     async fn subscribe(&mut self, topics: &[String], exchange: &str, queue_name: &str) -> Result<()>;
@@ -76,8 +76,8 @@ impl MothFactory {
                 Ok(Box::new(m))
             }
             "mqtt" | "mqtts" => {
-                // Placeholder for MQTT
-                Err(anyhow::anyhow!("MQTT protocol not yet implemented in sr3rs"))
+                let m = mqtt::Mqtt::new(broker, is_subscriber).await?;
+                Ok(Box::new(m))
             }
             "amqp1" | "amq1" => {
                 // Placeholder for AMQP 1.0

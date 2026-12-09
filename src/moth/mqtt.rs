@@ -5,45 +5,443 @@
 
 use async_trait::async_trait;
 use crate::moth::Moth;
+use crate::broker::Broker;
 use crate::message::Message;
 use anyhow::Result;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use rumqttc::v5::{AsyncClient, MqttOptions, Event, Incoming};
+use rumqttc::v5::mqttbytes::v5::{Publish, PublishProperties};
+use rumqttc::v5::mqttbytes::QoS;
 
-pub struct Mqtt;
+static CONNECTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub struct Mqtt {
+    broker: Broker,
+    is_subscriber: bool,
+    client: Option<AsyncClient>,
+    publish_rx: Mutex<Option<tokio::sync::mpsc::Receiver<Publish>>>,
+    worker_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    unacked: Arc<Mutex<HashMap<u16, Publish>>>,
+    queue_name: Option<String>,
+    instance: Option<u32>,
+    prefetch: u16,
+    expire: Option<f64>,
+    connection_id: String,
+    closed: bool,
+}
+
+impl Mqtt {
+    pub async fn new(broker: &Broker, is_subscriber: bool) -> Result<Self> {
+        let conn_num = CONNECTION_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let connection_id = format!("conn_{}", conn_num);
+
+        Ok(Self {
+            broker: broker.clone(),
+            is_subscriber,
+            client: None,
+            publish_rx: Mutex::new(None),
+            worker_handle: Mutex::new(None),
+            unacked: Arc::new(Mutex::new(HashMap::new())),
+            queue_name: None,
+            instance: None,
+            prefetch: 10,
+            expire: None,
+            connection_id,
+            closed: false,
+        })
+    }
+
+    pub fn format_client_id(queue_name: Option<&str>, instance: Option<u32>, user: Option<&str>, conn_id: &str) -> String {
+        if let Some(q) = queue_name {
+            if let Some(inst) = instance {
+                format!("{}_i{:02}", q, inst)
+            } else {
+                q.to_string()
+            }
+        } else {
+            let user_part = user.unwrap_or("unknown");
+            format!("sr3rs-moth-{}-{}", user_part, conn_id)
+        }
+    }
+
+    pub fn format_subscription_topic(queue_name: &str, exchange: &str, topic: &str) -> String {
+        let full_topic = if !exchange.is_empty() && exchange != "/" {
+            if topic.starts_with(exchange) {
+                topic.to_string()
+            } else {
+                format!("{}/{}", exchange.trim_end_matches('/'), topic.trim_start_matches('/'))
+            }
+        } else {
+            topic.to_string()
+        };
+
+        if !queue_name.is_empty() {
+            format!("$share/{}/{}", queue_name, full_topic)
+        } else {
+            full_topic
+        }
+    }
+
+    pub fn format_publish_topic(exchange: &str, topic: &str) -> String {
+        let full_topic = if !exchange.is_empty() && exchange != "/" {
+            if topic.starts_with(exchange) {
+                topic.to_string()
+            } else {
+                format!("{}/{}", exchange.trim_end_matches('/'), topic.trim_start_matches('/'))
+            }
+        } else {
+            topic.to_string()
+        };
+
+        full_topic.replace("#", "%23").replace("+", "%2B")
+    }
+
+    async fn ensure_connected(&mut self) -> Result<()> {
+        if self.client.is_some() {
+            return Ok(());
+        }
+
+        let cid = Self::format_client_id(
+            self.queue_name.as_deref(),
+            self.instance,
+            self.broker.user.as_deref(),
+            &self.connection_id,
+        );
+
+        let host = self.broker.url.host_str().unwrap_or("localhost");
+        let is_tls = self.broker.url.scheme() == "mqtts";
+        let port = self.broker.url.port().unwrap_or(if is_tls { 8883 } else { 1883 });
+
+        log::info!("MOTH MQTT: connecting to {}:{} with client_id '{}' (tls: {})", host, port, cid, is_tls);
+
+        let mut options = MqttOptions::new(cid, host, port);
+        options.set_keep_alive(std::time::Duration::from_secs(60));
+        options.set_manual_acks(true);
+        options.set_clean_start(false);
+
+        if let Some(user) = &self.broker.user {
+            let pass = self.broker.password.as_deref().unwrap_or("");
+            options.set_credentials(user, pass);
+        }
+
+        if is_tls {
+            options.set_transport(rumqttc::Transport::tls_with_default_config());
+        }
+
+        let cap = (self.prefetch as usize).max(10);
+        let (client, mut eventloop) = AsyncClient::new(options, cap);
+        let (tx, rx) = tokio::sync::mpsc::channel(cap);
+
+        let worker = tokio::spawn(async move {
+            loop {
+                match eventloop.poll().await {
+                    Ok(Event::Incoming(Incoming::Publish(publish))) => {
+                        if tx.send(publish).await.is_err() {
+                            log::debug!("MOTH MQTT: publish receiver dropped, exiting background eventloop");
+                            break;
+                        }
+                    }
+                    Ok(Event::Incoming(Incoming::Disconnect(_))) => {
+                        log::warn!("MOTH MQTT: broker disconnected");
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        log::warn!("MOTH MQTT: eventloop error: {}", e);
+                        tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+                    }
+                }
+            }
+        });
+
+        self.client = Some(client);
+        *self.publish_rx.lock().await = Some(rx);
+        *self.worker_handle.lock().await = Some(worker);
+        Ok(())
+    }
+
+    async fn handle_publish(&self, publish: Publish) -> Result<Option<Message>> {
+        let payload = &publish.payload;
+        let topic_str = String::from_utf8_lossy(&publish.topic).to_string();
+
+        let mut headers: HashMap<String, String> = HashMap::new();
+        headers.insert("topic".to_string(), topic_str.clone());
+
+        let mut content_type = String::new();
+        if let Some(props) = &publish.properties {
+            for (k, v) in &props.user_properties {
+                headers.insert(k.clone(), v.clone());
+            }
+            if let Some(ct) = &props.content_type {
+                content_type = ct.clone();
+            }
+        }
+
+        let options = serde_json::json!({});
+        let msg_opt = crate::postformat::import_any(payload, &headers, &content_type, &options);
+
+        if let Some(mut msg) = msg_opt {
+            let pkid = publish.pkid;
+            msg.ack_id = Some(format!("{}:{}", self.connection_id, pkid));
+
+            let exchange_name = topic_str.split('/').next().unwrap_or("").to_string();
+            msg.fields.insert("exchange".to_string(), exchange_name);
+
+            if publish.qos != QoS::AtMostOnce {
+                self.unacked.lock().await.insert(pkid, publish);
+            }
+
+            Ok(Some(msg))
+        } else {
+            log::error!("MOTH MQTT: failed to decode message on topic {}, acknowledging and dropping.", topic_str);
+            if publish.qos != QoS::AtMostOnce {
+                if let Some(client) = &self.client {
+                    let _ = client.ack(&publish).await;
+                }
+            }
+            Ok(None)
+        }
+    }
+}
 
 #[async_trait]
 impl Moth for Mqtt {
-    fn set_consume_options(&mut self, _queue_name: &str, _prefetch: u16, _expire: Option<f64>) {}
+    fn set_consume_options(&mut self, queue_name: &str, instance: Option<u32>, prefetch: u16, expire: Option<f64>) {
+        self.queue_name = Some(queue_name.to_string());
+        self.instance = instance;
+        self.prefetch = prefetch;
+        self.expire = expire;
+    }
 
-    async fn subscribe(&mut self, _topics: &[String], _exchange: &str, _queue_name: &str) -> Result<()> {        Err(anyhow::anyhow!("MQTT not implemented"))
-    }
-    async fn start_consume(&mut self) -> Result<()> {
-        Err(anyhow::anyhow!("MQTT not implemented"))
-    }
-    async fn consume(&mut self) -> Result<Option<Message>> {
-        Err(anyhow::anyhow!("MQTT not implemented"))
-    }
-    async fn consume_now(&mut self) -> Result<Option<Message>> {
-        Err(anyhow::anyhow!("MQTT not implemented"))
-    }
-    async fn ack(&mut self, _ack_id: &str) -> Result<()> {
-        Err(anyhow::anyhow!("MQTT not implemented"))
-    }
-    async fn nack(&mut self, _ack_id: &str) -> Result<()> {
-        Err(anyhow::anyhow!("MQTT not implemented"))
-    }
-    async fn publish(&mut self, _exchange: &str, _topic: &str, _msg: &Message, _options: &serde_json::Value) -> Result<()> {
-        Err(anyhow::anyhow!("MQTT not implemented"))
-    }
-    async fn declare_exchange(&mut self, _exchange: &str, _kind: &str) -> Result<()> {
-        Err(anyhow::anyhow!("MQTT not implemented"))
-    }
-    async fn delete_queue(&mut self, _queue_name: &str) -> Result<()> {
-        Err(anyhow::anyhow!("MQTT not implemented"))
-    }
-    async fn close(&mut self) -> Result<()> {
+    async fn subscribe(&mut self, topics: &[String], exchange: &str, queue_name: &str) -> Result<()> {
+        if self.queue_name.is_none() && !queue_name.is_empty() {
+            self.queue_name = Some(queue_name.to_string());
+        }
+
+        self.ensure_connected().await?;
+        let client = self.client.as_ref().ok_or_else(|| anyhow::anyhow!("MQTT client not connected"))?;
+
+        log::info!("MOTH MQTT subscribing to topics {:?} on exchange {} with queue {}", topics, exchange, queue_name);
+
+        for topic in topics {
+            let sub_topic = Self::format_subscription_topic(queue_name, exchange, topic);
+            log::info!("MOTH MQTT: subscribing to: {}", sub_topic);
+            client.subscribe(&sub_topic, QoS::AtLeastOnce).await?;
+        }
         Ok(())
     }
+
+    async fn start_consume(&mut self) -> Result<()> {
+        self.ensure_connected().await?;
+        Ok(())
+    }
+
+    async fn consume(&mut self) -> Result<Option<Message>> {
+        self.ensure_connected().await?;
+        let mut rx_guard = self.publish_rx.lock().await;
+        let rx = rx_guard.as_mut().ok_or_else(|| anyhow::anyhow!("Publish receiver not initialized"))?;
+
+        match rx.recv().await {
+            Some(publish) => {
+                drop(rx_guard);
+                self.handle_publish(publish).await
+            }
+            None => {
+                self.closed = true;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn consume_now(&mut self) -> Result<Option<Message>> {
+        if self.client.is_none() {
+            return Ok(None);
+        }
+        let mut rx_guard = self.publish_rx.lock().await;
+        let rx = match rx_guard.as_mut() {
+            Some(r) => r,
+            None => return Ok(None),
+        };
+
+        match rx.try_recv() {
+            Ok(publish) => {
+                drop(rx_guard);
+                self.handle_publish(publish).await
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    async fn ack(&mut self, ack_id: &str) -> Result<()> {
+        if let Some((conn_id, tag_str)) = ack_id.split_once(':') {
+            if conn_id != self.connection_id {
+                log::warn!("ACK: skipping stale ack_id '{}' for current connection '{}'", ack_id, self.connection_id);
+                return Ok(());
+            }
+            if let Ok(pkid) = tag_str.parse::<u16>() {
+                let unacked = self.unacked.lock().await.remove(&pkid);
+                if let Some(publish) = unacked {
+                    if let Some(client) = &self.client {
+                        if let Err(e) = client.ack(&publish).await {
+                            log::warn!("ACK: mqtt ack failed for pkid {}: {}", pkid, e);
+                        }
+                    }
+                }
+            }
+        } else if let Ok(pkid) = ack_id.parse::<u16>() {
+            let unacked = self.unacked.lock().await.remove(&pkid);
+            if let Some(publish) = unacked {
+                if let Some(client) = &self.client {
+                    let _ = client.ack(&publish).await;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn nack(&mut self, _ack_id: &str) -> Result<()> {
+        // NACKs are not used in Sarracenia MQTT driver
+        Ok(())
+    }
+
+    async fn publish(&mut self, exchange: &str, topic: &str, msg: &Message, options: &serde_json::Value) -> Result<()> {
+        if self.is_subscriber {
+            log::warn!("MOTH MQTT: publishing from a consumer instance");
+        }
+        self.ensure_connected().await?;
+        let client = self.client.as_ref().ok_or_else(|| anyhow::anyhow!("MQTT client not connected"))?;
+
+        let version = msg.delete_on_post.get("format").map(|s| s.as_str()).unwrap_or("v03");
+
+        if let Some((raw_body, mut headers_map, content_type)) = crate::postformat::export_any(msg, version, options) {
+            let derived_topic = headers_map.remove("topic").unwrap_or_else(|| topic.to_string());
+            let safe_topic = Self::format_publish_topic(exchange, &derived_topic);
+
+            let mut props = PublishProperties::default();
+            if !content_type.is_empty() {
+                props.content_type = Some(content_type);
+            }
+            for (k, v) in headers_map {
+                props.user_properties.push((k, v));
+            }
+
+            log::info!("MOTH MQTT publish: topic={:?} exchange={:?}", safe_topic, exchange);
+
+            client.publish_with_properties(
+                safe_topic,
+                QoS::AtLeastOnce,
+                false,
+                raw_body.into_bytes(),
+                props,
+            ).await?;
+
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("Failed to export message using format {}", version))
+        }
+    }
+
+    async fn declare_exchange(&mut self, _exchange: &str, _kind: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn declare_queue(&mut self, _queue_name: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn bind_queue(&mut self, queue_name: &str, exchange: &str, topic: &str) -> Result<()> {
+        self.subscribe(&[topic.to_string()], exchange, queue_name).await
+    }
+
+    async fn delete_queue(&mut self, _queue_name: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn close(&mut self) -> Result<()> {
+        self.closed = true;
+        if let Some(handle) = self.worker_handle.lock().await.take() {
+            handle.abort();
+        }
+        if let Some(client) = &self.client {
+            let _ = client.disconnect().await;
+        }
+        self.client = None;
+        *self.publish_rx.lock().await = None;
+        self.unacked.lock().await.clear();
+        Ok(())
+    }
+
     fn is_closed(&self) -> bool {
-        false
+        self.closed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_client_id() {
+        assert_eq!(
+            Mqtt::format_client_id(Some("q1"), Some(2), Some("alice"), "conn_1"),
+            "q1_i02"
+        );
+        assert_eq!(
+            Mqtt::format_client_id(Some("q1"), None, Some("alice"), "conn_1"),
+            "q1"
+        );
+        assert_eq!(
+            Mqtt::format_client_id(None, None, Some("alice"), "conn_1"),
+            "sr3rs-moth-alice-conn_1"
+        );
+    }
+
+    #[test]
+    fn test_format_subscription_topic() {
+        // Shared subscription with exchange prepended and no instance number in share name
+        assert_eq!(
+            Mqtt::format_subscription_topic("my_queue", "xpublic", "v02/post/#"),
+            "$share/my_queue/xpublic/v02/post/#"
+        );
+        // Topic already having exchange
+        assert_eq!(
+            Mqtt::format_subscription_topic("my_queue", "xpublic", "xpublic/v02/post/#"),
+            "$share/my_queue/xpublic/v02/post/#"
+        );
+        // Empty queue name
+        assert_eq!(
+            Mqtt::format_subscription_topic("", "xpublic", "v02/post/#"),
+            "xpublic/v02/post/#"
+        );
+    }
+
+    #[test]
+    fn test_format_publish_topic() {
+        assert_eq!(
+            Mqtt::format_publish_topic("xpublic", "v02/post/file.txt"),
+            "xpublic/v02/post/file.txt"
+        );
+        // Wildcard sanitization
+        assert_eq!(
+            Mqtt::format_publish_topic("xpublic", "v02/post/#/+"),
+            "xpublic/v02/post/%23/%2B"
+        );
+    }
+
+    #[test]
+    fn test_mqtt_ack_id_format_and_stale_check() {
+        let conn_id = "conn_1";
+        let pkid: u16 = 42;
+        let ack_id = format!("{}:{}", conn_id, pkid);
+
+        let (parsed_conn, parsed_tag) = ack_id.split_once(':').unwrap();
+        assert_eq!(parsed_conn, "conn_1");
+        assert_eq!(parsed_tag, "42");
+        assert_eq!(parsed_tag.parse::<u16>().unwrap(), 42);
+
+        let new_conn_id = "conn_2";
+        assert_ne!(parsed_conn, new_conn_id);
     }
 }

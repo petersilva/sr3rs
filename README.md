@@ -10,7 +10,7 @@ Status: This is a proof of concept for now.
    * state files are under ~/.cache/sr3rs.
 
 * what is implemented: 
-   * All components, rudimentarily.  testing with sr_insects: currently passes static\_flow and flakey\_broker, 
+   * All components, rudimentarily.  testing with sr_insects: currently passes static\_flow, flakey\_broker, restart_flow, dynamic.
    * passed restart\_server on first try (after passing flakey\_broker.)
    * Many of the configuration options that are implemented and do the same thing they do in python.
    * options that have not yet had use cases, are not implemented yet.
@@ -43,13 +43,16 @@ Status: This is a proof of concept for now.
 
 
  * Next steps:
-   * dynamic, to expose it to "foreign" messages.
    * audits.
       * log rotation?
+   * Add convert?
+     currently using sr3 convert.
+   * processing of link & rename arguments does not feel right. need review and test suite.
+     I think it works just well enough to pass the flow tests, but not really correct.
    * add mqtt support. Pass the tests with that.
+   * tls\_rigour?
    * see if we can add the shim library.
    * extend gui to work with ssh accessible configs.
-   * should we take on convert?
 
 * Know Gaps / FIXME.
    * Added rmdir support to the rust implementation, but the flow tests do not cover it.

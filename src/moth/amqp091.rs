@@ -60,7 +60,7 @@ impl Amqp091 {
 
 #[async_trait]
 impl Moth for Amqp091 {
-    fn set_consume_options(&mut self, queue_name: &str, prefetch: u16, expire: Option<f64>) {
+    fn set_consume_options(&mut self, queue_name: &str, _instance: Option<u32>, prefetch: u16, expire: Option<f64>) {
         self.queue_name = Some(queue_name.to_string());
         self.prefetch = prefetch;
         self.expire = expire;
