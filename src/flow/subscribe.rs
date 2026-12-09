@@ -54,35 +54,43 @@ impl MothPublisher {
     }
 }
 
+#[derive(Debug)]
+pub enum ConsumerCommand {
+    Ack(String),
+    Nack(String),
+    Shutdown,
+}
+
 pub struct SubscribeFlow {
     pub base: BaseFlow,
-    pub consumers: Vec<Arc<Mutex<MothConsumer>>>,
+    pub incoming_rx: Arc<Mutex<tokio::sync::mpsc::Receiver<Message>>>,
+    pub incoming_tx: tokio::sync::mpsc::Sender<Message>,
+    pub consumer_cmds: Arc<Mutex<Vec<tokio::sync::mpsc::Sender<ConsumerCommand>>>>,
+    pub consumer_handles: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     pub publishers: Vec<Arc<Mutex<MothPublisher>>>,
     pub declaration_moths: Vec<Arc<Mutex<Box<dyn Moth>>>>,
 }
 
 impl SubscribeFlow {
     pub fn new(config: Config) -> Self {
+        let (incoming_tx, incoming_rx) = tokio::sync::mpsc::channel(1000);
         Self {
             base: BaseFlow::new(config),
-            consumers: Vec::new(),
+            incoming_rx: Arc::new(Mutex::new(incoming_rx)),
+            incoming_tx,
+            consumer_cmds: Arc::new(Mutex::new(Vec::new())),
+            consumer_handles: Arc::new(Mutex::new(Vec::new())),
             publishers: Vec::new(),
             declaration_moths: Vec::new(),
         }
     }
 
     pub async fn drain_prefetched(&self, worklist: &mut Worklist) -> anyhow::Result<usize> {
+        let mut rx = self.incoming_rx.lock().await;
         let mut total_drained = 0;
-        for consumer_mutex in &self.consumers {
-            let mut consumer = consumer_mutex.lock().await;
-            if consumer.moth.is_closed() {
-                continue;
-            }
-            while let Ok(Some(mut msg)) = consumer.moth.consume_now().await {
-                msg.delete_on_post.insert("_consumer_idx".to_string(), consumer.subscription_idx.to_string());
-                worklist.incoming.push(msg);
-                total_drained += 1;
-            }
+        while let Ok(msg) = rx.try_recv() {
+            worklist.incoming.push(msg);
+            total_drained += 1;
         }
         if total_drained > 0 {
             log::info!("FLUSH: drained {} prefetched messages from local memory buffer.", total_drained);
@@ -161,16 +169,129 @@ impl SubscribeFlow {
         }
 
         if consume {
-            let new_consumer = Arc::new(Mutex::new(MothConsumer {
-                moth,
-                broker,
-                subscription_idx: idx,
-            }));
+            moth.start_consume().await?;
 
-            if idx < self.consumers.len() {
-                self.consumers[idx] = new_consumer;
+            let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel::<ConsumerCommand>(500);
+            let tx = self.incoming_tx.clone();
+            let config_clone = self.base.config.clone();
+            let broker_clone = broker.clone();
+            let idx_str = idx.to_string();
+
+            let handle = tokio::spawn(async move {
+                let mut current_moth = moth;
+                let mut backoff_secs = 1;
+
+                loop {
+                    tokio::select! {
+                        // 1. Check for commands from main flow (Acks, Nacks, Shutdown)
+                        cmd = cmd_rx.recv() => {
+                            match cmd {
+                                Some(ConsumerCommand::Ack(ack_id)) => {
+                                    if !current_moth.is_closed() {
+                                        if let Err(e) = current_moth.ack(&ack_id).await {
+                                            log::warn!("ACK: failed for consumer {} ack_id {}: {}", idx, ack_id, e);
+                                        }
+                                    }
+                                    // Drain any other immediately available commands
+                                    while let Ok(c) = cmd_rx.try_recv() {
+                                        match c {
+                                            ConsumerCommand::Ack(id) => {
+                                                if !current_moth.is_closed() {
+                                                    let _ = current_moth.ack(&id).await;
+                                                }
+                                            }
+                                            ConsumerCommand::Nack(id) => {
+                                                if !current_moth.is_closed() {
+                                                    let _ = current_moth.nack(&id).await;
+                                                }
+                                            }
+                                            ConsumerCommand::Shutdown => break,
+                                        }
+                                    }
+                                }
+                                Some(ConsumerCommand::Nack(ack_id)) => {
+                                    if !current_moth.is_closed() {
+                                        if let Err(e) = current_moth.nack(&ack_id).await {
+                                            log::warn!("NACK: failed for consumer {} ack_id {}: {}", idx, ack_id, e);
+                                        }
+                                    }
+                                }
+                                Some(ConsumerCommand::Shutdown) | None => {
+                                    log::debug!("Consumer {} shutting down background task.", idx);
+                                    let _ = current_moth.close().await;
+                                    break;
+                                }
+                            }
+                        }
+
+                        // 2. Consume messages from broker
+                        msg_res = current_moth.consume() => {
+                            match msg_res {
+                                Ok(Some(mut msg)) => {
+                                    backoff_secs = 1;
+                                    msg.delete_on_post.insert("_consumer_idx".to_string(), idx_str.clone());
+                                    msg.delete_on_post.insert("_gathered_from_mq".to_string(), "true".to_string());
+                                    if tx.send(msg).await.is_err() {
+                                        let _ = current_moth.close().await;
+                                        break;
+                                    }
+                                }
+                                Ok(None) => {
+                                    log::warn!("Consumer {} stream ended for {}. Attempting reconnect in {}s...", idx, broker_clone.redacted(), backoff_secs);
+                                    tokio::time::sleep(tokio::time::Duration::from_secs(backoff_secs)).await;
+                                    backoff_secs = (backoff_secs * 2).min(30);
+
+                                    if let Ok(mut fresh_moth) = MothFactory::new(&broker_clone, true).await {
+                                        let sub = &config_clone.subscriptions[idx];
+                                        fresh_moth.set_consume_options(&sub.queue.name, config_clone.no, config_clone.prefetch as u16, sub.queue.expire);
+                                        let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
+                                        let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
+                                        if fresh_moth.subscribe(&topics, exchange, &sub.queue.name).await.is_ok() {
+                                            if fresh_moth.start_consume().await.is_ok() {
+                                                log::info!("Consumer {} reconnected successfully to {}", idx, broker_clone.redacted());
+                                                current_moth = fresh_moth;
+                                                backoff_secs = 1;
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    log::error!("Consumer {} error from {}: {}. Reconnecting in {}s...", idx, broker_clone.redacted(), e, backoff_secs);
+                                    tokio::time::sleep(tokio::time::Duration::from_secs(backoff_secs)).await;
+                                    backoff_secs = (backoff_secs * 2).min(30);
+
+                                    if let Ok(mut fresh_moth) = MothFactory::new(&broker_clone, true).await {
+                                        let sub = &config_clone.subscriptions[idx];
+                                        fresh_moth.set_consume_options(&sub.queue.name, config_clone.no, config_clone.prefetch as u16, sub.queue.expire);
+                                        let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
+                                        let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
+                                        if fresh_moth.subscribe(&topics, exchange, &sub.queue.name).await.is_ok() {
+                                            if fresh_moth.start_consume().await.is_ok() {
+                                                log::info!("Consumer {} reconnected successfully to {}", idx, broker_clone.redacted());
+                                                current_moth = fresh_moth;
+                                                backoff_secs = 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
+            let mut cmds = self.consumer_cmds.lock().await;
+            if idx < cmds.len() {
+                cmds[idx] = cmd_tx;
             } else {
-                self.consumers.push(new_consumer);
+                cmds.push(cmd_tx);
+            }
+
+            let mut handles = self.consumer_handles.lock().await;
+            if idx < handles.len() {
+                handles[idx] = handle;
+            } else {
+                handles.push(handle);
             }
         } else {
              self.declaration_moths.push(Arc::new(Mutex::new(moth)));
@@ -294,23 +415,7 @@ impl Flow for SubscribeFlow {
             }
         }
 
-        // 1. Use established moths if available
-        for consumer_mutex in &self.consumers {
-            let mut consumer = consumer_mutex.lock().await;
-            for sub in &self.base.config.subscriptions {
-                if !deleted_queues.contains(&sub.queue.name) {
-                    if last_log_time.elapsed().as_secs() >= 10 {
-                        log::info!("Deleting queue: {}", sub.queue.name);
-                        last_log_time = std::time::Instant::now();
-                    }
-                    if let Ok(_) = consumer.moth.delete_queue(&sub.queue.name).await {
-                        deleted_queues.insert(sub.queue.name.clone());
-                    }
-                }
-            }
-        }
-
-        // 2. Try declaration moths
+        // 1. Try declaration moths
         for moth_mutex in &self.declaration_moths {
             let mut moth = moth_mutex.lock().await;
             for sub in &self.base.config.subscriptions {
@@ -326,7 +431,7 @@ impl Flow for SubscribeFlow {
             }
         }
 
-        // 3. Standalone cleanup connections
+        // 2. Standalone cleanup connections
         for (broker_url, queues) in broker_map {
             let broker = crate::broker::Broker::parse(&broker_url)?;
             log::info!("Connecting to broker for standalone queue deletion: {}", redact_url(&broker_url));
@@ -361,68 +466,35 @@ impl Flow for SubscribeFlow {
 
     async fn gather(&self, worklist: &mut Worklist) -> anyhow::Result<()> {
         let batch_size = self.config().batch as usize;
+        let mut rx = self.incoming_rx.lock().await;
         let mut total_gathered = 0;
 
-        for consumer_mutex in &self.consumers {
-            let mut consumer = consumer_mutex.lock().await;
-            
-            if consumer.moth.is_closed() {
-                let _ = consumer.reconnect(self.config()).await;
-            }
-
-            let mut count = 0;
-            log::debug!("GATHER: starting to gather from consumer idx {}", consumer.subscription_idx);
-            
-            // 1. Drain pre-fetched messages non-blockingly
-            while total_gathered < batch_size && count < (batch_size / self.consumers.len()).max(1) {
-                match consumer.moth.consume_now().await {
-                    Ok(Some(mut msg)) => {
-                        log::debug!("GATHER: received message from consume_now");
-                        msg.delete_on_post.insert("_consumer_idx".to_string(), consumer.subscription_idx.to_string());
-                        msg.delete_on_post.insert("_gathered_from_mq".to_string(), "true".to_string());
-                        worklist.incoming.push(msg);
-                        count += 1;
-                        total_gathered += 1;
-                    }
-                    _ => break,
+        // 1. Drain pre-fetched messages non-blockingly
+        while total_gathered < batch_size {
+            match rx.try_recv() {
+                Ok(msg) => {
+                    worklist.incoming.push(msg);
+                    total_gathered += 1;
                 }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
             }
+        }
 
-            // 2. If no message was in buffer, wait with timeout for first message
-            if count == 0 && total_gathered < batch_size {
-                log::debug!("GATHER: waiting for message from moth.consume()...");
-                match tokio::time::timeout(tokio::time::Duration::from_millis(500), consumer.moth.consume()).await {
-                    Ok(Ok(Some(mut msg))) => {
-                        log::debug!("GATHER: received message from consume");
-                        msg.delete_on_post.insert("_consumer_idx".to_string(), consumer.subscription_idx.to_string());
-                        msg.delete_on_post.insert("_gathered_from_mq".to_string(), "true".to_string());
-                        worklist.incoming.push(msg);
-                        count += 1;
-                        total_gathered += 1;
+        // 2. If no message was in buffer, wait with timeout for first message
+        if total_gathered == 0 && batch_size > 0 {
+            if let Ok(Some(msg)) = tokio::time::timeout(tokio::time::Duration::from_millis(500), rx.recv()).await {
+                worklist.incoming.push(msg);
+                total_gathered += 1;
 
-                        // Drain additional pre-fetched messages
-                        while total_gathered < batch_size && count < (batch_size / self.consumers.len()).max(1) {
-                            match consumer.moth.consume_now().await {
-                                Ok(Some(mut m)) => {
-                                    m.delete_on_post.insert("_consumer_idx".to_string(), consumer.subscription_idx.to_string());
-                                    m.delete_on_post.insert("_gathered_from_mq".to_string(), "true".to_string());
-                                    worklist.incoming.push(m);
-                                    count += 1;
-                                    total_gathered += 1;
-                                }
-                                _ => break,
-                            }
+                // Drain additional pre-fetched messages
+                while total_gathered < batch_size {
+                    match rx.try_recv() {
+                        Ok(m) => {
+                            worklist.incoming.push(m);
+                            total_gathered += 1;
                         }
-                    }
-                    Ok(Ok(None)) => {
-                        log::debug!("GATHER: received None");
-                    }
-                    Ok(Err(e)) => {
-                        log::error!("GATHER: error from {}: {}. Reconnecting...", redact_url(&consumer.broker.url.to_string()), e);
-                        let _ = consumer.reconnect(self.config()).await;
-                    }
-                    Err(_) => {
-                        log::debug!("GATHER: timeout after 500ms");
+                        Err(_) => break,
                     }
                 }
             }
@@ -445,54 +517,39 @@ impl Flow for SubscribeFlow {
     }
 
     async fn ack(&self, worklist: &mut Worklist) -> anyhow::Result<()> {
-        for consumer_mutex in &self.consumers {
-            let mut consumer = consumer_mutex.lock().await;
-            let idx_str = consumer.subscription_idx.to_string();
+        let cmds = self.consumer_cmds.lock().await;
 
-            if consumer.moth.is_closed() {
-                log::warn!("ACK: connection closed for consumer {}. Reconnecting...", consumer.subscription_idx);
-                let _ = consumer.reconnect(self.config()).await;
-                // Note: old delivery tags are invalid after reconnect.
-            }
-
-            for m in &mut worklist.ok {
-                if m.delete_on_post.get("_consumer_idx") == Some(&idx_str) {
-                    if let Some(ack_id) = &m.ack_id {
-                        if !consumer.moth.is_closed() {
-                            if let Err(e) = consumer.moth.ack(ack_id).await {
-                                log::warn!("ACK: failed for {}: {}", ack_id, e);
-                                if consumer.moth.is_closed() { break; }
-                            }
+        for m in &mut worklist.ok {
+            if let Some(idx_str) = m.delete_on_post.get("_consumer_idx") {
+                if let Ok(idx) = idx_str.parse::<usize>() {
+                    if let Some(ack_id) = m.ack_id.take() {
+                        if let Some(cmd_tx) = cmds.get(idx) {
+                            let _ = cmd_tx.send(ConsumerCommand::Ack(ack_id)).await;
                         }
-                        m.ack_id=None;
                     }
                 }
             }
-            
-            for m in &mut worklist.rejected {
-                if m.delete_on_post.get("_consumer_idx") == Some(&idx_str) {
-                    if let Some(ack_id) = &m.ack_id {
-                        if !consumer.moth.is_closed() {
-                            if let Err(e) = consumer.moth.ack(ack_id).await {
-                                log::warn!("ACK (rejected): failed for {}: {}", ack_id, e);
-                                if consumer.moth.is_closed() { break; }
-                            }
+        }
+
+        for m in &mut worklist.rejected {
+            if let Some(idx_str) = m.delete_on_post.get("_consumer_idx") {
+                if let Ok(idx) = idx_str.parse::<usize>() {
+                    if let Some(ack_id) = m.ack_id.take() {
+                        if let Some(cmd_tx) = cmds.get(idx) {
+                            let _ = cmd_tx.send(ConsumerCommand::Ack(ack_id)).await;
                         }
-                        m.ack_id=None;
                     }
                 }
             }
+        }
 
-            for m in &mut worklist.failed {
-                if m.delete_on_post.get("_consumer_idx") == Some(&idx_str) {
-                    if let Some(ack_id) = &m.ack_id {
-                        if !consumer.moth.is_closed() {
-                            if let Err(e) = consumer.moth.ack(ack_id).await {
-                                log::warn!("ACK (failed): failed for {}: {}", ack_id, e);
-                                if consumer.moth.is_closed() { break; }
-                            }
+        for m in &mut worklist.failed {
+            if let Some(idx_str) = m.delete_on_post.get("_consumer_idx") {
+                if let Ok(idx) = idx_str.parse::<usize>() {
+                    if let Some(ack_id) = m.ack_id.take() {
+                        if let Some(cmd_tx) = cmds.get(idx) {
+                            let _ = cmd_tx.send(ConsumerCommand::Ack(ack_id)).await;
                         }
-                        m.ack_id=None;
                     }
                 }
             }
@@ -533,10 +590,16 @@ impl Flow for SubscribeFlow {
         // Yield/sleep briefly to allow Lapin's channel TCP actor to flush all basic_ack frames to RabbitMQ before socket closure
         tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
 
-        for consumer_mutex in &self.consumers {
-            let mut consumer = consumer_mutex.lock().await;
-            let _ = consumer.moth.close().await;
+        let cmds = self.consumer_cmds.lock().await;
+        for cmd_tx in cmds.iter() {
+            let _ = cmd_tx.send(ConsumerCommand::Shutdown).await;
         }
+
+        let mut handles = self.consumer_handles.lock().await;
+        for handle in handles.drain(..) {
+            let _ = handle.await;
+        }
+
         for pub_mutex in &self.publishers {
             let mut p = pub_mutex.lock().await;
             let _ = p.moth.close().await;

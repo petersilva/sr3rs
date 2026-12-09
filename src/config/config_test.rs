@@ -234,6 +234,32 @@ fn test_multi_publishers() {
 }
 
 #[test]
+fn test_multi_publishers_inherit_flow_settings() {
+    let mut config = Config::default();
+    config.component = "post".to_string();
+    config.parse_string("post_baseDir /tmp/data", "test.conf").unwrap();
+    config.parse_string("post_baseUrl http://localhost:8090/", "test.conf").unwrap();
+    config.parse_string("post_exchange xsarra", "test.conf").unwrap();
+    config.parse_string("post_topicPrefix v03.post", "test.conf").unwrap();
+
+    config.parse_string("post_broker amqp://p1@localhost", "test.conf").unwrap();
+    config.parse_string("post_broker mqtt://p2@localhost", "test.conf").unwrap();
+    config.finalize().unwrap();
+
+    assert_eq!(config.publishers.len(), 2);
+    assert_eq!(config.post_base_dir, Some(PathBuf::from("/tmp/data")));
+    assert_eq!(config.post_base_url, Some("http://localhost:8090/".to_string()));
+
+    // Both publishers should inherit base_dir, base_url, exchange, and topic_prefix
+    for publ in &config.publishers {
+        assert_eq!(publ.base_dir, Some(PathBuf::from("/tmp/data")));
+        assert_eq!(publ.base_url, Some("http://localhost:8090/".to_string()));
+        assert_eq!(publ.exchange, vec!["xsarra".to_string()]);
+        assert_eq!(publ.topic_prefix, vec!["v03".to_string(), "post".to_string()]);
+    }
+}
+
+#[test]
 fn test_exchange_suffix_resolution() {
     let mut config = Config::default();
     config.parse_string("broker amqp://tsource@localhost/", "test.conf").unwrap();

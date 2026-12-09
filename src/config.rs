@@ -789,13 +789,6 @@ impl Config {
                     if let Some(ref val) = v {
                         if self.post_broker.is_some() {
                             self.parse_publisher();
-                            self.post_exchange = None;
-                            self.post_exchange_suffix = None;
-                            self.post_exchange_split = 1;
-                            self.post_topic_prefix = None;
-                            self.post_format = None;
-                            self.post_base_dir = None;
-                            self.post_base_url = None;
                         }
                         self.post_broker = Some(Broker::parse(val).map_err(|e| ConfigError::ParseContext {
                             file: filename.to_string(),

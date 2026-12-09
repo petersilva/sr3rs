@@ -67,14 +67,15 @@ impl Mqtt {
     }
 
     pub fn format_subscription_topic(queue_name: &str, exchange: &str, topic: &str) -> String {
+        let mqtt_topic = topic.replace('.', "/").replace('*', "+");
         let full_topic = if !exchange.is_empty() && exchange != "/" {
-            if topic.starts_with(exchange) {
-                topic.to_string()
+            if mqtt_topic.starts_with(exchange) {
+                mqtt_topic
             } else {
-                format!("{}/{}", exchange.trim_end_matches('/'), topic.trim_start_matches('/'))
+                format!("{}/{}", exchange.trim_end_matches('/'), mqtt_topic.trim_start_matches('/'))
             }
         } else {
-            topic.to_string()
+            mqtt_topic
         };
 
         if !queue_name.is_empty() {
@@ -85,14 +86,15 @@ impl Mqtt {
     }
 
     pub fn format_publish_topic(exchange: &str, topic: &str) -> String {
+        let mqtt_topic = topic.replace('.', "/");
         let full_topic = if !exchange.is_empty() && exchange != "/" {
-            if topic.starts_with(exchange) {
-                topic.to_string()
+            if mqtt_topic.starts_with(exchange) {
+                mqtt_topic
             } else {
-                format!("{}/{}", exchange.trim_end_matches('/'), topic.trim_start_matches('/'))
+                format!("{}/{}", exchange.trim_end_matches('/'), mqtt_topic.trim_start_matches('/'))
             }
         } else {
-            topic.to_string()
+            mqtt_topic
         };
 
         full_topic.replace("#", "%23").replace("+", "%2B")
@@ -130,7 +132,7 @@ impl Mqtt {
             options.set_transport(rumqttc::Transport::tls_with_default_config());
         }
 
-        let cap = (self.prefetch as usize).max(10);
+        let cap = ((self.prefetch as usize) * 10).max(256);
         let (client, mut eventloop) = AsyncClient::new(options, cap);
         let (tx, rx) = tokio::sync::mpsc::channel(cap);
 
@@ -166,8 +168,16 @@ impl Mqtt {
         let payload = &publish.payload;
         let topic_str = String::from_utf8_lossy(&publish.topic).to_string();
 
+        let exchange_name = topic_str.split('/').next().unwrap_or("").to_string();
+        let raw_topic = if let Some(stripped) = topic_str.strip_prefix(&exchange_name) {
+            stripped.trim_start_matches('/')
+        } else {
+            &topic_str
+        };
+        let dot_topic = raw_topic.replace('/', ".");
+
         let mut headers: HashMap<String, String> = HashMap::new();
-        headers.insert("topic".to_string(), topic_str.clone());
+        headers.insert("topic".to_string(), dot_topic.clone());
 
         let mut content_type = String::new();
         if let Some(props) = &publish.properties {
@@ -186,8 +196,8 @@ impl Mqtt {
             let pkid = publish.pkid;
             msg.ack_id = Some(format!("{}:{}", self.connection_id, pkid));
 
-            let exchange_name = topic_str.split('/').next().unwrap_or("").to_string();
             msg.fields.insert("exchange".to_string(), exchange_name);
+            msg.fields.insert("topic".to_string(), dot_topic);
 
             if publish.qos != QoS::AtMostOnce {
                 self.unacked.lock().await.insert(pkid, publish);
@@ -400,7 +410,17 @@ mod tests {
 
     #[test]
     fn test_format_subscription_topic() {
-        // Shared subscription with exchange prepended and no instance number in share name
+        // Dot-separated AMQP topic converted to slashes with # wildcard
+        assert_eq!(
+            Mqtt::format_subscription_topic("my_queue", "xpublic", "v03.post.#"),
+            "$share/my_queue/xpublic/v03/post/#"
+        );
+        // AMQP single-level wildcard * converted to MQTT +
+        assert_eq!(
+            Mqtt::format_subscription_topic("my_queue", "xpublic", "v03.post.*"),
+            "$share/my_queue/xpublic/v03/post/+"
+        );
+        // Topic already having slashes
         assert_eq!(
             Mqtt::format_subscription_topic("my_queue", "xpublic", "v02/post/#"),
             "$share/my_queue/xpublic/v02/post/#"
@@ -412,20 +432,26 @@ mod tests {
         );
         // Empty queue name
         assert_eq!(
-            Mqtt::format_subscription_topic("", "xpublic", "v02/post/#"),
-            "xpublic/v02/post/#"
+            Mqtt::format_subscription_topic("", "xpublic", "v03.post.#"),
+            "xpublic/v03/post/#"
         );
     }
 
     #[test]
     fn test_format_publish_topic() {
+        // Dot-separated topic converted to slash-separated MQTT topic
         assert_eq!(
-            Mqtt::format_publish_topic("xpublic", "v02/post/file.txt"),
-            "xpublic/v02/post/file.txt"
+            Mqtt::format_publish_topic("xsarra", "v03.post.20200105.WXO-DD.meteocode.atl.csv"),
+            "xsarra/v03/post/20200105/WXO-DD/meteocode/atl/csv"
         );
-        // Wildcard sanitization
+        // Slash-separated topic
         assert_eq!(
-            Mqtt::format_publish_topic("xpublic", "v02/post/#/+"),
+            Mqtt::format_publish_topic("xpublic", "v02/post/file_dir"),
+            "xpublic/v02/post/file_dir"
+        );
+        // Wildcard sanitization in publish topic
+        assert_eq!(
+            Mqtt::format_publish_topic("xpublic", "v02.post.#.+"),
             "xpublic/v02/post/%23/%2B"
         );
     }
