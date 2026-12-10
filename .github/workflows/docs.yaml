@@ -23,8 +23,15 @@ jobs:
       - name: Install mdBook
         run: cargo install mdbook --locked
 
+      - name: Locate checkout and icon
+        run: |
+          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          pwd
+          find "$GITHUB_WORKSPACE" -maxdepth 6 \( -name .git -o -path '*/assets/icon.png' \) -print
+
       - name: Diagnose asset checkout
         run: |
+          cd sr3rs
           echo "Checked-out commit: $(git rev-parse HEAD)"
           git ls-tree -r --name-only HEAD | grep -i 'assets/icon'
           ls -la "$GITHUB_WORKSPACE"
@@ -32,7 +39,7 @@ jobs:
       - name: Copy branding asset
         run: |
           mkdir -p "$GITHUB_WORKSPACE/public/assets"
-          cp "$GITHUB_WORKSPACE/assets/icon.png"  "$GITHUB_WORKSPACE/public/assets"
+          cp "$GITHUB_WORKSPACE/s3rs/assets/icon.png"  "$GITHUB_WORKSPACE/public/assets"
 
       - name: Build English docs
         run: |
