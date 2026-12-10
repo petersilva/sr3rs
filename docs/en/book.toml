@@ -4,4 +4,3 @@ language = "en"
 multilingual = false
 src = "src"
 title = "sr3rs Documentation (EN)"
-logo = "assets/icon.png"
