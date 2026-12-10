@@ -2,5 +2,5 @@
 authors = ["Peter Silva"]
 language = "en"
 multilingual = false
-src = "."
+src = "src"
 title = "sr3rs Documentation (EN)"

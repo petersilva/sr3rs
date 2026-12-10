@@ -3,6 +3,11 @@
 
 Tracking what is going on in the project.
 
+Got to this point by running flow tests:
+ * static, flakey, restart, dynamic, multi\_static now all pass.
+
+So can use those for re-factoring and regression testing.
+
 So this was developed mostly with Google Gemini, 
 
    * Asked Gemini AI to start coding a rust version, where the forked basically happenned at at v3.02.00
@@ -11,6 +16,8 @@ So this was developed mostly with Google Gemini,
    * Almost all development is AI driven, in that a human asks the AI to build something, then there is a dialog
      as it usually has various defects, until the implementation passes tests.
    * Gemini got expensive, so now trying out flint-1.1 with opencode.
+   * Exhausted Free flint 1.1, 
+   * switched to DeepSeek V4.1 free... it fixed everything in one shot?
 
 ## Testing Method
 
@@ -21,7 +28,7 @@ The pieces needed:
 * for sr3, the sr3\_tolerate\_rust branc needs to be used ( https://github.com/MetPX/sarracenia/compare/development...sr3_tolerate_rust )
 
 
-check out the pas\_sr3rs branch in sr\_insects. If the rust package is build and installed,
+check out the pas\_sr3rs branch in sr\_insects. If the rust package is installed,
 the scripts will notice it and prefer to use it.  
 
 
@@ -92,9 +99,6 @@ version even if the rust one is installed like so:
 ```
 will override the presence of the rust implementation and run sr3 
 (python) instead. 
-
-Using the flow tests, and so far static, flakey, and dynamic pass.
-working on multi\_static. 
 
 
 # Features
