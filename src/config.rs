@@ -418,6 +418,7 @@ impl Config {
                 self.flow_callbacks.push("retry".to_string());
             }
             "post" | "cpost" => {
+                self.attempts = 1;
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("file".to_string());
                 self.flow_callbacks.push("log".to_string());

@@ -5,7 +5,7 @@
 
 use crate::flow::{Flow, Worklist, BaseFlow, subscribe::{MothConsumer, MothPublisher}};
 use crate::Config;
-use crate::moth::MothFactory;
+use crate::moth::{DisconnectedMoth, Moth, MothFactory};
 use crate::utils::redact_url;
 use async_trait::async_trait;
 use std::path::Path;
@@ -36,7 +36,13 @@ impl SenderFlow {
 
     pub async fn connect_full(&mut self, declare: bool, consume: bool) -> anyhow::Result<()> {
         if declare {
-            self.connect_exchanges().await?;
+            if let Err(e) = self.connect_exchanges().await {
+                if consume {
+                    log::warn!("Initial exchange declaration deferred (broker unreachable): {}", e);
+                } else {
+                    return Err(e);
+                }
+            }
         }
         
         if declare || consume {
@@ -57,7 +63,24 @@ impl SenderFlow {
                 broker.password = cred.url.password().map(String::from);
 
                 log::info!("Connecting publisher to broker: {}", broker.redacted());
-                let moth = MothFactory::new(&broker, false).await?;
+                let (moth, declared) = match MothFactory::new(&broker, false).await {
+                    Ok(mut m) => {
+                        let mut all_ok = true;
+                        if declare && p_cfg.exchange_declare {
+                            for exchange in &p_cfg.exchange {
+                                if let Err(e) = m.declare_exchange(exchange, "topic").await {
+                                    log::warn!("Failed to declare publisher exchange {}: {}", exchange, e);
+                                    all_ok = false;
+                                }
+                            }
+                        }
+                        (m, !p_cfg.exchange_declare || (declare && all_ok))
+                    }
+                    Err(e) => {
+                        log::warn!("Initial publisher connect to {} failed ({}); will reconnect on publish", broker.redacted(), e);
+                        (Box::new(DisconnectedMoth) as Box<dyn Moth>, false)
+                    }
+                };
 
                 let mut options = serde_json::to_value(&self.base.config).unwrap_or(serde_json::json!({}));
                 if let Some(obj) = options.as_object_mut() {
@@ -69,6 +92,8 @@ impl SenderFlow {
                     moth,
                     broker,
                     exchanges: p_cfg.exchange.clone(),
+                    exchange_declare: p_cfg.exchange_declare,
+                    declared,
                 })));
             }
         }
@@ -86,15 +111,36 @@ impl SenderFlow {
 
         log::info!("Connecting to broker: {}", broker.redacted());
         
-        let mut moth = MothFactory::new(&broker, true).await?;
-        moth.set_consume_options(&sub.queue.name, self.base.config.no, self.base.config.prefetch as u16, sub.queue.expire);
-
-        if declare {
-            let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
-            let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
-            
-            moth.subscribe(&topics, exchange, &sub.queue.name).await?;
-        }
+        let mut moth: Box<dyn Moth> = match MothFactory::new(&broker, true).await {
+            Ok(mut m) => {
+                m.set_consume_options(&sub.queue.name, self.base.config.no, self.base.config.prefetch as u16, sub.queue.expire);
+                let mut setup_ok = true;
+                if declare {
+                    let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
+                    let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
+                    if let Err(e) = m.subscribe(&topics, exchange, &sub.queue.name).await {
+                        if !consume {
+                            return Err(e);
+                        }
+                        log::warn!("Initial subscription binding to {} failed ({}); consumer will retry", broker.redacted(), e);
+                        setup_ok = false;
+                    }
+                }
+                if setup_ok {
+                    m
+                } else {
+                    let _ = m.close().await;
+                    Box::new(DisconnectedMoth)
+                }
+            }
+            Err(e) => {
+                if !consume {
+                    return Err(e);
+                }
+                log::warn!("Initial consumer connect to {} failed ({}); consumer will retry on gather", broker.redacted(), e);
+                Box::new(DisconnectedMoth)
+            }
+        };
 
         if consume {
             let new_consumer = Arc::new(Mutex::new(MothConsumer {

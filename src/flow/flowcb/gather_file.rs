@@ -534,7 +534,7 @@ impl FlowCB for GatherFilePlugin {
         self.load_inode_map();
 
         let watch_dir = self.config.directory.clone();
-        if watch_dir.exists() && watch_dir != Path::new(".") {
+        if !self.config.sleep.is_zero() && self.config.post_paths.is_empty() && watch_dir.exists() && watch_dir != Path::new(".") {
             self.walk_priming(&watch_dir, &watch_dir);
         }
 

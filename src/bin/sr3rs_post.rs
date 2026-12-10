@@ -124,6 +124,10 @@ async fn main() -> Result<()> {
 
             flow.run_with_shutdown(token).await
         } else {
+            for cb_mutex in flow.callbacks() {
+                let mut cb = cb_mutex.lock().await;
+                cb.on_start().await?;
+            }
             let mut total_count = 0;
             let res = loop {
                 let mut worklist = Worklist::new();
@@ -147,12 +151,35 @@ async fn main() -> Result<()> {
                         }
                         break Ok(());
                     }
-                    Ok(batch_count) => total_count += batch_count,
+                    Ok(batch_count) => {
+                        total_count += batch_count;
+                        let mut has_gather_work = false;
+                        let mut has_retries = false;
+                        for cb_mutex in flow.callbacks() {
+                            let cb = cb_mutex.lock().await;
+                            if cb.has_pending_retries() {
+                                if cb.name() == "retry" {
+                                    has_retries = true;
+                                } else {
+                                    has_gather_work = true;
+                                }
+                            }
+                        }
+                        if !has_gather_work && has_retries && config_obj.retry_empty_before_exit {
+                            sr3rs::info!("retryEmptyBeforeExit=true: rotating pending retries into active queue...");
+                            let _ = flow.housekeeping().await;
+                            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                        }
+                    }
                     Err(e) => break Err(e),
                 }
             };
             if res.is_ok() {
                 sr3rs::info!("Successfully announced {} files using {}.", total_count, config_file);
+            }
+            for cb_mutex in flow.callbacks() {
+                let mut cb = cb_mutex.lock().await;
+                let _ = cb.on_stop().await;
             }
             let _ = flow.shutdown().await;
             res

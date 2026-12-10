@@ -318,7 +318,13 @@ impl Moth for Amqp091 {
     }
 
     fn is_closed(&self) -> bool {
-        self.connection.status().closed() || self.channel.status().state() == lapin::ChannelState::Closed
+        self.connection.status().closed()
+            || self.connection.status().closing()
+            || self.connection.status().errored()
+            || matches!(
+                self.channel.status().state(),
+                lapin::ChannelState::Closed | lapin::ChannelState::Closing | lapin::ChannelState::Error
+            )
     }
 }
 

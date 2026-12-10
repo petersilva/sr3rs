@@ -65,6 +65,57 @@ pub trait Moth: Send + Sync {
     fn is_closed(&self) -> bool;
 }
 
+pub struct DisconnectedMoth;
+
+#[async_trait]
+impl Moth for DisconnectedMoth {
+    fn set_consume_options(&mut self, _queue_name: &str, _instance: Option<u32>, _prefetch: u16, _expire: Option<f64>) {}
+
+    async fn subscribe(&mut self, _topics: &[String], _exchange: &str, _queue_name: &str) -> Result<()> {
+        Err(anyhow::anyhow!("Moth not connected"))
+    }
+
+    async fn start_consume(&mut self) -> Result<()> {
+        Err(anyhow::anyhow!("Moth not connected"))
+    }
+
+    async fn consume(&mut self) -> Result<Option<Message>> {
+        Err(anyhow::anyhow!("Moth not connected"))
+    }
+
+    async fn consume_now(&mut self) -> Result<Option<Message>> {
+        Ok(None)
+    }
+
+    async fn ack(&mut self, _ack_id: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn nack(&mut self, _ack_id: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn publish(&mut self, _exchange: &str, _topic: &str, _msg: &Message, _options: &serde_json::Value) -> Result<()> {
+        Err(anyhow::anyhow!("Moth not connected"))
+    }
+
+    async fn declare_exchange(&mut self, _exchange: &str, _kind: &str) -> Result<()> {
+        Err(anyhow::anyhow!("Moth not connected"))
+    }
+
+    async fn delete_queue(&mut self, _queue_name: &str) -> Result<()> {
+        Err(anyhow::anyhow!("Moth not connected"))
+    }
+
+    async fn close(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn is_closed(&self) -> bool {
+        true
+    }
+}
+
 pub struct MothFactory;
 
 impl MothFactory {

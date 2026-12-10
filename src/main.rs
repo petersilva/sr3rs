@@ -1129,6 +1129,10 @@ async fn main() -> Result<()> {
                 let mut total_found = 0;
 
                 flow.connect().await?;
+                for cb_mutex in flow.callbacks() {
+                    let mut cb = cb_mutex.lock().await;
+                    cb.on_start().await?;
+                }
 
                 loop {
                     let mut worklist = Worklist::new();
@@ -1150,8 +1154,30 @@ async fn main() -> Result<()> {
                             continue;
                         }
                         break;
+                    } else {
+                        let mut has_gather_work = false;
+                        let mut has_retries = false;
+                        for cb_mutex in flow.callbacks() {
+                            let cb = cb_mutex.lock().await;
+                            if cb.has_pending_retries() {
+                                if cb.name() == "retry" {
+                                    has_retries = true;
+                                } else {
+                                    has_gather_work = true;
+                                }
+                            }
+                        }
+                        if !has_gather_work && has_retries {
+                            sr3rs::info!("pending retries waiting: rotating queues...");
+                            let _ = flow.housekeeping().await;
+                            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                        }
                     }
                     total_announced += batch_count;
+                }
+                for cb_mutex in flow.callbacks() {
+                    let mut cb = cb_mutex.lock().await;
+                    let _ = cb.on_stop().await;
                 }
                 flow.shutdown().await?;
                 sr3rs::info!("Successfully announced {} files (out of {} found) using {}.", total_announced, total_found, config_file);
