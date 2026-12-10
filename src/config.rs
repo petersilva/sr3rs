@@ -11,6 +11,7 @@ use thiserror::Error;
 use serde::{Serialize, Deserialize};
 
 pub mod variable_expansion;
+pub mod convert;
 pub mod credentials;
 pub mod subscription;
 pub mod publisher;

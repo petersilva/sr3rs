@@ -41,6 +41,10 @@ struct Cli {
     /// Confirm you want to do something dangerous (required when operating on multiple configs)
     #[arg(long = "dangerWillRobinson", global = true, default_value_t = 0)]
     danger_will_robinson: usize,
+
+    /// Overwrite existing v3 configurations when converting
+    #[arg(long, global = true)]
+    wololo: bool,
  
     /// Maximum number of messages to process before exiting
     #[arg(long = "messageCountMax", global = true)]
@@ -139,6 +143,11 @@ enum Commands {
         component: String,
         config_file: String,
         instance: u32,
+    },
+    /// Convert old v2 (sarra) configurations to v3 format
+    Convert {
+        /// Configurations to convert (e.g. watch/f40.conf)
+        configs: Vec<String>,
     },
     Sanity {
 
@@ -340,6 +349,9 @@ async fn main() -> Result<()> {
             _ => log::LevelFilter::Info,
         }
     };
+
+    let wololo = cli.wololo;
+    let danger_will_robinson = cli.danger_will_robinson;
 
     match cli.command {
         Commands::Show { config_patterns } => {
@@ -1231,6 +1243,10 @@ async fn main() -> Result<()> {
                 sr3rs::error!("Instance {} of {} failed: {:?}", instance, config_file, e);
             }
             res?;
+        }
+       Commands::Convert { configs } => {
+            setup_logging(log_level, None)?;
+            sr3rs::config::convert::convert_all(&configs, wololo, danger_will_robinson)?;
         }
        Commands::Sanity { } => {
             log::warn!("Sanity not implemented");
