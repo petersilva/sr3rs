@@ -11,7 +11,8 @@ this felt natural.
 
 It is mostly dialog where I:
 
- * ask the Gemini/CLI to port some small part of functionality from the python package to the rust one.
+ * Ask the Gemini/CLI to port some small part of functionality from the python package to the rust one.
+   Actually, after a while Gemini/CLI got expensive. Switched to Opencode, and using free models.
  * It tries.
  * It tell it what is wrong with the result, either pointing it to unit tests or some other
    concrete behaviour.

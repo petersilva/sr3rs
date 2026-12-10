@@ -23,21 +23,30 @@ jobs:
       - name: Install mdBook
         run: cargo install mdbook --locked
 
+      - name: Copy branding asset
+        run: |
+          mkdir -p  "$GITHUB_WORKSPACE/public/assets"
+          cp assets/icon.png  "$GITHUB_WORKSPACE/public/assets"
+
       - name: Build English docs
-        run: mdbook build docs/en --dest-dir ../../public
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/public"
+          mdbook build docs/en --dest-dir "$GITHUB_WORKSPACE/public"
+
 
       - name: Build Rust API docs
         run: |
           cargo doc --no-deps
-          mkdir -p public/rustapi
-          cp -R target/doc/. public/rustapi/
+          mkdir -p "$GITHUB_WORKSPACE/public/rustapi"
+          cp -R target/doc/. "$GITHUB_WORKSPACE/public/rustapi/"
+
 
       - name: Build French docs if available
         run: |
           if [ -f docs/fr/book.toml ]; then
-            mdbook build docs/fr --dest-dir ../../public/fr
+            mdbook build docs/fr --dest-dir "$GITHUB_WORKSPACE/public/fr"
           fi
-          touch public/.nojekyll
+          touch "$GITHUB_WORKSPACE/public/.nojekyll"
 
   deploy:
     environment:
