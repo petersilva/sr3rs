@@ -1,64 +1,119 @@
 
-# Status of the Project.
+# Project Status
 
 Tracking what is going on in the project.
 
+So this was developed mostly with Google Gemini, 
 
-* have a pas_sr3rs branch in sr_insects.
+   * Asked Gemini AI to start coding a rust version, where the forked basically happenned at at v3.02.00
+   * Other than AI assistance it is still being developed in small, single purpose, well-explained commits.
+   * features added later will require parallel implementation.
+   * Almost all development is AI driven, in that a human asks the AI to build something, then there is a dialog
+     as it usually has various defects, until the implementation passes tests.
+   * Gemini got expensive, so now trying out flint-1.1 with opencode.
 
+## Testing Method
 
-## testing method.
-Using the insects/static_flow tests 
+The pieces needed:
 
- * f00 - post t_dd_f* seems to work, 
-      * they post to the sarra_download_f20 queue.  2250 messages show up, 
-      * 1125 files in the right tree.
- * f20 - the sarra download works perfectly also -- leaving 1125 messages for subscribe_amqp
- * f30 - subscribe/amqp_f30 ...
-      * 1125 files in the right tree. TESTROOT/downloaded_by_amqp
- * f40 - watch/f40 ... loses messages. e.g. 1124 in... 1097 out
- * f50 - sender/tsource2send send to TESTROOT/sent_by_tsource2send. 1097 in, 1097 out.
- *     - posted_by_shim, perfect (1097.)
- * f61 - sub_cp ... borked.
- * 
+* for rust, it's just the main branch ( https://github.com/petersilva/sr3rs/tree/main )
+* for flow\_tests, sr\_insects have a pas\_sr3rs branch ( https://github.com/MetPX/sr_insects/tree/pas_sr3rs )
+* for sr3, the sr3\_tolerate\_rust branc needs to be used ( https://github.com/MetPX/sarracenia/compare/development...sr3_tolerate_rust )
 
 
-# Missing/deferred features.
-
-* for Messages: only AMQP091 for now.  Want to get that fully working, then do the others. 
-* for transfer: only ftp and sftp for now.  Get static flow passing first.
-* sanity is missing.
-* polls not tested yet, except for VIP failover.
-
--- build static flow test.
--- test poll.
-
--- sender path baseDir not correct.
-
--- audit: complete v02 and v03 messages... 
-    -- checksums are currently missing ? 
-    -- also is the format correct?
+check out the pas\_sr3rs branch in sr\_insects. If the rust package is build and installed,
+the scripts will notice it and prefer to use it.  
 
 
+### Changes to sr3 (Python) to run rust flow tests
 
-# Incompatibilities
+The existing python implementation had some things that prevent
+running rust flow tests. There are two changes that are really needed,
+the rest of pas\_sr3rs branch is just re-bases from development.
+Which flow tests run?
 
-## Stuff to fix later.
-
-search path for python modules is currently hard coded to let the tests work.
-
-
-## delete_on_post
-
-In the python implementation, there is a field in messages called *deleteOnPost*  which contains the names of fields
-that are to be deleted prior to publishing a message. In the rust implemetnation, it is different, there is a 
-separate HashMap so we just omit the single delete_on_post HashMap from messages sent.  But that means that all temp 
-stuff in messages is m.delete_on_post[ 'key' ] = ['value' ] ...   
-
-If a python plugin sets such a field, it needs a mapping when calling it.
+* Flows that have been adjusted to support sr3rs: static, flakey, restart, dynamic
+* Flows in progress: multi\_static
+* all others are not adjusted yet.
 
 
-# Done!
+#### Config String substitution.
+
+When doing flow\_setup.sh and installing configurations, the conversion logic
+would replace 'sr3' with 'sarra' in file paths to find the v2 configs.
+when running under rust, you ended up turning 'sr3rs' into 'sarrars' and
+so looking in ~/.config/sarrars, which failed, so no configurations were
+ever converted.  This is fixed by this patch:
+
+   https://github.com/MetPX/sarracenia/commit/d60b16f9de07f488284d35b78a5cb066f4c922a8
+
+   d60b16f9de07f488284d35b78a5cb066f4c922a8
+
+Which uses the value of the appname the python version sets itself.
+Should not cause any issues. Should have no effect on any environment
+other, especially if no rust is running.
+
+
+#### Adjusting Pclean to Handle Hardlinks
+
+There are pclean plugins in the dynamic\_flow tests where, which exercises
+components to see how they behave with hardlinks, symbolic links, renames,
+and file removals.  pclean\_f90 looks for files to propagate to the end
+of the chain, then creates one of: a hardlink, a symlink, or rename of
+the file. Once those events have propagated to the end, pclean\_f92
+will then unlink those files.
+
+The sr3rs has support for hardlinks which is not present in the python version.
+the pclean routine already created hard links for some files are part of the test
+suite, but the python implementation just treated them as normal files.
+The rust version, in contrast, creates actual hardlink events.  But the ftp and sftp senders
+cannot send them, as there is nothing in the protocol to permit it.
+
+So which directories contain which files changes with sr3rs. Changes
+to the pclean routines are:
+
+   https://github.com/MetPX/sarracenia/commit/1ac2ca6ce58027acc77443cfa2e9603925e957ec
+
+   and:
+
+   https://github.com/MetPX/sarracenia/commit/bf06960785466df96aa0ae999e493be2dd0e14f4
+
+
+### Running Python Implementation with the rust supporting branch.
+
+Sometimes you want to compare how the python version runs vs. a rust one.
+If no rust package is installed, then flow tests  will default to running 
+the python implement (sr3.) You can also explicitly choose the python
+version even if the rust one is installed like so:
+```shell
+
+  export SR_DEV_APPNAME=sr3
+
+```
+will override the presence of the rust implementation and run sr3 
+(python) instead. 
+
+Using the flow tests, and so far static, flakey, and dynamic pass.
+working on multi\_static. 
+
+
+# Features
+
+## ToDo
+
+ * Github Actions to publish documentation tree?
+ * audits.
+   * log rotation?
+ * Add convert?
+     currently using sr3 convert.
+ * processing of link & rename arguments does not feel right. need review and test suite.
+     I think it works just well enough to pass the flow tests, but not really correct.
+ * add mqtt support. Pass the tests with that.
+ * tls\_rigour?
+ * see if we can add the shim library.
+ * extend gui to work with ssh accessible configs.
+
+## Done!
 
 Elements already addressed in the current implementation.
 
@@ -67,15 +122,15 @@ Elements already addressed in the current implementation.
  * host state dir... forget what the option is called.
  * GUI change config root, to work with other trees.
  * delete fields present in posted messages.
- * declare declare declare get three different queues.
+ * queues declare properly with appropriate uniquifiers.
  * exchanges declared properly.
  * remove password from log messages that post urls.
  * HA failover. vip config setting.
  * --users declare
  * only accepts one pattern, rather than a whole bunch of options.
- * poll?
- * watch.
- * watch/f40  baseUrl file:// but pathis 
+ * poll works
+ * post/cpost/watch works perfectly now, afaict also posts hardlink events.
+ * watch/f40  baseUrl file:// 
  * download mirroring tree.
  * default value of mirror is true in all components except subscribe.
  * NEW/STOPPED subscriptions.json created
@@ -84,8 +139,8 @@ Elements already addressed in the current implementation.
  * edit edit action.
  * de-duplication in subscriptions.json.
  * refactor to reproduce moth class with mqtt v5 support
- * add GPLv2 license.
  * flowcb plugin architecture. but for now, no dynamic ones.
+ * 
 
  * sr3rs view starts up a GUI with a canvas. On the canvas there are:
     * a rectangle for each flow. A flow is defined by a file under ~/.config/sr3rs/<component>/<configuration>.conf and the sr3rs status command shows one flow per line of output. 
@@ -118,6 +173,29 @@ This is the ultimate migration strategy—existing users with custom Sarracenia 
 gets all the performance and safety benefits of Rust!
 
 
+## Missing/deferred features.
+
+* for Messages: only AMQP091 for now.  Want to get that fully working, then do the others. 
+* convert is missing. (which is why one sr3 needs the config substitution patch.)
+* 
+
+## Incompatibilities
+
+### Stuff to fix later.
+
+search path for python modules is currently hard coded to let the tests work.
+
+
+### delete\_on\_post
+
+In the python implementation, there is a field in messages called *deleteOnPost*  which contains the names of fields
+that are to be deleted prior to publishing a message. In the rust implemetnation, it is different, there is a 
+separate HashMap so we just omit the single delete_on_post HashMap from messages sent.  But that means that all temp 
+stuff in messages is m.delete_on_post[ 'key' ] = ['value' ] ...   
+
+If a python plugin sets such a field, it needs a mapping when calling it.
+
+
 # Dreams:
 
 Future enhancements.
@@ -135,3 +213,5 @@ Future enhancements.
   * This is a not very idiomatic rust. I'm still trying to understand. It seems like rust avoids dynamic libraries,
     and wants everything to be compiled at once. The current plugin architecture means distributing as source
     and compiling the whole application with plugins at once. It's kind of the opposite of what a plugin should be.
+
+ 

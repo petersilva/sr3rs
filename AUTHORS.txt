@@ -1,8 +1,9 @@
 
 The thing that wrote the vast majority of the code is Gemini-AI
-
 With extensive guided by Peter Silva.
+
 https://github.com/MetPX/sarracenia/commits?author=petersilva
+
 It is a proof of concept for Peter to learn some rust and AI at the same time.
 
 The implementation method was to tell Gemini to re-implement the python version, ( https://github.com/MetPX/sarracenia )

@@ -34,25 +34,10 @@ Status: This is a proof of concept for now.
    * has little (no?) documentation yet.
 
 
- * Development method:
-   * Asked Gemini AI to start coding a rust version, where the forked basically happenned at at v3.02.00
-   * Other than AI assistance it is still being developed in small, single purpose, well-explained commits.
-   * features added later will require parallel implementation. 
-   * Almost all development is AI driven, in that a human asks the AI to build something, then there is a dialog
-     as it usually has various defects, until the implementation passes tests.
+* More Documentation:
 
-
- * Next steps:
-   * audits.
-      * log rotation?
-   * Add convert?
-     currently using sr3 convert.
-   * processing of link & rename arguments does not feel right. need review and test suite.
-     I think it works just well enough to pass the flow tests, but not really correct.
-   * add mqtt support. Pass the tests with that.
-   * tls\_rigour?
-   * see if we can add the shim library.
-   * extend gui to work with ssh accessible configs.
+  in the repo under doc/en
+  Not sure how to get that in a pretty state on github.
 
 * Know Gaps / FIXME.
    * Added rmdir support to the rust implementation, but the flow tests do not cover it.
