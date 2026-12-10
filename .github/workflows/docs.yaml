@@ -23,9 +23,15 @@ jobs:
       - name: Install mdBook
         run: cargo install mdbook --locked
 
+      - name: Diagnose asset checkout
+        run: |
+          echo "Checked-out commit: $(git rev-parse HEAD)"
+          git ls-tree -r --name-only HEAD | grep -i 'assets/icon'
+          ls -la "$GITHUB_WORKSPACE"
+
       - name: Copy branding asset
         run: |
-          mkdir -p  "$GITHUB_WORKSPACE/public/assets"
+          mkdir -p "$GITHUB_WORKSPACE/public/assets"
           cp "$GITHUB_WORKSPACE/assets/icon.png"  "$GITHUB_WORKSPACE/public/assets"
 
       - name: Build English docs
