@@ -1124,6 +1124,9 @@ async fn main() -> Result<()> {
                 // Pass the files from CLI to the gather plugin via config
                 config_obj.post_paths = files.iter().map(PathBuf::from).collect();
 
+                let retry_empty_before_exit = config_obj.retry_empty_before_exit;
+                let housekeeping_interval = config_obj.housekeeping;
+
                 let mut flow = SubscribeFlow::new(config_obj);
                 let mut total_announced = 0;
                 let mut total_found = 0;
@@ -1134,24 +1137,54 @@ async fn main() -> Result<()> {
                     cb.on_start().await?;
                 }
 
+                let mut last_housekeeping = std::time::Instant::now();
+                let mut final_attempt_done = false;
                 loop {
                     let mut worklist = Worklist::new();
-                    let batch_count = flow.run_once(&mut worklist).await?;
+                    let cycle = flow.run_once(&mut worklist).await;
+
+                    if last_housekeeping.elapsed() >= housekeeping_interval {
+                        let _ = flow.housekeeping().await;
+                        last_housekeeping = std::time::Instant::now();
+                    }
+
+                    let batch_count = cycle?;
                     total_found += batch_count;
                     if batch_count == 0 {
-                        let mut has_pending = false;
+                        let mut has_gather_work = false;
+                        let mut has_retries = false;
                         for cb_mutex in flow.callbacks() {
                             let cb = cb_mutex.lock().await;
                             if cb.has_pending_retries() {
-                                has_pending = true;
-                                break;
+                                if cb.name() == "retry" {
+                                    has_retries = true;
+                                } else {
+                                    has_gather_work = true;
+                                }
                             }
                         }
-                        if has_pending {
-                            sr3rs::info!("pending files/retries waiting: looping...");
+
+                        if has_gather_work {
+                            sr3rs::info!("pending files waiting: looping...");
                             let _ = flow.housekeeping().await;
                             tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
                             continue;
+                        }
+                        if has_retries && retry_empty_before_exit {
+                            sr3rs::info!("retryEmptyBeforeExit=true: retrying messages left in retry queues...");
+                            let _ = flow.housekeeping().await;
+                            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                            continue;
+                        }
+                        if has_retries {
+                            if !final_attempt_done {
+                                final_attempt_done = true;
+                                sr3rs::info!("rotating pending retries into the active queue for a final attempt...");
+                                let _ = flow.housekeeping().await;
+                                continue;
+                            }
+                            sr3rs::info!("retry queues still hold messages; leaving them for the next run.");
+                            let _ = flow.housekeeping().await;
                         }
                         break;
                     } else {
@@ -1221,6 +1254,9 @@ async fn main() -> Result<()> {
             config.apply_component_defaults(&component);
             config.load(&config_file)?;
             config.finalize()?;
+            // Per-instance retry queues are named after the instance number,
+            // matching Python's `post_retry_%03d`.
+            config.instance = Some(instance);
 
             let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref()).join(&component).join(config.configname.as_deref().unwrap_or("unknown"));
             if state_dir.join("disabled").exists() {

@@ -56,6 +56,10 @@ pub struct Config {
     pub exchange_suffix: Option<String>,
     pub exchange_split: u32,
     pub no: Option<u32>,
+    /// Daemon instance number, as passed to `sr3rs run-instance`.
+    /// Distinguishes the per-instance retry queues; `None` for ad-hoc/interactive runs.
+    #[serde(default)]
+    pub instance: Option<u32>,
     pub report_exchange: Option<String>,
     pub queue_name: String,
     pub prefetch: u32,
@@ -174,6 +178,7 @@ impl Default for Config {
             exchange_suffix: None,
             exchange_split: 1,
             no: None,
+            instance: None,
             report_exchange: None,
             queue_name: "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}".to_string(),
             prefetch: 10,

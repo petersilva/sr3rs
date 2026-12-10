@@ -40,6 +40,10 @@ Most modules are `#[cfg(not(target_arch = "wasm32"))]`. Only `message`, `postfor
 - Path mangling is two-phase: `message_adjust_filter` (decides `new_dir`/`new_file`) and
   `message_adjust_post` (applies per-publisher `post_*` settings).
 - Python flowcb plugins run through a pyo3 wrapper; the plugin search path is known to be incomplete.
+- Retry queue files are scoped per run, never shared: `<kind>_retry_<NNN>[_pending].json` for a
+  daemon instance (`Config::instance`), `<kind>_retry_pid<PID>[_pending].json` for an ad-hoc run.
+  `RetryPlugin::adopt_orphans` takes over queues whose owner is gone (plus the pre-instance
+  `post_retry.json` names) by *renaming* them into a staging file — claim, never lock.
 
 ## v2 config conversion
 

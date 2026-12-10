@@ -85,6 +85,85 @@ impl SimpleDiskQueue {
     }
 }
 
+/// Which of the two retry queues a queue file on disk belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Active,
+    Pending,
+}
+
+/// A parsed retry queue file name.
+///
+/// Grammar, see [`queue_filename`]:
+///   `{kind}_retry_{owner}.json`
+///   `{kind}_retry_{owner}_pending.json`
+///   `{kind}_retry_{owner}[_pending]_adopt_{from}[_{n}].json`
+struct QueueFile {
+    /// `"post"` or `"work"`.
+    kind: &'static str,
+    /// Daemon instance number, `pid<N>` for an interactive run, or empty for
+    /// the pre-instance file names (`post_retry.json`).
+    owner: String,
+    slot: Slot,
+    /// An adoption staging file rather than somebody's live queue.
+    staging: bool,
+}
+
+impl QueueFile {
+    fn parse(name: &str) -> Option<QueueFile> {
+        let stem = name.strip_suffix(".json")?;
+        let (kind, rest) = if let Some(r) = stem.strip_prefix("post_retry") {
+            ("post", r)
+        } else if let Some(r) = stem.strip_prefix("work_retry") {
+            ("work", r)
+        } else {
+            return None;
+        };
+
+        // Pre-instance names: `post_retry.json`, `post_retry_pending.json`.
+        if rest.is_empty() {
+            return Some(QueueFile { kind, owner: String::new(), slot: Slot::Active, staging: false });
+        }
+        let body = rest.strip_prefix('_')?;
+        if body == "pending" {
+            return Some(QueueFile { kind, owner: String::new(), slot: Slot::Pending, staging: false });
+        }
+
+        let (owner, qualifier) = match body.find('_') {
+            Some(i) => (&body[..i], &body[i + 1..]),
+            None => (body, ""),
+        };
+        if owner.is_empty() {
+            return None;
+        }
+        let (slot, staging) = match qualifier {
+            "" => (Slot::Active, false),
+            "pending" => (Slot::Pending, false),
+            q if q.starts_with("adopt_") => (Slot::Active, true),
+            q if q.starts_with("pending_adopt_") => (Slot::Pending, true),
+            _ => return None,
+        };
+        Some(QueueFile { kind, owner: owner.to_string(), slot, staging })
+    }
+}
+
+/// Build the file name of a retry queue.
+///
+/// `adopt` names the staging file an adoption claims a foreign queue into;
+/// the counter only ever has to break a tie between two queue files that
+/// would otherwise map onto the same staging name.
+fn queue_filename(kind: &str, owner: &str, slot: Slot, adopt: Option<(&str, u32)>) -> String {
+    let slot_tag = if slot == Slot::Pending { "pending" } else { "" };
+    match adopt {
+        None if slot_tag.is_empty() => format!("{}_retry_{}.json", kind, owner),
+        None => format!("{}_retry_{}_{}.json", kind, owner, slot_tag),
+        Some((from, 0)) if slot_tag.is_empty() => format!("{}_retry_{}_adopt_{}.json", kind, owner, from),
+        Some((from, 0)) => format!("{}_retry_{}_{}_adopt_{}.json", kind, owner, slot_tag, from),
+        Some((from, n)) if slot_tag.is_empty() => format!("{}_retry_{}_adopt_{}_{}.json", kind, owner, from, n),
+        Some((from, n)) => format!("{}_retry_{}_{}_adopt_{}_{}.json", kind, owner, slot_tag, from, n),
+    }
+}
+
 pub struct RetryPlugin {
     pub name: String,
     pub retry_refilter: bool,
@@ -97,6 +176,12 @@ pub struct RetryPlugin {
     pub post_retry: Mutex<Option<SimpleDiskQueue>>,
     pub pending_post_retry: Mutex<Option<SimpleDiskQueue>>,
     pub cache_dir: PathBuf,
+    /// Identifies *this* run's queue files: a daemon instance number, or the
+    /// pid for an ad-hoc/interactive run.
+    queue_id: String,
+    host_dir: Option<String>,
+    component: String,
+    configname: Option<String>,
 }
 
 impl RetryPlugin {
@@ -111,6 +196,15 @@ impl RetryPlugin {
             .join(&config.component)
             .join(config_part);
 
+        // A managed daemon instance keeps a stable queue name across restarts
+        // (Python uses `post_retry_%03d`), so it picks its own leftovers back
+        // up.  Anything else gets a pid-scoped name so that concurrent
+        // interactive runs of the same config never share a queue file.
+        let queue_id = match config.instance {
+            Some(n) => format!("{:03}", n),
+            None => format!("pid{}", std::process::id()),
+        };
+
         Self {
             name: "retry".to_string(),
             retry_refilter,
@@ -123,6 +217,143 @@ impl RetryPlugin {
             post_retry: Mutex::new(None),
             pending_post_retry: Mutex::new(None),
             cache_dir,
+            queue_id,
+            host_dir: config.host_dir.clone(),
+            component: config.component.clone(),
+            configname: config.configname.clone(),
+        }
+    }
+
+    /// Where this run keeps one of its queues.
+    fn path_for(&self, kind: &str, slot: Slot) -> PathBuf {
+        self.cache_dir.join(queue_filename(kind, &self.queue_id, slot, None))
+    }
+
+    fn queue_for(&self, kind: &str, slot: Slot) -> &Mutex<Option<SimpleDiskQueue>> {
+        match (kind, slot) {
+            ("post", Slot::Pending) => &self.pending_post_retry,
+            ("post", _) => &self.post_retry,
+            ("work", Slot::Pending) => &self.pending_download_retry,
+            _ => &self.download_retry,
+        }
+    }
+
+    /// Where to claim a foreign queue file into. The name is unique to this
+    /// run, so the rename is both the claim and the collision avoidance.
+    fn claim_path(&self, kind: &str, slot: Slot, from: &str) -> Option<PathBuf> {
+        for n in 0..64u32 {
+            let p = self.cache_dir.join(queue_filename(kind, &self.queue_id, slot, Some((from, n))));
+            if !p.exists() {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    /// Is the run that owns `owner`'s queue file still alive?
+    fn owner_is_alive(&self, owner: &str) -> bool {
+        if owner.is_empty() {
+            // Pre-instance queue file: no owner to wait for.
+            return false;
+        }
+        if let Some(pid) = owner.strip_prefix("pid").and_then(|p| p.parse::<i32>().ok()) {
+            return crate::utils::is_process_running(pid);
+        }
+        if let Ok(instance) = owner.parse::<u32>() {
+            let pid_file = crate::config::paths::find_pid_filename(
+                self.host_dir.as_deref(), &self.component, self.configname.as_deref(), instance);
+            if let Some(pf) = pid_file {
+                if let Ok(s) = std::fs::read_to_string(&pf) {
+                    if let Ok(pid) = s.trim().parse::<i32>() {
+                        return crate::utils::is_process_running(pid);
+                    }
+                }
+            }
+            return false;
+        }
+        // Unrecognised owner: treat it as gone rather than strand the queue.
+        false
+    }
+
+    /// Take over retry queues left on disk by runs that are no longer alive.
+    ///
+    /// Nothing is ever locked: a foreign queue is claimed by renaming it, so
+    /// of two processes racing for the same file exactly one wins and the
+    /// other simply skips it.  Files left behind by an older release (no
+    /// instance suffix at all) have no owner and are always adopted.
+    fn adopt_orphans(&self) {
+        let entries = match std::fs::read_dir(&self.cache_dir) {
+            Ok(rd) => rd,
+            Err(_) => return,
+        };
+        // Snapshot first: claiming renames entries inside this directory.
+        let candidates: Vec<(PathBuf, QueueFile)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                QueueFile::parse(&name).map(|info| (e.path(), info))
+            })
+            .collect();
+
+        let mut adopted = 0usize;
+        for (path, info) in candidates {
+            let mine = info.owner == self.queue_id;
+            // My own live queues are loaded by SimpleDiskQueue::new() already.
+            if mine && !info.staging {
+                continue;
+            }
+            if !mine && self.owner_is_alive(&info.owner) {
+                continue;
+            }
+
+            // The queues have to be open before anything is claimed, so a
+            // claim can never be left behind without being merged.
+            let mut guard = self.queue_for(info.kind, info.slot).lock().unwrap();
+            let queue = match guard.as_mut() {
+                Some(q) => q,
+                None => continue,
+            };
+
+            let target = if mine {
+                path.clone()
+            } else {
+                // Pre-instance files have no owner to attribute them to.
+                let from = if info.owner.is_empty() { "old" } else { &info.owner };
+                match self.claim_path(info.kind, info.slot, from) {
+                    Some(p) => p,
+                    None => continue,
+                }
+            };
+            if target != path && std::fs::rename(&path, &target).is_err() {
+                continue; // somebody else claimed it first
+            }
+
+            let content = std::fs::read_to_string(&target).unwrap_or_default();
+            let msgs: Vec<Message> = if content.trim().is_empty() {
+                Vec::new()
+            } else {
+                match serde_json::from_str(&content) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        crate::warn!("RetryPlugin: dropping unparsable queue {}: {}", target.display(), e);
+                        let _ = std::fs::remove_file(&target);
+                        continue;
+                    }
+                }
+            };
+            if msgs.is_empty() {
+                // Nothing to merge: drop the empty leftover instead of
+                // creating an empty queue file of our own.
+                let _ = std::fs::remove_file(&target);
+                continue;
+            }
+            adopted += msgs.len();
+            queue.put_ref(&msgs);
+            let _ = std::fs::remove_file(&target);
+        }
+
+        if adopted > 0 {
+            crate::info!("RetryPlugin: adopted {} message(s) left behind by a finished run", adopted);
         }
     }
 
@@ -164,17 +395,20 @@ impl FlowCB for RetryPlugin {
     }
 
     async fn on_start(&mut self) -> anyhow::Result<()> {
-        let dl_path = self.cache_dir.join("work_retry.json");
-        let dl_pending_path = self.cache_dir.join("work_retry_pending.json");
-        let post_path = self.cache_dir.join("post_retry.json");
-        let post_pending_path = self.cache_dir.join("post_retry_pending.json");
+        let dl_path = self.path_for("work", Slot::Active);
+        let dl_pending_path = self.path_for("work", Slot::Pending);
+        let post_path = self.path_for("post", Slot::Active);
+        let post_pending_path = self.path_for("post", Slot::Pending);
 
         *self.download_retry.lock().unwrap() = Some(SimpleDiskQueue::new(dl_path));
         *self.pending_download_retry.lock().unwrap() = Some(SimpleDiskQueue::new(dl_pending_path));
         *self.post_retry.lock().unwrap() = Some(SimpleDiskQueue::new(post_path));
         *self.pending_post_retry.lock().unwrap() = Some(SimpleDiskQueue::new(post_pending_path));
-        
-        crate::debug!("RetryPlugin on_start: initialized queues in {}", self.cache_dir.display());
+
+        // Collect whatever runs that are no longer alive left behind.
+        self.adopt_orphans();
+
+        crate::debug!("RetryPlugin on_start: initialized queues {} in {}", self.queue_id, self.cache_dir.display());
         Ok(())
     }
 
@@ -189,6 +423,10 @@ impl FlowCB for RetryPlugin {
     async fn on_housekeeping(&self) -> anyhow::Result<()> {
         let mut dl_rotated = 0;
         let mut post_rotated = 0;
+
+        // Sweep up queues whose owner is gone, so a killed run does not leave
+        // its messages on disk until the next invocation of this config.
+        self.adopt_orphans();
 
         // Rotate pending download retry queue to active download retry queue
         {
@@ -552,5 +790,128 @@ mod tests {
         assert_eq!(wl.rejected.len(), 0); // Not queued for retry
 
         plugin.on_stop().await.unwrap();
+    }
+
+    /// Where a plugin built from `config` keeps its queues.
+    fn cache_dir_for(config: &Config) -> PathBuf {
+        crate::config::paths::get_user_cache_dir(config.host_dir.as_deref())
+            .join(&config.component)
+            .join(config.configname.as_deref().unwrap_or("unknown"))
+    }
+
+    fn queue_file(path: &PathBuf, msgs: Vec<Message>) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_string(&msgs).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn test_retry_queue_files_are_scoped_per_instance() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut config = Config::new();
+        config.host_dir = Some(temp_dir.path().to_string_lossy().to_string());
+        config.component = "post".to_string();
+        config.configname = Some("test_scope".to_string());
+
+        config.instance = Some(3);
+        let daemon = RetryPlugin::new(&config);
+        assert_eq!(daemon.path_for("post", Slot::Active).file_name().unwrap(), "post_retry_003.json");
+        assert_eq!(daemon.path_for("post", Slot::Pending).file_name().unwrap(), "post_retry_003_pending.json");
+        assert_eq!(daemon.path_for("work", Slot::Active).file_name().unwrap(), "work_retry_003.json");
+
+        config.instance = None;
+        let interactive = RetryPlugin::new(&config);
+        assert_eq!(
+            interactive.path_for("post", Slot::Active).file_name().unwrap().to_string_lossy(),
+            format!("post_retry_pid{}.json", std::process::id())
+        );
+    }
+
+    #[tokio::test]
+    async fn test_retry_adopts_queue_left_by_a_finished_run() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut config = Config::new();
+        config.host_dir = Some(temp_dir.path().to_string_lossy().to_string());
+        config.component = "post".to_string();
+        config.configname = Some("test_adopt".to_string());
+        config.retry_count_max = 5;
+        config.instance = Some(2);
+
+        let cache_dir = cache_dir_for(&config);
+        // Instance 1 ran before, died, and never came back.
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(cache_dir.join("post_test_adopt_01.pid"), "999999999").unwrap();
+        queue_file(&cache_dir.join("post_retry_001.json"),
+                   vec![Message::new("http://example.com", "orphan.txt")]);
+        // ... and so did a release that did not scope queue files yet.
+        queue_file(&cache_dir.join("post_retry_pending.json"),
+                   vec![Message::new("http://example.com", "legacy.txt")]);
+        // An empty leftover must not turn into an empty queue of our own.
+        queue_file(&cache_dir.join("work_retry.json"), Vec::new());
+
+        let mut plugin = RetryPlugin::new(&config);
+        plugin.on_start().await.unwrap();
+        assert!(!cache_dir.join("work_retry.json").exists());
+        assert!(!cache_dir.join(format!("work_retry_{}.json", plugin.queue_id)).exists());
+        // Rotate whatever landed in a pending queue into the active one.
+        plugin.on_housekeeping().await.unwrap();
+
+        let mut wl = Worklist::new();
+        plugin.after_work(&mut wl).await.unwrap();
+        let mut got: Vec<String> = wl.ok.iter().map(|m| m.rel_path.clone()).collect();
+        got.sort();
+        assert_eq!(got, vec!["legacy.txt".to_string(), "orphan.txt".to_string()]);
+
+        // The dead owners' files are gone; only this run's queues remain.
+        assert!(!cache_dir.join("post_retry_001.json").exists());
+        assert!(!cache_dir.join("post_retry_pending.json").exists());
+
+        plugin.on_stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_retry_does_not_touch_a_live_owners_queue() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut config = Config::new();
+        config.host_dir = Some(temp_dir.path().to_string_lossy().to_string());
+        config.component = "post".to_string();
+        config.configname = Some("test_live".to_string());
+        config.retry_count_max = 5;
+        config.instance = Some(2);
+
+        let cache_dir = cache_dir_for(&config);
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        // Instance 1 is this very process, so its queue must stay untouched.
+        std::fs::write(cache_dir.join("post_test_live_01.pid"), std::process::id().to_string()).unwrap();
+        queue_file(&cache_dir.join("post_retry_001.json"),
+                   vec![Message::new("http://example.com", "live.txt")]);
+
+        let mut plugin = RetryPlugin::new(&config);
+        plugin.on_start().await.unwrap();
+
+        let mut wl = Worklist::new();
+        plugin.after_work(&mut wl).await.unwrap();
+        assert_eq!(wl.ok.len(), 0);
+        assert!(cache_dir.join("post_retry_001.json").exists());
+
+        plugin.on_stop().await.unwrap();
+    }
+
+    #[test]
+    fn test_retry_queue_file_names_round_trip() {
+        for name in [
+            "post_retry.json",
+            "post_retry_pending.json",
+            "post_retry_001.json",
+            "post_retry_001_pending.json",
+            "post_retry_pid4242.json",
+            "post_retry_pid4242_pending.json",
+            "post_retry_002_adopt_001.json",
+            "post_retry_002_pending_adopt_old.json",
+            "work_retry_007_adopt_001_3.json",
+        ] {
+            assert!(QueueFile::parse(name).is_some(), "should parse: {}", name);
+        }
+        assert!(QueueFile::parse("unrelated.json").is_none());
+        assert!(QueueFile::parse("post_retry_001_bogus.json").is_none());
     }
 }

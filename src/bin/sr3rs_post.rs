@@ -90,10 +90,16 @@ async fn main() -> Result<()> {
             sr3rs::warn!("Failed to save state for {}: {}", config_file, e);
         }
 
+        let is_daemon = !config_obj.sleep.is_zero();
+        if is_daemon {
+            // A daemon-style run is managed like instance 1, which is the
+            // instance number its pid file already uses.
+            config_obj.instance = Some(1);
+        }
+
         let mut flow = SubscribeFlow::new(config_obj.clone());
         flow.connect().await?;
 
-        let is_daemon = !config_obj.sleep.is_zero();
         let pid_file = if is_daemon {
             let p = sr3rs::config::paths::get_pid_filename(
                 config_obj.host_dir.as_deref(),
@@ -129,25 +135,59 @@ async fn main() -> Result<()> {
                 cb.on_start().await?;
             }
             let mut total_count = 0;
+            let mut last_housekeeping = std::time::Instant::now();
+            let mut final_attempt_done = false;
             let res = loop {
                 let mut worklist = Worklist::new();
-                match flow.run_once(&mut worklist).await {
+                let cycle = flow.run_once(&mut worklist).await;
+
+                // Python also runs housekeeping on a timer, so retries that
+                // pile up during a long run still rotate into the active queue.
+                if last_housekeeping.elapsed() >= config_obj.housekeeping {
+                    let _ = flow.housekeeping().await;
+                    last_housekeeping = std::time::Instant::now();
+                }
+
+                match cycle {
                     Ok(0) => {
-                        if config_obj.retry_empty_before_exit {
-                            let mut has_retries = false;
-                            for cb_mutex in flow.callbacks() {
-                                let cb = cb_mutex.lock().await;
-                                if cb.has_pending_retries() {
+                        let mut has_gather_work = false;
+                        let mut has_retries = false;
+                        for cb_mutex in flow.callbacks() {
+                            let cb = cb_mutex.lock().await;
+                            if cb.has_pending_retries() {
+                                if cb.name() == "retry" {
                                     has_retries = true;
-                                    break;
+                                } else {
+                                    has_gather_work = true;
                                 }
                             }
-                            if has_retries {
-                                sr3rs::info!("retryEmptyBeforeExit=true: retrying messages left in retry queues...");
+                        }
+
+                        if has_retries && config_obj.retry_empty_before_exit {
+                            sr3rs::info!("retryEmptyBeforeExit=true: retrying messages left in retry queues...");
+                            let _ = flow.housekeeping().await;
+                            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                            continue;
+                        }
+                        if has_retries {
+                            if !final_attempt_done {
+                                // Rotate pending -> active and give them one more
+                                // pass. Without this they would sit in the pending
+                                // queue until some later run happened to rotate it.
+                                final_attempt_done = true;
+                                sr3rs::info!("rotating pending retries into the active queue for a final attempt...");
                                 let _ = flow.housekeeping().await;
-                                tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
                                 continue;
                             }
+                            // Leave them on disk in active form, so the next run
+                            // of this config posts them without needing a rotation.
+                            sr3rs::info!("retry queues still hold messages; leaving them for the next run.");
+                            let _ = flow.housekeeping().await;
+                        } else if has_gather_work && config_obj.retry_empty_before_exit {
+                            sr3rs::info!("retryEmptyBeforeExit=true: waiting for pending work...");
+                            let _ = flow.housekeeping().await;
+                            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                            continue;
                         }
                         break Ok(());
                     }
