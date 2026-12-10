@@ -604,7 +604,7 @@ impl Config {
                 }
                 "topicPrefix" => {
                     if let Some(ref val) = v {
-                        self.topic_prefix = val.split('.').map(|s| s.to_string()).collect();
+                        self.topic_prefix = split_topic_prefix(val);
                     }
                     Ok(())
                 }
@@ -818,7 +818,7 @@ impl Config {
                 }
                 "post_topicPrefix" => {
                     if let Some(ref val) = v {
-                        self.post_topic_prefix = Some(val.split('.').map(|s| s.to_string()).collect());
+                        self.post_topic_prefix = Some(split_topic_prefix(val));
                     }
                     Ok(())
                 }
@@ -1178,8 +1178,14 @@ impl Config {
             let topic_prefix = self.post_topic_prefix.clone()
                 .or_else(|| Some(self.topic_prefix.clone()))
                 .unwrap();
-            let format = self.post_format.clone()
-                .unwrap_or_else(|| topic_prefix.get(0).cloned().unwrap_or_else(|| "v03".to_string()));
+            // Match sr3's publisher.py: an explicit post_format wins, otherwise
+            // only a leading v02/v03 topic prefix selects the format.
+            let format = self.post_format.clone().unwrap_or_else(|| {
+                match topic_prefix.first().map(|s| s.as_str()) {
+                    Some(f) if f == "v02" || f == "v03" => f.to_string(),
+                    _ => "v03".to_string(),
+                }
+            });
 
             if self.component == "sender" {
                 if self.post_base_url.is_none() {
@@ -1646,6 +1652,19 @@ pub fn parse_duration(s: &str) -> std::time::Duration {
     };
 
     std::time::Duration::from_secs_f64((val * mult).max(0.0))
+}
+
+/// Split a topic prefix the way sr3 does: a '/' separated value keeps its
+/// components, otherwise it is split on '.'.
+fn split_topic_prefix(v: &str) -> Vec<String> {
+    let lower = v.to_lowercase();
+    if lower == "none" || lower == "off" || lower == "false" {
+        Vec::new()
+    } else if v.contains('/') {
+        v.split('/').map(|s| s.to_string()).collect()
+    } else {
+        v.split('.').map(|s| s.to_string()).collect()
+    }
 }
 
 fn parse_count(s: &str) -> u32 {

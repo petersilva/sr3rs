@@ -5,12 +5,39 @@
 
 use crate::flow::{Flow, Worklist, BaseFlow};
 use crate::Config;
+use crate::config::subscription::Subscription;
 use crate::message::Message;
 use crate::moth::{Moth, MothFactory};
 use crate::utils::redact_url;
 use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+/// Subscribe a moth to every exchange used by a subscription.  A single
+/// subscription may carry bindings on more than one exchange (for example
+/// multi_static_flow's cdnld_f21 uses xcsarra1 and xcsarra2), so bind each
+/// exchange separately instead of assuming the first one applies to all topics.
+async fn subscribe_all_bindings(
+    moth: &mut Box<dyn Moth>,
+    sub: &Subscription,
+) -> anyhow::Result<()> {
+    let mut by_exchange: Vec<(String, Vec<String>)> = Vec::new();
+    for b in &sub.bindings {
+        let exchange = b.exchange.clone().unwrap_or_else(|| "xpublic".to_string());
+        match by_exchange.iter_mut().find(|(ex, _)| *ex == exchange) {
+            Some((_, topics)) => topics.push(b.topic.clone()),
+            None => by_exchange.push((exchange, vec![b.topic.clone()])),
+        }
+    }
+    if by_exchange.is_empty() {
+        moth.subscribe(&[], "xpublic", &sub.queue.name).await?;
+    } else {
+        for (exchange, topics) in by_exchange {
+            moth.subscribe(&topics, &exchange, &sub.queue.name).await?;
+        }
+    }
+    Ok(())
+}
 
 pub struct MothConsumer {
     pub moth: Box<dyn Moth>,
@@ -35,10 +62,7 @@ impl MothConsumer {
         let sub = &config.subscriptions[self.subscription_idx];
         self.moth.set_consume_options(&sub.queue.name, config.no, config.prefetch as u16, sub.queue.expire);
 
-        let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
-        let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
-        
-        self.moth.subscribe(&topics, exchange, &sub.queue.name).await?;
+        subscribe_all_bindings(&mut self.moth, sub).await?;
         self.moth.start_consume().await?;
         
         Ok(())
@@ -161,11 +185,7 @@ impl SubscribeFlow {
         moth.set_consume_options(&sub.queue.name, self.base.config.no, self.base.config.prefetch as u16, sub.queue.expire);
 
         if declare {
-            let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
-            // In SR3, a subscription usually has one exchange in bindings, or we use a default
-            let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
-            
-            moth.subscribe(&topics, exchange, &sub.queue.name).await?;
+            subscribe_all_bindings(&mut moth, sub).await?;
         }
 
         if consume {
@@ -244,9 +264,7 @@ impl SubscribeFlow {
                                     if let Ok(mut fresh_moth) = MothFactory::new(&broker_clone, true).await {
                                         let sub = &config_clone.subscriptions[idx];
                                         fresh_moth.set_consume_options(&sub.queue.name, config_clone.no, config_clone.prefetch as u16, sub.queue.expire);
-                                        let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
-                                        let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
-                                        if fresh_moth.subscribe(&topics, exchange, &sub.queue.name).await.is_ok() {
+                                        if subscribe_all_bindings(&mut fresh_moth, sub).await.is_ok() {
                                             if fresh_moth.start_consume().await.is_ok() {
                                                 log::info!("Consumer {} reconnected successfully to {}", idx, broker_clone.redacted());
                                                 current_moth = fresh_moth;
@@ -263,9 +281,7 @@ impl SubscribeFlow {
                                     if let Ok(mut fresh_moth) = MothFactory::new(&broker_clone, true).await {
                                         let sub = &config_clone.subscriptions[idx];
                                         fresh_moth.set_consume_options(&sub.queue.name, config_clone.no, config_clone.prefetch as u16, sub.queue.expire);
-                                        let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
-                                        let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
-                                        if fresh_moth.subscribe(&topics, exchange, &sub.queue.name).await.is_ok() {
+                                        if subscribe_all_bindings(&mut fresh_moth, sub).await.is_ok() {
                                             if fresh_moth.start_consume().await.is_ok() {
                                                 log::info!("Consumer {} reconnected successfully to {}", idx, broker_clone.redacted());
                                                 current_moth = fresh_moth;
@@ -386,10 +402,20 @@ impl Flow for SubscribeFlow {
 
             let mut moth = MothFactory::new(&broker, true).await?;
             moth.set_consume_options(&sub.queue.name, self.base.config.no, self.base.config.prefetch as u16, sub.queue.expire);
-            let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
-            let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
-            for topic in &topics {
-                moth.bind_queue(&sub.queue.name, exchange, topic).await?;
+            // Group bindings by exchange: one subscription may span multiple
+            // exchanges (e.g. multi_static_flow's cdnld_f21).
+            let mut by_exchange: Vec<(String, Vec<String>)> = Vec::new();
+            for b in &sub.bindings {
+                let exchange = b.exchange.clone().unwrap_or_else(|| "xpublic".to_string());
+                match by_exchange.iter_mut().find(|(ex, _)| *ex == exchange) {
+                    Some((_, topics)) => topics.push(b.topic.clone()),
+                    None => by_exchange.push((exchange, vec![b.topic.clone()])),
+                }
+            }
+            for (exchange, topics) in by_exchange {
+                for topic in &topics {
+                    moth.bind_queue(&sub.queue.name, &exchange, topic).await?;
+                }
             }
             self.declaration_moths.push(Arc::new(Mutex::new(moth)));
         }

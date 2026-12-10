@@ -64,23 +64,24 @@ pub fn topic_derive(msg: &Message, options: &serde_json::Value) -> Vec<String> {
         }
     }
 
-    if let Some(t) = msg.fields.get("topic") {
-        topic = t.split('.').map(String::from).collect();
-    } else {
-        topic = topic_prefix;
-        if !msg.rel_path.is_empty() {
-            let parts: Vec<&str> = msg.rel_path.split('/').collect();
-            if parts.len() > 1 {
-                for part in &parts[0..parts.len() - 2] {
-                    topic.push((*part).to_string());
-                }
-                //crate::info!(" normal topic derivation path: {:?}", topic );
+    // Always derive the publish topic from the publisher's configured prefix and
+    // the message relPath.  sr3 removes the incoming "topic" from the exported
+    // message (it is only kept as an in-memory hint), so an incoming topic must
+    // not override a different post_topicPrefix (e.g. multi_static_flow's
+    // shovel adds "xflow_public" on the way to the MQTT exchange).
+    topic = topic_prefix;
+    if !msg.rel_path.is_empty() {
+        let parts: Vec<&str> = msg.rel_path.split('/').collect();
+        if parts.len() > 1 {
+            // Match sr3's topicDerive: prefix + os.path.dirname(relPath).
+            for part in &parts[0..parts.len() - 1] {
+                topic.push((*part).to_string());
             }
-        } else if let Some(subtopic) = msg.delete_on_post.get("subtopic") {
-            let parts: Vec<&str> = subtopic.split('.').collect();
-            for part in parts {
-                topic.push(part.to_string());
-            }
+        }
+    } else if let Some(subtopic) = msg.delete_on_post.get("subtopic") {
+        let parts: Vec<&str> = subtopic.split('.').collect();
+        for part in parts {
+            topic.push(part.to_string());
         }
     }
     topic

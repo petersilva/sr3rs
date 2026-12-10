@@ -836,7 +836,6 @@ pub trait Flow: Send + Sync {
                 *last = std::time::Instant::now();
             }
 
-            crate::info!("flow posting message: rel_path: \"{}\" {:?}", m.rel_path, m);
             let mut failed_indices = Vec::new();
             for (idx, pub_mutex) in publishers.iter().enumerate() {
                 // Clone the message for each publisher to avoid cross-contamination of modifications
@@ -844,9 +843,16 @@ pub trait Flow: Send + Sync {
                 let mut m_copy = m.clone();
                 self.message_adjust_post( &mut m_copy, &self.config().publishers[idx] );
                 let mut p = pub_mutex.lock().await;
-                if let Err(e) = p.publish_mut(&m_copy).await {
-                    crate::error!("POST: failed to publish to {}: {}", redact_url(&p.broker.redacted()), e);
-                    failed_indices.push(idx);
+                match p.publish_mut(&m_copy).await {
+                    Ok(_) => {
+                        // One line per publisher, matching sr3's after_post logging (the
+                        // flow tests count these to measure how many copies were posted).
+                        crate::info!("flow posting message: rel_path: \"{}\" {:?}", m_copy.rel_path, m_copy);
+                    }
+                    Err(e) => {
+                        crate::error!("POST: failed to publish to {}: {}", redact_url(&p.broker.redacted()), e);
+                        failed_indices.push(idx);
+                    }
                 }
             }
 
