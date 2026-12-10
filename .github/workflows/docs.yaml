@@ -26,7 +26,7 @@ jobs:
       - name: Copy branding asset
         run: |
           mkdir -p  "$GITHUB_WORKSPACE/public/assets"
-          cp assets/icon.png  "$GITHUB_WORKSPACE/public/assets"
+          cp "$GITHUB_WORKSPACE/assets/icon.png"  "$GITHUB_WORKSPACE/public/assets"
 
       - name: Build English docs
         run: |
