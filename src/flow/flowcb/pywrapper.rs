@@ -742,15 +742,16 @@ mod tests {
     fn test_load_failure_names_every_candidate_and_the_raw_env_var() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
-        // A root that exists but ships no `sarracenia` package, so both of
-        // load_library's import attempts fail.  Reporting only the first one
-        // made it look as though `sarracenia.flowcb.filter.fdelay` was never
-        // tried, when it was tried and also failed.
+        // Both of load_library's import attempts must fail.  Pick a module
+        // that exists in neither the config plugins dir nor any installed
+        // `sarracenia`: naming a real one (like `filter.fdelay`) makes this
+        // test pass or fail depending on whether sr3 happens to be pip
+        // installed on the machine running it.
         let dir = tempfile::tempdir().unwrap();
         let saved = std::env::var("SR3RS_PYTHON_PLUGINS_DIR");
         std::env::set_var("SR3RS_PYTHON_PLUGINS_DIR", dir.path().to_string_lossy().to_string());
 
-        let err = match PyWrapperPlugin::new("filter.fdelay", &Config::new()) {
+        let err = match PyWrapperPlugin::new("filter.sr3rs_no_such_plugin", &Config::new()) {
             Ok(_) => panic!("expected the plugin load to fail"),
             Err(e) => e,
         };
@@ -761,13 +762,17 @@ mod tests {
         }
 
         let msg = format!("{:#}", err);
-        assert!(msg.contains("'filter.fdelay' ->"), "first attempt missing: {}", msg);
         assert!(
-            msg.contains("'sarracenia.flowcb.filter.fdelay' ->"),
+            msg.contains("'filter.sr3rs_no_such_plugin' ->"),
+            "first attempt missing: {}",
+            msg
+        );
+        assert!(
+            msg.contains("'sarracenia.flowcb.filter.sr3rs_no_such_plugin' ->"),
             "second attempt missing: {}",
             msg
         );
-        assert!(msg.contains("Fdelay"), "class name missing: {}", msg);
+        assert!(msg.contains("Sr3rs_no_such_plugin"), "class name missing: {}", msg);
         // The variable must be echoed verbatim: "set but pointing nowhere" and
         // "unset" are different mistakes.
         assert!(
