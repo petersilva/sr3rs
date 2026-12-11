@@ -63,9 +63,22 @@ impl SimpleDiskQueue {
         removed
     }
 
+    /// Decode the JSON text of a queue file.
+    ///
+    /// The file is a flat object, so serde hands the deferred keys to `fields`
+    /// as well as `delete_on_post`; put the split back before anything can be
+    /// published out of `fields`.
+    fn decode(content: &str) -> Result<Vec<Message>, serde_json::Error> {
+        let mut msgs: Vec<Message> = serde_json::from_str(content)?;
+        for m in &mut msgs {
+            m.restore_deferred_fields();
+        }
+        Ok(msgs)
+    }
+
     fn load(&mut self) {
         if let Ok(content) = std::fs::read_to_string(&self.path) {
-            if let Ok(msgs) = serde_json::from_str::<Vec<Message>>(&content) {
+            if let Ok(msgs) = SimpleDiskQueue::decode(&content) {
                 self.queue = msgs.into();
             }
         }
@@ -332,7 +345,7 @@ impl RetryPlugin {
             let msgs: Vec<Message> = if content.trim().is_empty() {
                 Vec::new()
             } else {
-                match serde_json::from_str(&content) {
+                match SimpleDiskQueue::decode(&content) {
                     Ok(m) => m,
                     Err(e) => {
                         crate::warn!("RetryPlugin: dropping unparsable queue {}: {}", target.display(), e);
@@ -913,5 +926,71 @@ mod tests {
         }
         assert!(QueueFile::parse("unrelated.json").is_none());
         assert!(QueueFile::parse("post_retry_001_bogus.json").is_none());
+    }
+
+    /// A message reloaded from a queue file must be the message that was
+    /// queued: the deferred keys back in `delete_on_post`, and out of `fields`,
+    /// which is what gets published on the retry attempt.
+    #[test]
+    fn test_queue_reload_restores_deferred_fields() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("post_retry_001.json");
+
+        let mut m = Message::new("file:/var/data", "20200105/WXO-DD/c.txt");
+        m.fields.insert("size".into(), "608".into());
+        m.fields.insert("_post_rel_path".into(), "20200105/WXO-DD/c.txt".into());
+        m.identity.insert("method".into(), "sha512".into());
+        m.delete_on_post.insert("_dest_dir".into(), "20200105".into());
+        m.delete_on_post.insert("_mirror".into(), "true".into());
+        m.delete_on_post.insert("new_dir".into(), "20200105/WXO-DD".into());
+        m.delete_on_post.insert("new_file".into(), "c.txt".into());
+        m.delete_on_post.insert("_post_rel_path".into(), "20200105/WXO-DD/c.txt".into());
+        m.delete_on_post.insert("_isRetry".into(), "1".into());
+
+        queue_file(&path, vec![m.clone()]);
+        let mut q = SimpleDiskQueue::new(path.clone());
+        let got = q.get(1);
+
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0], m, "queue reload changed the message");
+        assert!(!got[0].fields.contains_key("new_dir"), "deferred key published from fields");
+        assert_eq!(RetryPlugin::get_retry_count(&got[0]), 1);
+    }
+
+    /// Adoption parses a foreign queue with the same decoder, so an orphaned
+    /// message comes back with its deferred state where it belongs too.
+    #[tokio::test]
+    async fn test_adopted_queue_restores_deferred_fields() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut config = Config::new();
+        config.host_dir = Some(temp_dir.path().to_string_lossy().to_string());
+        config.component = "post".to_string();
+        config.configname = Some("test_adopt_fields".to_string());
+        config.retry_count_max = 5;
+        config.instance = Some(2);
+
+        let mut m = Message::new("file:/var/data", "20200105/WXO-DD/c.txt");
+        m.fields.insert("size".into(), "608".into());
+        m.delete_on_post.insert("new_dir".into(), "20200105/WXO-DD".into());
+        m.delete_on_post.insert("new_file".into(), "c.txt".into());
+        m.delete_on_post.insert("_isRetry".into(), "2".into());
+
+        let cache_dir = cache_dir_for(&config);
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(cache_dir.join("post_test_adopt_fields_01.pid"), "999999999").unwrap();
+        queue_file(&cache_dir.join("post_retry_001.json"), vec![m.clone()]);
+
+        let mut plugin = RetryPlugin::new(&config);
+        plugin.on_start().await.unwrap();
+
+        let mut wl = Worklist::new();
+        plugin.after_work(&mut wl).await.unwrap();
+
+        assert_eq!(wl.ok.len(), 1);
+        assert_eq!(wl.ok[0], m, "adopted message changed");
+        assert!(!wl.ok[0].fields.contains_key("new_dir"), "deferred key published from fields");
+        assert_eq!(RetryPlugin::get_retry_count(&wl.ok[0]), 2);
+
+        plugin.on_stop().await.unwrap();
     }
 }

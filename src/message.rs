@@ -12,7 +12,7 @@ pub struct Report {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub base_url: String,
@@ -35,7 +35,84 @@ pub struct Message {
     pub ack_id: Option<String>,
 }
 
+/// Every key that belongs in [`Message::delete_on_post`] rather than in
+/// [`Message::fields`].
+///
+/// Both maps are `#[serde(flatten)]`, so a message written out as JSON (a retry
+/// queue file, say) is one flat object, and deserializing it hands each unknown
+/// key to *both* maps.  Left alone, `fields` would grow `new_dir`, `_isRetry`,
+/// `format`, ... and since `postformat` publishes everything in `fields`, a
+/// message re-posted out of a retry queue would not be the message that failed
+/// the first time.  [`Message::restore_deferred_fields`] puts the split back.
+///
+/// Keep this in sync with every `delete_on_post.insert(...)` in the tree.
+const DEFERRED_KEYS: &[&str] = &[
+    "_consumer_idx",
+    "_dest_dir",
+    "_gathered_from_mq",
+    "_isRetry",
+    "_is_retry",
+    "_mirror",
+    "_nodupe_override_key",
+    "_nodupe_override_path",
+    "_post_rel_path",
+    "_strip",
+    "exchangeSplitOverride",
+    "format",
+    "local_offset",
+    "new_base_url",
+    "new_dir",
+    "new_file",
+    "new_rel_path",
+    "old_base_url",
+    "old_rel_path",
+    "post_url",
+    "reject",
+    "subtopic",
+];
+
+/// Deferred keys that are deliberately present in *both* maps, so they must
+/// stay in [`Message::fields`] (where `postformat` publishes them) as well as
+/// being restored to [`Message::delete_on_post`].
+const SHARED_DEFERRED_KEYS: &[&str] = &["_post_rel_path"];
+
+/// Whether `key` belongs in [`Message::delete_on_post`].
+///
+/// The explicit list covers the keys that are not underscore-prefixed
+/// (`format`, `new_dir`, `subtopic`, ...); anything else underscore-prefixed is
+/// treated as internal too, so a new `_foo` added to `delete_on_post` does not
+/// have to be remembered here.
+fn is_deferred_key(key: &str) -> bool {
+    DEFERRED_KEYS.contains(&key) || (key.starts_with('_') && !SHARED_DEFERRED_KEYS.contains(&key))
+}
+
 impl Message {
+    /// Put the `fields` / `delete_on_post` split back after a JSON round trip.
+    ///
+    /// See [`DEFERRED_KEYS`].  Safe to call on a message that never left
+    /// memory: the maps are then already correct and this is a no-op.
+    pub fn restore_deferred_fields(&mut self) {
+        let stale: Vec<String> = self
+            .fields
+            .keys()
+            .filter(|k| is_deferred_key(k) && !SHARED_DEFERRED_KEYS.contains(&k.as_str()))
+            .cloned()
+            .collect();
+        for key in stale {
+            if let Some(v) = self.fields.remove(&key) {
+                self.delete_on_post.insert(key, v);
+            }
+        }
+
+        // The second flatten also swallowed the ordinary message fields
+        // (`size`, `mtime`, ...); they are published from `fields` only.  A key
+        // is only dropped from here if `fields` carries it too, so nothing that
+        // exists solely in `delete_on_post` can be lost.
+        let fields = &self.fields;
+        self.delete_on_post
+            .retain(|k, _| is_deferred_key(k) || !fields.contains_key(k));
+    }
+
     pub fn new(base_url: &str, rel_path: &str) -> Self {
         let b = base_url.to_string();
         let r = rel_path.trim_start_matches('/').to_string();
@@ -329,5 +406,73 @@ fn test_from_file_caches_identity_in_filemetadata() {
     let mut msg2 = Message::from_file(path, &config, parent).unwrap();
     msg2.compute_identity(path, &config).unwrap();
     assert_eq!(msg2.identity.get("value"), Some(&id_val1));
+}
+
+/// A message shaped the way `message_adjust_filter` leaves it: ordinary
+/// message fields in `fields`, computed/path state in `delete_on_post`,
+/// and `_post_rel_path` in both.
+fn deferred_message() -> Message {
+    let mut m = Message::new("file:/var/data", "20200105/WXO-DD/c.txt");
+    m.fields.insert("size".into(), "608".into());
+    m.fields.insert("mtime".into(), "2025-05-04T14:47:20+00:00".into());
+    m.fields.insert("_post_rel_path".into(), "20200105/WXO-DD/c.txt".into());
+    m.identity.insert("method".into(), "sha512".into());
+    m.identity.insert("value".into(), "abc123".into());
+    m.file_operation.insert("directory".into(), "".into());
+    m.delete_on_post.insert("_dest_dir".into(), "20200105".into());
+    m.delete_on_post.insert("_mirror".into(), "true".into());
+    m.delete_on_post.insert("new_dir".into(), "20200105/WXO-DD".into());
+    m.delete_on_post.insert("new_file".into(), "c.txt".into());
+    m.delete_on_post.insert("_post_rel_path".into(), "20200105/WXO-DD/c.txt".into());
+    m.delete_on_post.insert("_isRetry".into(), "1".into());
+    m.delete_on_post.insert("format".into(), "v03".into());
+    m
+}
+
+#[test]
+fn test_json_round_trip_restores_deferred_fields() {
+    let m = deferred_message();
+    let json = serde_json::to_string(&m).unwrap();
+
+    // Both maps are #[serde(flatten)], so the flat object hands every
+    // unknown key to both of them on the way back in.
+    let mut back: Message = serde_json::from_str(&json).unwrap();
+    back.restore_deferred_fields();
+
+    assert_eq!(back.fields, m.fields, "fields polluted by the round trip");
+    assert_eq!(back.delete_on_post, m.delete_on_post, "delete_on_post lost keys");
+    assert_eq!(back.identity, m.identity);
+    assert_eq!(back.file_operation, m.file_operation);
+    assert_eq!(back.report, m.report);
+    assert_eq!(back.base_url, m.base_url);
+    assert_eq!(back.rel_path, m.rel_path);
+    assert_eq!(back.pub_time, m.pub_time);
+
+    // Idempotent: a message that never left memory is untouched.
+    let mut fresh = m.clone();
+    fresh.restore_deferred_fields();
+    assert_eq!(fresh, m);
+}
+
+#[test]
+fn test_recovered_message_publishes_the_same_body() {
+    let m = deferred_message();
+    let (first_body, _, _) =
+        crate::postformat::export_any(&m, "v03", &serde_json::Value::Null).unwrap();
+
+    let mut recovered: Message = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    recovered.restore_deferred_fields();
+    let (retry_body, _, _) =
+        crate::postformat::export_any(&recovered, "v03", &serde_json::Value::Null).unwrap();
+
+    let first: serde_json::Value = serde_json::from_str(&first_body).unwrap();
+    let retry: serde_json::Value = serde_json::from_str(&retry_body).unwrap();
+    assert_eq!(first, retry, "a message re-posted from a queue differs from the original");
+
+    // ... and none of the deferred state made it onto the wire.
+    let obj = retry.as_object().unwrap();
+    for leaked in ["new_dir", "new_file", "_isRetry", "_mirror", "_dest_dir", "format"] {
+        assert!(!obj.contains_key(leaked), "{} leaked into the published body", leaked);
+    }
 }
 }

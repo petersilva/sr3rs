@@ -9,8 +9,14 @@ pub mod modifiers;
 use crate::message::Message;
 
 pub fn derive_key(msg: &Message) -> String {
-    // 1st priority: use the key from nodupe_override in the msg
-    if let Some(key) = msg.fields.get("_nodupe_override_key") {
+    // 1st priority: use the key from nodupe_override in the msg.
+    // The modifiers store it in delete_on_post; a message that has been
+    // through a retry queue has it in fields, so accept either.
+    if let Some(key) = msg
+        .fields
+        .get("_nodupe_override_key")
+        .or_else(|| msg.delete_on_post.get("_nodupe_override_key"))
+    {
         return key.clone();
     }
 
@@ -99,6 +105,13 @@ mod tests {
         // nodupe_override key
         msg.fields.insert("_nodupe_override_key".to_string(), "SomeKeyValue".to_string());
         assert_eq!(derive_key(&msg), "SomeKeyValue");
+
+        // ... set the way the modifiers set it, in delete_on_post
+        let mut msg_override = make_message();
+        msg_override
+            .delete_on_post
+            .insert("_nodupe_override_key".to_string(), "SomeKeyValue".to_string());
+        assert_eq!(derive_key(&msg_override), "SomeKeyValue");
 
         // fileOp link/slink/hlink
         let mut msg2 = make_message();
