@@ -10,8 +10,9 @@ Status: This is a proof of concept for now.
    * state files are under ~/.cache/sr3rs.
 
 * what is implemented: 
-   * All components, rudimentarily.  testing with sr_insects: currently passes static\_flow, flakey\_broker, restart_flow, dynamic.
+   * All components, rudimentarily.  testing with sr\_insects: currently passes static\_flow, flakey\_broker, restart_flow, dynamic.
    * passed restart\_server on first try (after passing flakey\_broker.)
+   * also passes multi\_static, which uses mqtt message driver.
    * Many of the configuration options that are implemented and do the same thing they do in python.
    * options that have not yet had use cases, are not implemented yet.
    * it is kind of essentialist... things needed to run certain use cases are implemented, but many options/details missing.
@@ -28,7 +29,6 @@ Status: This is a proof of concept for now.
      * properly 1 batch at a time... python walks the whole tree in one shot.
      * fileAgeMin implemented properly, ignoring files until old enough, then posting them.
      * detects hardlinks properly in looping cpost/post/walk.
-     
    * there is a beautiful plugin architecture for rust plugins, but they need to be compiled in, so it´s kind of *built-in plugins*.
    * one of the built-in rust plugins is a plugin to run existing sr3 python flowcb plugins if it cannot find a rust one.
    * has little (no?) documentation yet.
@@ -36,11 +36,9 @@ Status: This is a proof of concept for now.
 
 * More Documentation:
 
-  in the repo under doc/en
-  Not sure how to get that in a pretty state on github.
+  Look here:  https://petersilva.github.io/sr3rs/
 
-* Know Gaps / FIXME.
-   * Added rmdir support to the rust implementation, but the flow tests do not cover it.
+  It's very basic for now, Source is in the repo under docs/
 
 
 ## Getting Started

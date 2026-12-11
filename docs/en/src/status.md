@@ -8,6 +8,17 @@ Got to this point by running flow tests:
 
 So can use those for re-factoring and regression testing.
 
+
+This was initially done using the python version as a crutch:
+The python version is patched a bit, described under Testing Method.
+   
+After all the flows were passing, refactors are happenning:
+   * python plugin path was hard coded, now it's sensible.
+   * python plugin search used to just get ignored. now crashes more appropriately.
+   * Rust version now has config option implemented, reducing one python crutch.
+   * with the above two taken care, or, can now work on github workflows.
+
+
 So this was developed mostly with Google Gemini, 
 
    * Asked Gemini AI to start coding a rust version, where the forked basically happenned at at v3.02.00
@@ -18,6 +29,20 @@ So this was developed mostly with Google Gemini,
    * Gemini got expensive, so now trying out flint-1.1 with opencode.
    * Exhausted Free flint 1.1, 
    * switched to DeepSeek V4.1 free... it fixed everything in one shot?
+
+## ToDo
+
+ * github actions to run flow tests.
+ * audits.
+   * log rotation?
+ * processing of link & rename arguments does not feel right. need review and test suite.
+     I think it works just well enough to pass the flow tests, but not really correct.
+ * tls\_rigour?
+ * see if we can add the shim library.
+ * extend gui to work with ssh accessible configs.
+ * find out if rmdir events work.
+ * mqtt support in progress. 
+    * pass the multi-static. have not tried all tests with mqtt.
 
 ## Testing Method
 
@@ -101,23 +126,7 @@ will override the presence of the rust implementation and run sr3
 (python) instead. 
 
 
-# Features
-
-## ToDo
-
- * Github Actions to publish documentation tree?
- * audits.
-   * log rotation?
- * Add convert?
-     currently using sr3 convert.
- * processing of link & rename arguments does not feel right. need review and test suite.
-     I think it works just well enough to pass the flow tests, but not really correct.
- * add mqtt support. Pass the tests with that.
- * tls\_rigour?
- * see if we can add the shim library.
- * extend gui to work with ssh accessible configs.
-
-## Done!
+# DONE!
 
 Elements already addressed in the current implementation.
 
@@ -144,7 +153,8 @@ Elements already addressed in the current implementation.
  * de-duplication in subscriptions.json.
  * refactor to reproduce moth class with mqtt v5 support
  * flowcb plugin architecture. but for now, no dynamic ones.
- * 
+ * Github Action to publish documentation tree 
+
 
  * sr3rs view starts up a GUI with a canvas. On the canvas there are:
     * a rectangle for each flow. A flow is defined by a file under ~/.config/sr3rs/<component>/<configuration>.conf and the sr3rs status command shows one flow per line of output. 
@@ -177,11 +187,6 @@ This is the ultimate migration strategy—existing users with custom Sarracenia 
 gets all the performance and safety benefits of Rust!
 
 
-## Missing/deferred features.
-
-* for Messages: only AMQP091 for now.  Want to get that fully working, then do the others. 
-* convert is missing. (which is why one sr3 needs the config substitution patch.)
-* 
 
 ## Incompatibilities
 

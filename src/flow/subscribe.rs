@@ -221,7 +221,7 @@ impl SubscribeFlow {
 
         log::info!("Connecting to broker: {}", broker.redacted());
         
-        let mut moth: Box<dyn Moth> = match MothFactory::new(&broker, true).await {
+        let moth: Box<dyn Moth> = match MothFactory::new(&broker, true).await {
             Ok(mut m) => {
                 m.set_consume_options(&sub.queue.name, self.base.config.no, self.base.config.prefetch as u16, sub.queue.expire);
                 let mut setup_ok = true;
