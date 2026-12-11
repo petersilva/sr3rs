@@ -130,8 +130,8 @@ echo
 # Configure users
 sr3rs --users declare
 echo "dir: +${PWD}+"
-git clone --branch pas_sr3rd --single-branch https://github.com/MetPX/sr_insects
+git clone --branch pas_sr3rs --single-branch https://github.com/MetPX/sr_insects
 
 # this branch has pclean python plugins with hardlink support.
-git clone --branch sr3_tolerate_rust --single-branch https://github.com/metpx/metpx-sr3.git sr3
+git clone --branch sr3_tolerate_rust --single-branch https://github.com/metpx/sarracenia.git sr3
 
