@@ -15,17 +15,19 @@ fi
 # Install and configure dependencies
 #sudo apt-key adv --keyserver "hkps.pool.sks-keyservers.net" --recv-keys "0x6B73A36E6026DFCA"
 sudo add-apt-repository -y ppa:ssc-hpc-chp-spc/metpx
-sudo apt update
-sudo apt -y upgrade
-sudo apt -y install python3-setuptools python3-magic python3-paramiko python3-requests python3-pyftpdlib \
-	            erlang-nox erlang-diameter erlang-eldap findutils git librabbitmq4 net-tools \
-		    openssh-client openssh-server python3-pip rabbitmq-server xattr wget ncftp
 sudo apt -y install metpx-libsr3c metpx-libsr3c-dev metpx-sr3c
 
+sudo apt update
+sudo apt -y upgrade
+sudo apt -y install python3-pyftpdlib erlang-nox erlang-diameter erlang-eldap findutils \
+                    git librabbitmq4 net-tools openssh-client openssh-server python3-pip \
+                    rabbitmq-server xattr wget ncftp
 
+ 
 # The dependencies that are installed using apt are only available to system default Python versions (e.g. Python 3.8 on Ubuntu 20.04)
 # If we are testing on a non-default Python version, we need to ensure these dependencies are still installed, so we use pip.
-# See issue #407, #445.
+# See issue #407, #445.  ... we are not installing python sr3. but have not figured out which deps to drop, since we 
+# still use plugins in python, and they may have deps.
 echo "Checking for missing Python packages and installing with pip"
 for PKG in amqp appdirs dateparser flufl.lock humanize jsonpickle netifaces paho-mqtt psutil rangehttpserver watchdog xattr paramiko pyftpdlib net-tools; do
     PKG_INSTALLED="`pip3 list | grep ${PKG}`"
@@ -36,8 +38,6 @@ for PKG in amqp appdirs dateparser flufl.lock humanize jsonpickle netifaces paho
     fi
 done
 
-# Need paho > 2.1.0 https://github.com/MetPX/sarracenia/pull/1119
-${pip_install} --upgrade paho-mqtt
 
 # Setup basic configs
 mkdir -p ~/.config/sarra ~/.config/sr3rs
@@ -130,5 +130,8 @@ echo
 # Configure users
 sr3rs --users declare
 echo "dir: +${PWD}+"
-git clone https://github.com/MetPX/sr_insects
+git clone --branch pas_sr3rd --single-branch https://github.com/MetPX/sr_insects
+
+# this branch has pclean python plugins with hardlink support.
+git clone --branch sr3_tolerate_rust --single-branch https://github.com/metpx/metpx-sr3.git sr3
 

@@ -48,7 +48,6 @@ jobs:
         run: |
           travis/add_sr3rs.sh
           travis/flow_autoconfig.sh
-          travis/add_sr3.sh
           travis/ssh_localhost.sh
          
       - name: Setup ${{ matrix.which_test }} test.
