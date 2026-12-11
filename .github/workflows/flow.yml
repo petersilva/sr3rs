@@ -81,7 +81,7 @@ jobs:
           killall flow_post.sh
           sr3rs stop --dangerWillRobinson=1
           cd ${HOME}/.cache/sr3rs/
-          tar -czf ${HOME}/cache_sr3.tar.gz *
+          tar -czf ${HOME}/cache_sr3rs.tar.gz *
       
       - name: Save run artifacts
         if: always()
