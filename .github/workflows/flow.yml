@@ -44,8 +44,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: actions/setup-python@v5
-
       - name: Install dependencies
         run: |
           travis/add_sr3rs.sh
