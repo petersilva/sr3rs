@@ -14,12 +14,18 @@ fi
 
 # Install and configure dependencies
 #sudo apt-key adv --keyserver "hkps.pool.sks-keyservers.net" --recv-keys "0x6B73A36E6026DFCA"
-sudo add-apt-repository -y ppa:ssc-hpc-chp-spc/metpx
-sudo apt -y install metpx-libsr3c metpx-libsr3c-dev metpx-sr3c
+
+if [ "${VERSION_ID}" \> "24.04" ]; then
+    # the 26.04 versions of these packages are missing on the main repo.
+    sudo add-apt-repository -y ppa:peter-bsqt/ppa
+else
+    sudo add-apt-repository -y ppa:ssc-hpc-chp-spc/metpx
+fi
+sudo apt -y install --no-install-recommends metpx-libsr3c metpx-libsr3c-dev metpx-sr3c
 
 sudo apt update
-sudo apt -y upgrade
-sudo apt -y install python3-pyftpdlib erlang-nox erlang-diameter erlang-eldap findutils \
+sudo apt -y upgrade --no-install-recommends
+sudo apt -y install --no-install-recommends python3-pyftpdlib erlang-nox erlang-diameter erlang-eldap findutils \
                     git librabbitmq4 net-tools openssh-client openssh-server python3-pip \
                     rabbitmq-server xattr wget ncftp
 
