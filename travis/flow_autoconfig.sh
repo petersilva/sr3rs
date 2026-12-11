@@ -1,3 +1,6 @@
+#!/bin/bash
+
+set -euo pipefail
 # Flow Test Autoconfig
 #
 # Script not meant to be run on personal machines (may break some configs)
@@ -36,8 +39,15 @@ sudo apt -y install --no-install-recommends python3-pyftpdlib erlang-nox erlang-
 # still use plugins in python, and they may have deps.
 echo "Checking for missing Python packages and installing with pip"
 for PKG in amqp appdirs dateparser flufl.lock humanize jsonpickle netifaces paho-mqtt psutil rangehttpserver watchdog xattr paramiko pyftpdlib net-tools; do
-    PKG_INSTALLED="`pip3 list | grep ${PKG}`"
-    if [ "$?" == "0" ] ; then
+    # NB: two traps here. (1) An assignment fed by a failing command
+    # substitution is fatal under `set -e` — that is what the old
+    # `if [ "$?" == "0" ]` hid. (2) `grep -q` is unusable under
+    # `set -o pipefail`: it exits on the first match, SIGPIPEing
+    # `pip3 list`, so the pipeline reports failure even though the
+    # package IS installed. Plain `grep` reads all input, so its status
+    # survives; `if VAR=...` puts the assignment in a condition context
+    # where `set -e` does not apply, and nothing reads `$?` downstream.
+    if PKG_INSTALLED="$(pip3 list 2>/dev/null | grep "${PKG}")"; then
         echo "$PKG is already installed"
     else
         ${pip_install} ${PKG}
@@ -99,10 +109,12 @@ else
 fi
 sudo rabbitmq-plugins enable rabbitmq_management
 
-sudo rabbitmqctl delete_user guest
+# delete_user returns non-zero when the user is absent, which is normal on
+# a re-run; `set -e` must not treat that as fatal.
+sudo rabbitmqctl delete_user guest || true
 
 for USER_NAME in "bunnymaster" "tsource" "tsub" "tfeed" "anonymous"; do
-sudo rabbitmqctl delete_user ${USER_NAME}
+sudo rabbitmqctl delete_user ${USER_NAME} || true
 done
 
 sudo rabbitmqctl add_user bunnymaster ${ADMIN_PASSWORD}
@@ -126,7 +138,9 @@ else
 fi
 
 cd /usr/local/bin
-sudo mv rabbitmqadmin rabbitmqadmin.1
+# rabbitmqadmin is only present if a previous run left it here; mv failing
+# on a fresh box must not abort the script before the wget below.
+sudo mv rabbitmqadmin rabbitmqadmin.1 2>/dev/null || true
 sudo wget http://localhost:15672/cli/rabbitmqadmin
 sudo chmod 755 rabbitmqadmin
 cd 
