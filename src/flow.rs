@@ -5,6 +5,7 @@
 
 use crate::message::Message;
 use crate::Config;
+use anyhow::Context;
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::path::PathBuf;
@@ -1178,24 +1179,32 @@ pub struct BaseFlow {
 }
 
 impl BaseFlow {
-    pub fn new(config: Config) -> Self {
+    /// Build the callback chain named in `config`, in configuration order.
+    ///
+    /// A plugin that cannot be loaded aborts construction rather than being
+    /// skipped: running the flow with one fewer callback than the config asked
+    /// for is a silent wrong answer, and Python refuses to start in the same
+    /// situation (`loadCallbacks` logs `critical` and returns `False`).
+    pub fn new(config: Config) -> anyhow::Result<Self> {
         let mut callbacks: Vec<Arc<Mutex<dyn crate::flow::flowcb::FlowCB>>> = Vec::new();
         
         for cb_name in &config.flow_callbacks {
-            if let Some(plugin) = crate::flow::flowcb::get_plugin(cb_name, &config) {
-                callbacks.push(plugin);
-            } else {
-                crate::warn!("Plugin '{}' requested in config but not found or unsupported", cb_name);
-            }
+            let plugin = crate::flow::flowcb::get_plugin(cb_name, &config).with_context(|| {
+                match &config.configname {
+                    Some(name) => format!("loading plugin '{}' for {}", cb_name, name),
+                    None => format!("loading plugin '{}'", cb_name),
+                }
+            })?;
+            callbacks.push(plugin);
         }
 
-        Self {
+        Ok(Self {
             config,
             logger: Arc::new(Mutex::new(FlowLog::new())),
             metrics: Arc::new(Mutex::new(Metrics::new())),
             callbacks,
             last_post_time: Arc::new(Mutex::new(std::time::Instant::now())),
-        }
+        })
     }
 }
 
@@ -1254,7 +1263,7 @@ mod tests {
         config.masks.push(crate::filter::Filter::new(".*reject.*", false, std::path::PathBuf::from("."), false).unwrap());
         config.accept_unmatched = false;
 
-        let flow = BaseFlow::new(config);
+        let flow = BaseFlow::new(config).unwrap();
         let mut wl = Worklist::new();
         wl.incoming.push(Message::new("http://host/", "accept_me.txt"));
         wl.incoming.push(Message::new("http://host/", "reject_me.txt"));
@@ -1283,7 +1292,7 @@ mod tests {
        publ.base_url = Some("http://localhost:8090".to_string());
        publ.base_dir = Some(PathBuf::from("/home/peter/Sarracenia/bugs/samples/data"));
 
-       let flow = BaseFlow::new(config);
+       let flow = BaseFlow::new(config).unwrap();
 
        flow.message_adjust_post(&mut m, &publ);
        
@@ -1299,7 +1308,7 @@ mod tests {
        
        let config = Config::new();
 
-       let flow = BaseFlow::new(config);
+       let flow = BaseFlow::new(config).unwrap();
        flow.message_adjust_filter(&mut m);
 
        assert_eq!(m.delete_on_post.get("new_dir").unwrap().to_string(), "/home/peter/sarra_devdocroot/downloaded_by_sub_amqp/20200105/WXO-DD/bulletins/alphanumeric/20200105/SX/KWAL/03" );
@@ -1323,7 +1332,7 @@ mod tests {
         );
 
         let config = Config::new();
-        let flow = BaseFlow::new(config);
+        let flow = BaseFlow::new(config).unwrap();
         flow.message_adjust_filter(&mut m);
 
         assert_eq!(
@@ -1356,7 +1365,7 @@ mod tests {
         config.download = true;
         config.directory = dir.path().to_path_buf();
 
-        let flow = BaseFlow::new(config);
+        let flow = BaseFlow::new(config).unwrap();
         let mut wl = Worklist::new();
         let mut msg = Message::new("file:/tmp/", "existing.txt");
         msg.identity.insert("method".to_string(), "sha512".to_string());
@@ -1382,7 +1391,7 @@ mod tests {
         config.download = true;
         config.directory = dir.path().to_path_buf();
 
-        let flow = BaseFlow::new(config);
+        let flow = BaseFlow::new(config).unwrap();
         let mut wl = Worklist::new();
         let mut msg = Message::new("file:/", "inline.txt");
         msg.fields.insert("content".to_string(), "hello inline world".to_string());
@@ -1416,7 +1425,7 @@ mod tests {
         config.flow_callbacks.push("smc_download_cp".to_string());
         config.options.insert("download_cp_command".to_string(), "cp --preserve=timestamps".to_string());
 
-        let flow = BaseFlow::new(config);
+        let flow = BaseFlow::new(config).unwrap();
         let mut wl = Worklist::new();
         let mut msg = Message::new(&format!("sftp://peter@localhost/{}", src_dir.display()), "test.txt");
         msg.delete_on_post.insert("new_dir".to_string(), dst_dir.to_string_lossy().to_string());
@@ -1443,7 +1452,7 @@ mod tests {
         let mut config = Config::new();
         config.download = true;
         config.directory = dir.path().to_path_buf();
-        let flow = BaseFlow::new(config);
+        let flow = BaseFlow::new(config).unwrap();
 
         // Test remove file_operation
         let mut wl = Worklist::new();

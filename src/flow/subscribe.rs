@@ -111,17 +111,17 @@ pub struct SubscribeFlow {
 }
 
 impl SubscribeFlow {
-    pub fn new(config: Config) -> Self {
+    pub fn new(config: Config) -> anyhow::Result<Self> {
         let (incoming_tx, incoming_rx) = tokio::sync::mpsc::channel(1000);
-        Self {
-            base: BaseFlow::new(config),
+        Ok(Self {
+            base: BaseFlow::new(config)?,
             incoming_rx: Arc::new(Mutex::new(incoming_rx)),
             incoming_tx,
             consumer_cmds: Arc::new(Mutex::new(Vec::new())),
             consumer_handles: Arc::new(Mutex::new(Vec::new())),
             publishers: Vec::new(),
             declaration_moths: Vec::new(),
-        }
+        })
     }
 
     pub async fn drain_prefetched(&self, worklist: &mut Worklist) -> anyhow::Result<usize> {

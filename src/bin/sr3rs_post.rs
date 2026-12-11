@@ -67,8 +67,23 @@ async fn main() -> Result<()> {
     };
 
     setup_logging(log_level, None)?;
+    // An empty pattern list means "every config" to resolve_patterns, which is
+    // right for start/stop/status and wrong for post.
+    if cli.config.is_empty() {
+        anyhow::bail!("no posting configuration specified");
+    }
     let configs = resolve_patterns(cli.config, "post");
-    
+
+    // Same rule as Python's `sr3_post`, which goes through
+    // `sarracenia.config.one_config`: one configuration, one flow.  The paths
+    // to announce are what the flow loops over, not further configurations.
+    if configs.len() > 1 {
+        anyhow::bail!("Post only supports one configuration at a time. Found: {:?}", configs);
+    }
+    if configs.is_empty() {
+        anyhow::bail!("No configuration found matching pattern.");
+    }
+
     for config_file in configs {
         let comp = sr3rs::utils::detect_component(&config_file);
         let mut config_obj = Config::new();
@@ -97,7 +112,7 @@ async fn main() -> Result<()> {
             config_obj.instance = Some(1);
         }
 
-        let mut flow = SubscribeFlow::new(config_obj.clone());
+        let mut flow = SubscribeFlow::new(config_obj.clone())?;
         flow.connect().await?;
 
         let pid_file = if is_daemon {

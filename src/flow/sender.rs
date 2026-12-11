@@ -21,13 +21,13 @@ pub struct SenderFlow {
 }
 
 impl SenderFlow {
-    pub fn new(config: Config) -> Self {
-        Self {
-            base: BaseFlow::new(config),
+    pub fn new(config: Config) -> anyhow::Result<Self> {
+        Ok(Self {
+            base: BaseFlow::new(config)?,
             consumers: Vec::new(),
             publishers: Vec::new(),
             declaration_moths: Vec::new(),
-        }
+        })
     }
 
     pub async fn connect(&mut self) -> anyhow::Result<()> {
@@ -657,7 +657,7 @@ mod tests {
         config.send_to = Some(format!("file://{}", temp.path().display()));
 
         let sender = SenderFlow {
-            base: crate::flow::BaseFlow::new(config.clone()),
+            base: crate::flow::BaseFlow::new(config.clone()).unwrap(),
             consumers: Vec::new(),
             publishers: Vec::new(),
             declaration_moths: Vec::new(),
@@ -694,7 +694,7 @@ mod tests {
             config.send_to = Some(format!("{}://example.com/remote/dir", scheme));
 
             let sender = SenderFlow {
-                base: crate::flow::BaseFlow::new(config.clone()),
+                base: crate::flow::BaseFlow::new(config.clone()).unwrap(),
                 consumers: Vec::new(),
                 publishers: Vec::new(),
                 declaration_moths: Vec::new(),
@@ -728,7 +728,7 @@ mod tests {
         config.send_to = Some(format!("file://{}", temp_dir.path().display()));
 
         let sender = SenderFlow {
-            base: crate::flow::BaseFlow::new(config.clone()),
+            base: crate::flow::BaseFlow::new(config.clone()).unwrap(),
             consumers: Vec::new(),
             publishers: Vec::new(),
             declaration_moths: Vec::new(),

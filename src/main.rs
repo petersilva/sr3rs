@@ -303,7 +303,13 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
     if config_loaded {
         match comp.as_str() {
             "sender" => {
-                let mut flow = SenderFlow::new(config);
+                let mut flow = match SenderFlow::new(config) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        log::error!("cannot clean up {}: {:#}", config_file, e);
+                        return None;
+                    }
+                };
                 if let Err(e) = flow.connect_full(false, false).await {
                     log::warn!("Failed to connect for cleanup of {}: {}", config_file, e);
                 } else {
@@ -314,7 +320,13 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
                 }
             }
             _ => {
-                let mut flow = SubscribeFlow::new(config);
+                let mut flow = match SubscribeFlow::new(config) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        log::error!("cannot clean up {}: {:#}", config_file, e);
+                        return None;
+                    }
+                };
                 if let Err(e) = flow.connect_full(false, false).await {
                     log::warn!("Failed to connect for cleanup of {}: {}", config_file, e);
                 } else {
@@ -328,6 +340,18 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
     }
 
     Some(state_dir)
+}
+
+/// Pass a flow that would not build through the logger, then hand it back.
+///
+/// `sr3rs start` launches `run-instance` with stderr on `/dev/null`, and
+/// `setup_logging_with_perm(Some(log_file))` chains only the log file.  So the
+/// message Rust prints when `main` returns an `Err` reaches nobody at all, and
+/// a flow that dies on a missing plugin looks exactly like one that never
+/// started.  `{:#}` on an `anyhow::Error` prints the whole chain.
+fn log_unbuildable_flow(e: anyhow::Error) -> anyhow::Error {
+    log::error!("{:#}", e);
+    e
 }
 
 #[tokio::main]
@@ -430,12 +454,12 @@ async fn main() -> Result<()> {
 
             let res = match component.as_str() {
                 "sender" => {
-                    let mut flow = SenderFlow::new(config);
+                    let mut flow = SenderFlow::new(config)?;
                     flow.connect_full(true, true).await?;
                     flow.run_with_shutdown(token).await
                 }
                 "subscribe" | "shovel" | "post" | "sarra" | "report" | "poll" | "watch" | "winnow" | "cpost" | "cpump" => {
-                    let mut flow = SubscribeFlow::new(config);
+                    let mut flow = SubscribeFlow::new(config)?;
                     flow.connect().await?;
                     flow.run_with_shutdown(token).await
                 }
@@ -1025,6 +1049,10 @@ async fn main() -> Result<()> {
             // Phase 6: Declare flow exchanges for all configs
             sr3rs::info!("Phase 6: Declaring flow exchanges...");
             let mut flows: Vec<(String, String, Box<dyn Flow>)> = Vec::new();
+            // Every config is declared from this one process, so a config whose
+            // plugins will not load must only cost *it* the declaration, not the
+            // configs that come after it.
+            let mut unbuildable: Vec<String> = Vec::new();
 
             for config_file in &configs {
                 let component = detect_component(config_file);
@@ -1033,9 +1061,17 @@ async fn main() -> Result<()> {
                 if let Err(_) = config.load(config_file) { continue; }
                 if let Err(_) = config.finalize() { continue; }
 
-                let mut flow: Box<dyn Flow> = match component.as_str() {
-                    "sender" => Box::new(SenderFlow::new(config)),
-                    _ => Box::new(SubscribeFlow::new(config)),
+                let built = match component.as_str() {
+                    "sender" => SenderFlow::new(config).map(|f| Box::new(f) as Box<dyn Flow>),
+                    _ => SubscribeFlow::new(config).map(|f| Box::new(f) as Box<dyn Flow>),
+                };
+                let mut flow = match built {
+                    Ok(f) => f,
+                    Err(e) => {
+                        log::error!("cannot declare {}: {:#}", config_file, e);
+                        unbuildable.push(config_file.to_string());
+                        continue;
+                    }
                 };
 
                 if let Err(e) = flow.connect_exchanges().await {
@@ -1066,6 +1102,15 @@ async fn main() -> Result<()> {
                     println!("Declaration complete for {}.", config_file);
                 }
                 let _ = flow.shutdown().await;
+            }
+
+            if !unbuildable.is_empty() {
+                anyhow::bail!(
+                    "declare skipped {} of {} configuration(s), whose plugins did not load: {}",
+                    unbuildable.len(),
+                    configs.len(),
+                    unbuildable.join(", ")
+                );
             }
         }
         Commands::View => {
@@ -1111,8 +1156,23 @@ async fn main() -> Result<()> {
             log::warn!("config: {:?}  files: {:?} ", config_patterns, files);
 
             let comp = "post".to_string();
+            // An empty pattern list means "every config" to resolve_patterns,
+            // which is right for start/stop/status and wrong for post.
+            if config_patterns.is_empty() {
+                anyhow::bail!("no posting configuration specified");
+            }
             let configs = resolve_patterns(config_patterns, &comp);
-            
+
+            // Python's `sr3_post` goes through `sarracenia.config.one_config`,
+            // which parses exactly one configuration and builds one flow; the
+            // paths to announce arrive as `post_paths` for that flow to loop
+            // over.  Multiple configs are a usage error, as in `foreground`.
+            if configs.len() > 1 {
+                anyhow::bail!("Post only supports one configuration at a time. Found: {:?}", configs);
+            }
+            if configs.is_empty() {
+                anyhow::bail!("No configuration found matching pattern.");
+            }
 
             for config_file in configs {
                 log::warn!("in the config loop, config_file: {:?}", config_file);
@@ -1127,7 +1187,7 @@ async fn main() -> Result<()> {
                 let retry_empty_before_exit = config_obj.retry_empty_before_exit;
                 let housekeeping_interval = config_obj.housekeeping;
 
-                let mut flow = SubscribeFlow::new(config_obj);
+                let mut flow = SubscribeFlow::new(config_obj)?;
                 let mut total_announced = 0;
                 let mut total_found = 0;
 
@@ -1288,12 +1348,12 @@ async fn main() -> Result<()> {
 
             let res = match component.as_str() {
                 "sender" => {
-                    let mut flow = SenderFlow::new(config);
+                    let mut flow = SenderFlow::new(config).map_err(log_unbuildable_flow)?;
                     flow.connect_full(true, true).await?;
                     flow.run_with_shutdown(token).await
                 }
                 "subscribe" | "shovel" | "post" | "sarra" | "report" | "poll" | "watch" | "winnow" | "cpost" | "cpump" => {
-                    let mut flow = SubscribeFlow::new(config);
+                    let mut flow = SubscribeFlow::new(config).map_err(log_unbuildable_flow)?;
                     flow.connect().await?;
                     flow.run_with_shutdown(token).await
                 }

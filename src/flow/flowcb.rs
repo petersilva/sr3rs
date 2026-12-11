@@ -21,31 +21,37 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-pub fn get_plugin(name: &str, config: &Config) -> Option<Arc<Mutex<dyn FlowCB>>> {
+/// Resolve a configured plugin name to an implementation.
+///
+/// Native Rust plugins are matched first and have no search path: they are
+/// compiled in, so there is nothing to look for.  Anything else is handed to
+/// the Python wrapper, which does have a search path (`$SR3RS_PYTHON_PLUGINS_DIR`
+/// and `<config dir>/plugins`).
+///
+/// A name that resolves to nothing is an error, not a missing optional extra:
+/// Python's `loadCallbacks` logs `critical` and refuses to start the flow, and
+/// a silently dropped plugin would make a config appear to run with one fewer
+/// callback than it asked for.
+pub fn get_plugin(name: &str, config: &Config) -> anyhow::Result<Arc<Mutex<dyn FlowCB>>> {
     let name_lower = name.to_lowercase();
     let short_name = name_lower.split('.').last().unwrap_or(&name_lower);
     
     match short_name {
-        "log" => Some(Arc::new(Mutex::new(log::LogPlugin::new(config)))),
-        "sample" => Some(Arc::new(Mutex::new(sample::SamplePlugin::new("sample", "reject_me")))),
-        "retry" => Some(Arc::new(Mutex::new(retry::RetryPlugin::new(config)))),
-        "mdelaylatest" => Some(Arc::new(Mutex::new(mdelaylatest::MDelayLatestPlugin::new(config)))),
-        "disk" | "nodupe" => Some(Arc::new(Mutex::new(nodupe::disk::DiskNoDupePlugin::new(config)))),
-        "name_only" | "name" => Some(Arc::new(Mutex::new(nodupe::modifiers::NameOnlyPlugin::new()))),
-        "path_only" => Some(Arc::new(Mutex::new(nodupe::modifiers::PathOnlyPlugin::new()))),
-        "data_only" => Some(Arc::new(Mutex::new(nodupe::modifiers::DataOnlyPlugin::new()))),
-        "file" => Some(Arc::new(Mutex::new(gather_file::GatherFilePlugin::new(config)))),
-        "scheduled" => Some(Arc::new(Mutex::new(scheduled::ScheduledPlugin::new(config)))),
-        "poll" => Some(Arc::new(Mutex::new(poll::PollPlugin::new(config)))),
-        "smc_download_cp" | "download_cp" => Some(Arc::new(Mutex::new(smc_download_cp::SmcDownloadCpPlugin::new(config)))),
+        "log" => Ok(Arc::new(Mutex::new(log::LogPlugin::new(config)))),
+        "sample" => Ok(Arc::new(Mutex::new(sample::SamplePlugin::new("sample", "reject_me")))),
+        "retry" => Ok(Arc::new(Mutex::new(retry::RetryPlugin::new(config)))),
+        "mdelaylatest" => Ok(Arc::new(Mutex::new(mdelaylatest::MDelayLatestPlugin::new(config)))),
+        "disk" | "nodupe" => Ok(Arc::new(Mutex::new(nodupe::disk::DiskNoDupePlugin::new(config)))),
+        "name_only" | "name" => Ok(Arc::new(Mutex::new(nodupe::modifiers::NameOnlyPlugin::new()))),
+        "path_only" => Ok(Arc::new(Mutex::new(nodupe::modifiers::PathOnlyPlugin::new()))),
+        "data_only" => Ok(Arc::new(Mutex::new(nodupe::modifiers::DataOnlyPlugin::new()))),
+        "file" => Ok(Arc::new(Mutex::new(gather_file::GatherFilePlugin::new(config)))),
+        "scheduled" => Ok(Arc::new(Mutex::new(scheduled::ScheduledPlugin::new(config)))),
+        "poll" => Ok(Arc::new(Mutex::new(poll::PollPlugin::new(config)))),
+        "smc_download_cp" | "download_cp" => Ok(Arc::new(Mutex::new(smc_download_cp::SmcDownloadCpPlugin::new(config)))),
         _ => {
-            match pywrapper::PyWrapperPlugin::new(name, config) {
-                Ok(plugin) => Some(Arc::new(Mutex::new(plugin))),
-                Err(e) => {
-                    crate::error!("Failed to load native or Python plugin '{}': {}", name, e);
-                    None
-                }
-            }
+            pywrapper::PyWrapperPlugin::new(name, config)
+                .map(|plugin| Arc::new(Mutex::new(plugin)) as Arc<Mutex<dyn FlowCB>>)
         }
     }
 }

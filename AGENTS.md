@@ -8,7 +8,7 @@ behavior. A sibling checkout usually exists at `~/Sarracenia/sr3`.
 
 - Build: `cargo build`
 - Install binaries to `~/.cargo/bin`: `cargo install --path .`
-- Unit tests: `cargo test --lib` (126 tests, ~2s, no broker/services needed)
+- Unit tests: `cargo test --lib` (137 tests, ~2s, no broker/services needed)
 - Single test: `cargo test --lib <name-substring>`
 - Native GUI: `cargo run --bin sr3rs_ui` (or installed `sr3rs_ui`)
 - Web UI (WASM): `trunk build`, then `cargo run --bin sr3rs_webui`
@@ -39,11 +39,44 @@ Most modules are `#[cfg(not(target_arch = "wasm32"))]`. Only `message`, `postfor
 - `Message` stores deferred/internal fields in `delete_on_post`, not a `_deleteOnPost` field.
 - Path mangling is two-phase: `message_adjust_filter` (decides `new_dir`/`new_file`) and
   `message_adjust_post` (applies per-publisher `post_*` settings).
-- Python flowcb plugins run through a pyo3 wrapper; the plugin search path is known to be incomplete.
+- Python flowcb plugins run through a pyo3 wrapper; see "Python flowcb plugins" below.
 - Retry queue files are scoped per run, never shared: `<kind>_retry_<NNN>[_pending].json` for a
   daemon instance (`Config::instance`), `<kind>_retry_pid<PID>[_pending].json` for an ad-hoc run.
   `RetryPlugin::adopt_orphans` takes over queues whose owner is gone (plus the pre-instance
   `post_retry.json` names) by *renaming* them into a staging file — claim, never lock.
+
+## Python flowcb plugins
+
+`flowcb::get_plugin` matches native Rust plugins first; anything else falls through to the pyo3
+wrapper in `src/flow/flowcb/pywrapper.rs`. Native plugins are compiled in and have **no search
+path** — there is nothing on disk for them to be found in.
+
+The wrapper searches two roots, highest priority first:
+
+1. `<config dir>/plugins` — user and flow-test drop-ins. Inserted at `sys.path[0]`, matching
+   Python's `sys.path.insert(0, get_user_config_dir() + "/plugins")`.
+2. each entry of **`$SR3RS_PYTHON_PLUGINS_DIR`** — `:`-separated directories that *contain* a
+   `sarracenia` package, e.g. a checkout of the Python sr3 tree on the branch you want to run.
+   Point it at the checkout root (`~/Sarracenia/sr3`), not at `.../sarracenia`.
+
+Entries are inserted ahead of site-packages, so a checkout beats an installed `sarracenia`. The
+current working directory is deliberately **not** searched, and neither is any path baked in at
+build time.
+
+**Seeding.** A root whose `sarracenia/` has no `__init__.py` is a *partial overlay*: as a namespace
+portion it would silently lose to any installed `sarracenia`, so its `.py` files are loaded into
+`sys.modules` by absolute path first. Roots that do ship `sarracenia/__init__.py` win by `sys.path`
+position and are **never** seeded — executing a whole checkout's modules up front runs upstream
+top-level code (measured: it starts a live `subscribe/flow_demo` against a real broker and never
+returns). Do not "simplify" this into a blanket walk over every `.py`.
+
+**Failure is fatal, but per flow.** `BaseFlow::new` returns `Result` and a plugin that will not load
+aborts that flow. Commands that build many flows in one process isolate it: `declare` logs the
+failure, continues with the remaining configs, then exits non-zero with a summary. `start` is
+isolated by construction, since it spawns one `run-instance` process per config per instance — note
+that `run-instance` has stderr on `/dev/null`, so `log_unbuildable_flow` mirrors the error into the
+per-instance log file. `post` takes exactly one configuration, like `foreground`; the paths to
+announce are `post_paths` the flow loops over, matching Python's `sarracenia.config.one_config`.
 
 ## v2 config conversion
 
