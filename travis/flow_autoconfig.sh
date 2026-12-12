@@ -138,7 +138,14 @@ done
 
 
 # Setup basic configs
-mkdir -p ~/.config/sarra ~/.config/sr3rs
+# ~/.config/sr3 is NOT optional: the C shim (libsr3shim) hardcodes
+# `~/.config/sr3/credentials` for its broker password lookup -- see
+# `sr3_cpost -h`. Without it the shim logs `No broker password found.` and
+# then SEGFAULTS inside the preloaded cp/ln, so posted_by_shim and
+# linked_by_shim stay empty and every shim test reads 0. It exists on dev
+# machines left over from a Python sr3 install, which is why this only bites
+# a fresh CI box.
+mkdir -p ~/.config/sarra ~/.config/sr3rs ~/.config/sr3
 
 cat > ~/.config/sarra/default.conf << EOF
 expire 7h
@@ -172,7 +179,10 @@ amqps://anonymous:anonymous@dd2.weather.gc.ca
 amqps://anonymous:anonymous@hpfx.collab.science.gc.ca
 ftp://anonymous:anonymous@localhost:2121/
 EOF
+# install into all three: sarra (v2/Python), sr3rs (this Rust build), and sr3
+# (the C shim's hardcoded lookup path).
 cp ~/.config/sarra/credentials.conf ~/.config/sr3rs
+cp ~/.config/sarra/credentials.conf ~/.config/sr3
 
 cat > ~/.config/sarra/admin.conf << EOF
 cluster localhost
