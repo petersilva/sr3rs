@@ -182,6 +182,50 @@ fn test_declared_env_last_wins_across_config_layers() {
     assert_eq!(config.declared_env.len(), 1);
 }
 
+#[test]
+fn test_global_default_inc_is_read_on_its_own() {
+    use tempfile::tempdir;
+
+    // The root level accepts default.inc as well as the historical default.conf, so the
+    // global default file can be spelled either way. Here only the preferred spelling is
+    // present, with no default.conf at all.
+    let dir = tempdir().unwrap();
+    std::fs::write(dir.path().join("admin.conf"), "declare env A=0\n").unwrap();
+    std::fs::write(dir.path().join("default.inc"), "declare env A=2\n").unwrap();
+
+    let mut config = Config::default();
+    config.load_global_defaults_in(dir.path());
+
+    assert_eq!(
+        config.declared_env.get("A").map(String::as_str),
+        Some("2"),
+        "root-level default.inc was not read"
+    );
+}
+
+#[test]
+fn test_global_default_inc_wins_over_default_conf() {
+    use tempfile::tempdir;
+
+    // Both spellings present. default.inc is read in the same slot as default.conf ( both
+    // after admin.conf, both before the component layer ) but last of the two, so a user
+    // who adds the preferred spelling sees it take effect rather than being silently
+    // shadowed by the legacy file.
+    let dir = tempdir().unwrap();
+    std::fs::write(dir.path().join("admin.conf"), "declare env A=0\n").unwrap();
+    std::fs::write(dir.path().join("default.conf"), "declare env A=1\n").unwrap();
+    std::fs::write(dir.path().join("default.inc"), "declare env A=2\n").unwrap();
+
+    let mut config = Config::default();
+    config.load_global_defaults_in(dir.path());
+
+    assert_eq!(
+        config.declared_env.get("A").map(String::as_str),
+        Some("2"),
+        "default.inc did not take precedence over default.conf"
+    );
+}
+
 /// Seed `dir` with the two global layers ( `admin.conf` -> A=0, `default.conf` -> A=1 )
 /// and build a `Config` through them and through `component`'s own default layer, all
 /// read from `dir` rather than from the user's real configuration directory.
@@ -202,7 +246,7 @@ fn config_through_component_layer(dir: &std::path::Path, component: &str) -> Con
     assert_eq!(config.declared_env.get("A").map(String::as_str), Some("1"), "default.conf layer");
 
     // The component layer, pointed at the tempdir so it cannot read -- or, worse, *create*
-    // -- <component>/default.conf under the real ~/.config/sr3rs.
+    // -- <component>/default.inc under the real ~/.config/sr3rs.
     config.component = component.to_string();
     config.host_dir = Some(dir.to_string_lossy().to_string());
     config.load_component_defaults_in(dir, component);

@@ -298,17 +298,26 @@ impl Config {
     pub fn new() -> Self {
         let mut cfg = Self::default();
         let config_dir = paths::get_user_config_dir();
-        
-        // Load admin.conf then default.conf as per SR3
-        for g in ["admin.conf", "default.conf"] {
+        cfg.load_global_defaults_in(&config_dir);
+        cfg
+    }
+
+    /// Read the root-level global defaults out of `config_dir` rather than the user's real
+    /// configuration directory, so that tests can exercise them hermetically.
+    ///
+    /// `default.inc` is the preferred spelling -- it matches the `<component>/default.inc`
+    /// include convention, and Python's documented `default.inc` -- but `default.conf` is
+    /// what sr3 historically used, so both are read. `.inc` is read last and therefore wins
+    /// where the two overlap.
+    fn load_global_defaults_in(&mut self, config_dir: &std::path::Path) {
+        for g in ["admin.conf", "default.conf", "default.inc"] {
             let path = config_dir.join(g);
             if path.exists() {
-                if let Err(e) = cfg.read_file(path.to_str().unwrap()) {
+                if let Err(e) = self.read_file(path.to_str().unwrap()) {
                     log::warn!("Failed to load global config {}: {}", path.display(), e);
                 }
             }
         }
-        cfg
     }
 
     pub fn load(&mut self, input_path: &str) -> Result<(), ConfigError> {
@@ -371,7 +380,7 @@ impl Config {
         self.parse_string(&content, path)
     }
 
-    fn get_component_default_conf_content(component: &str) -> Option<&'static str> {
+    fn get_component_default_inc_content(component: &str) -> Option<&'static str> {
         match component {
             "poll" => Some("# Component defaults for poll\nnodupe_ttl 7h\npermDefault 400\nsleep 5\nreject .*\\.tmp$\n"),
             "subscribe" => Some("# Component defaults for subscribe\ndownload on\nmirror off\n"),
@@ -385,29 +394,33 @@ impl Config {
         }
     }
 
-    fn ensure_and_load_component_default_conf(&mut self, component: &str) {
+    fn ensure_and_load_component_default(&mut self, component: &str) {
         let config_dir = paths::get_user_config_dir();
         self.load_component_defaults_in(&config_dir, component);
     }
 
-    /// Body of `ensure_and_load_component_default_conf`, with the configuration directory
-    /// passed in rather than looked up. Production always passes the user's real config
-    /// dir; tests pass a tempdir so that discovery can be exercised without reading (or
-    /// creating!) files under `~/.config/sr3rs`.
+    /// Body of `ensure_and_load_component_default`, with the configuration directory passed
+    /// in rather than looked up. Production always passes the user's real config dir; tests
+    /// pass a tempdir so that discovery can be exercised without reading (or creating!)
+    /// files under `~/.config/sr3rs`.
+    ///
+    /// The file is `default.inc`, matching Python's `<component>/default.inc` ( issue
+    /// #1196 ). It is created when absent, carrying the built-in defaults, so that a user
+    /// can edit it afterwards to override them.
     fn load_component_defaults_in(&mut self, config_dir: &std::path::Path, component: &str) {
         let comp_dir = config_dir.join(component);
-        let default_conf_path = comp_dir.join("default.conf");
+        let default_inc_path = comp_dir.join("default.inc");
 
-        if !default_conf_path.exists() {
-            if let Some(content) = Self::get_component_default_conf_content(component) {
+        if !default_inc_path.exists() {
+            if let Some(content) = Self::get_component_default_inc_content(component) {
                 let _ = std::fs::create_dir_all(&comp_dir);
-                let _ = std::fs::write(&default_conf_path, content);
+                let _ = std::fs::write(&default_inc_path, content);
             }
         }
 
-        if default_conf_path.exists() {
-            if let Err(e) = self.read_file(default_conf_path.to_str().unwrap()) {
-                log::warn!("Failed to load component default config {}: {}", default_conf_path.display(), e);
+        if default_inc_path.exists() {
+            if let Err(e) = self.read_file(default_inc_path.to_str().unwrap()) {
+                log::warn!("Failed to load component default config {}: {}", default_inc_path.display(), e);
             }
         }
     }
@@ -475,7 +488,7 @@ impl Config {
             _ => {}
         }
 
-        self.ensure_and_load_component_default_conf(component);
+        self.ensure_and_load_component_default(component);
     }
 
     pub fn parse_string(&mut self, content: &str, filename: &str) -> Result<(), ConfigError> {

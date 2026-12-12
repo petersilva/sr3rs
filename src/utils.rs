@@ -430,7 +430,12 @@ pub fn find_stray_processes() -> Vec<StrayProcess> {
 pub fn is_global_config(path_str: &str) -> bool {
     let path = std::path::Path::new(path_str);
     if let Some(filename) = path.file_name().and_then(|s| s.to_str()) {
-        return filename == "admin.conf" || filename == "default.conf" || filename == "credentials.conf";
+        // default.inc is the preferred spelling of the global default file, and is also
+        // what <component>/default.inc is called; neither is ever a flow configuration.
+        return filename == "admin.conf"
+            || filename == "default.conf"
+            || filename == "default.inc"
+            || filename == "credentials.conf";
     }
     false
 }
