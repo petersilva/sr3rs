@@ -19,7 +19,7 @@ After all the flows were passing, refactors are happenning:
    * with the above two taken care, or, can now work on github workflows.
 
 
-So this was developed mostly with Google Gemini, 
+So this was developed initially mostly with Google Gemini, 
 
    * Asked Gemini AI to start coding a rust version, where the forked basically happenned at at v3.02.00
    * Other than AI assistance it is still being developed in small, single purpose, well-explained commits.
@@ -29,6 +29,7 @@ So this was developed mostly with Google Gemini,
    * Gemini got expensive, so now trying out flint-1.1 with opencode.
    * Exhausted Free flint 1.1, 
    * switched to DeepSeek V4.1 free... it fixed everything in one shot?
+   * Switched to MiMo V2.6-Flash Free ... working great too.
 
 ## ToDo
 

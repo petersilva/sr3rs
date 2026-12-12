@@ -1,6 +1,6 @@
 # Sarracenia v3 (MetPX-Sr3rs)
 
-Sr3 in Rust, using AI.
+Sr3 in Rust, using various AI tools for many different parts of it.
 
 Status: This is a proof of concept for now.
 
