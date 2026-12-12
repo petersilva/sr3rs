@@ -56,13 +56,40 @@ else
     sudo add-apt-repository -y ppa:ssc-hpc-chp-spc/metpx
 fi
 
+# Ubuntu 26.04 GitHub runners set `APT::Architecture-Variants "amd64v3"`
+# system-wide (actions/runner-images#15409), so apt fetches
+# binary-amd64v3/Packages -- which this PPA publishes as 0 bytes. `apt update`
+# still exits 0, the index is simply empty, and metpx-* then fail with
+# "Unable to locate package". Pin THIS source to the baseline amd64 index,
+# which does contain all three packages. Other sources keep amd64v3.
+# Skipped on non-amd64 hosts so an ARM runner never gets x86 binaries.
+PPA_SRC="$(grep -rl 'ppa.launchpad.*net' /etc/apt/sources.list.d/ 2>/dev/null | head -1 || true)"
+if [ -n "${PPA_SRC}" ] && [ "$(dpkg --print-architecture)" = "amd64" ] && ! grep -q '^Architectures:' "${PPA_SRC}"; then
+    sudo sed -i '/^Types:/a Architectures: amd64' "${PPA_SRC}"
+    if grep -q '^Architectures: amd64' "${PPA_SRC}"; then
+        echo "Pinned ${PPA_SRC} to Architectures: amd64 (runner uses amd64v3 variant)"
+    else
+        # Not a deb822 file (no `Types:` line) -- the pin did not apply. Say so
+        # rather than pretend it worked; the diagnostic below shows the format.
+        echo "WARNING: could not pin ${PPA_SRC} to amd64 (unexpected format)"
+        cat "${PPA_SRC}"
+    fi
+fi
+
 sudo apt update
 # Diagnose the metpx packages BEFORE the upgrade buries this in thousands of
 # lines. If the PPA source entry is absent here, `add-apt-repository` reported
 # success without apt ever seeing it, and the install below cannot succeed.
 echo "=== metpx PPA diagnostic ==="
+echo "--- runner apt architecture config:"
+# `grep -i Architecture` alone matches every Acquire::IndexTargets line too
+# (~6 lines of noise); the variant setting is what we actually need to see.
+apt-config dump 2>/dev/null | grep -iE 'variant|^APT::Architecture' || echo "(none)"
 echo "--- source entries mentioning peter-bsqt:"
-grep -rh 'peter-bsqt' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || echo "NONE FOUND (repo not configured)"
+# -B2: the pin inserts `Architectures:` after `Types:`, which sits TWO lines
+# ABOVE the URIs line that contains 'peter-bsqt' -- so context above is what
+# proves the pin actually landed in the file.
+grep -rh -B2 -A1 'peter-bsqt' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || echo "NONE FOUND (repo not configured)"
 echo "--- apt-cache policy metpx-sr3c:"
 apt-cache policy metpx-sr3c || true
 echo "--- apt-cache search metpx:"
