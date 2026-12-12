@@ -63,7 +63,14 @@ fi
 # "Unable to locate package". Pin THIS source to the baseline amd64 index,
 # which does contain all three packages. Other sources keep amd64v3.
 # Skipped on non-amd64 hosts so an ARM runner never gets x86 binaries.
-PPA_SRC="$(grep -rl 'ppa.launchpad.*net' /etc/apt/sources.list.d/ 2>/dev/null | head -1 || true)"
+PPA_SRC="$(grep -rl 'ppa.launchpad.*net' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | head -1 || true)"
+if [ -z "${PPA_SRC}" ]; then
+    # Search both locations: if the entry lives in /etc/apt/sources.list and we
+    # only looked in sources.list.d, the guard below would fail on the empty
+    # test and the pin would be skipped SILENTLY -- no warning, no sign it
+    # never ran. Say it out loud instead.
+    echo "WARNING: PPA source entry not found; amd64 pin NOT applied"
+fi
 if [ -n "${PPA_SRC}" ] && [ "$(dpkg --print-architecture)" = "amd64" ] && ! grep -q '^Architectures:' "${PPA_SRC}"; then
     sudo sed -i '/^Types:/a Architectures: amd64' "${PPA_SRC}"
     if grep -q '^Architectures: amd64' "${PPA_SRC}"; then
@@ -182,7 +189,11 @@ echo
 check_wsl=$(ps --no-headers -o comm 1)
 
 # Manage RabbitMQ
-if [[ $(($check_wsl == "init" )) ]]; then
+# NB: this was `$(($check_wsl == "init" ))` -- ARITHMETIC expansion, which
+# evaluates both operands as unset variable names (0 == 0), so it was always
+# true regardless of $check_wsl, and `set -u` then aborted on `systemd: unbound
+# variable`.  Compare the process name as a string instead.
+if [[ "$check_wsl" == "init" ]]; then
 	sudo service rabbitmq-server restart
 else
 	sudo systemctl restart rabbitmq-server
@@ -197,7 +208,13 @@ for USER_NAME in "bunnymaster" "tsource" "tsub" "tfeed" "anonymous"; do
 sudo rabbitmqctl delete_user ${USER_NAME} || true
 done
 
+# `set -x` was resumed above, so this command would print the generated
+# password into the job log. xtrace does not print heredoc bodies (that is
+# why the credentials file above is safe) but it DOES print a password that
+# appears as a command argument -- silence it here.
+set +x
 sudo rabbitmqctl add_user bunnymaster ${ADMIN_PASSWORD}
+set -x
 sudo rabbitmqctl set_permissions bunnymaster ".*" ".*" ".*"
 sudo rabbitmqctl set_user_tags bunnymaster administrator
 
@@ -211,7 +228,11 @@ for p in $HOME/.local/bin /usr/local/bin; do
 done
 
 
-if [[ $(($check_wsl == "init" )) ]]; then
+# NB: this was `$(($check_wsl == "init" ))` -- ARITHMETIC expansion, which
+# evaluates both operands as unset variable names (0 == 0), so it was always
+# true regardless of $check_wsl, and `set -u` then aborted on `systemd: unbound
+# variable`.  Compare the process name as a string instead.
+if [[ "$check_wsl" == "init" ]]; then
 	sudo service rabbitmq-server restart
 else 
 	sudo systemctl restart rabbitmq-server

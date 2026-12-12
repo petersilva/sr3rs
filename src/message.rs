@@ -89,8 +89,9 @@ fn is_deferred_key(key: &str) -> bool {
 impl Message {
     /// Put the `fields` / `delete_on_post` split back after a JSON round trip.
     ///
-    /// See [`DEFERRED_KEYS`].  Safe to call on a message that never left
-    /// memory: the maps are then already correct and this is a no-op.
+    /// Reverses the split described on `DEFERRED_KEYS`.  Safe to call on a
+    /// message that never left memory: the maps are then already correct and
+    /// this is a no-op.
     pub fn restore_deferred_fields(&mut self) {
         let stale: Vec<String> = self
             .fields
