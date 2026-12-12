@@ -9,6 +9,29 @@ set -euo pipefail
 PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -x
 
+# apt's progress output runs to thousands of lines and buries everything worth
+# reading. Run it quietly, but never silently: on success print one line, on
+# failure surface the tail of the log and exit with apt's own status, so
+# `set -e` still stops the script AND we can see why.
+#
+# Logs go to the artifact directory, not /tmp, so they survive in
+# cache_sr3rs.tar.gz even when this step is the one that fails.
+apt_run() {
+    local tag="$1"; shift
+    local dir="${HOME}/.cache/sr3rs"
+    local log="${dir}/apt_${tag}.log"
+    mkdir -p "${dir}"
+    if "$@" >"$log" 2>&1; then
+        echo "OK: $* (full output: $log)"
+    else
+        local rc=$?
+        echo "FAILED (rc=$rc): $*"
+        echo "--- last 60 lines of $log ---"
+        tail -60 "$log"
+        exit "$rc"
+    fi
+}
+
 # Flow Test Autoconfig
 #
 # Script not meant to be run on personal machines (may break some configs)
@@ -34,10 +57,27 @@ else
 fi
 
 sudo apt update
-sudo apt -y upgrade --no-install-recommends
-sudo apt -y install --no-install-recommends python3-pyftpdlib erlang-nox erlang-diameter erlang-eldap findutils \
+# Diagnose the metpx packages BEFORE the upgrade buries this in thousands of
+# lines. If the PPA source entry is absent here, `add-apt-repository` reported
+# success without apt ever seeing it, and the install below cannot succeed.
+echo "=== metpx PPA diagnostic ==="
+echo "--- source entries mentioning peter-bsqt:"
+grep -rh 'peter-bsqt' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || echo "NONE FOUND (repo not configured)"
+echo "--- apt-cache policy metpx-sr3c:"
+apt-cache policy metpx-sr3c || true
+echo "--- apt-cache search metpx:"
+apt-cache search metpx 2>/dev/null || true
+echo "=== end metpx PPA diagnostic ==="
+
+apt_run upgrade sudo apt -y upgrade --no-install-recommends
+apt_run deps sudo apt -y install --no-install-recommends python3-pyftpdlib erlang-nox erlang-diameter erlang-eldap findutils \
                     git librabbitmq4 net-tools openssh-client openssh-server python3-pip \
                     rabbitmq-server xattr wget ncftp
+
+# NB: the metpx install below is deliberately NOT quieted -- it is the command
+# we are diagnosing, its output is short, and hiding it would defeat the probe
+# two blocks above.
+
 sudo apt -y install --no-install-recommends metpx-libsr3c metpx-libsr3c-dev metpx-sr3c
 
  

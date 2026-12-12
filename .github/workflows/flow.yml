@@ -78,8 +78,16 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          killall flow_post.sh
-          sr3rs stop --dangerWillRobinson=1
+          # Both of these fail when the job died before anything started:
+          # killall returns 1 for "no process found", and under the default
+          # `bash -e` that aborts the whole block -- so mkdir/cd/tar never run
+          # and the artifact (including the apt logs) is silently lost.
+          killall flow_post.sh 2>/dev/null || true
+          sr3rs stop --dangerWillRobinson=1 || true
+          # mkdir first: if an early step (e.g. Install dependencies) failed,
+          # no test ever ran, this dir would not exist, and cd would abort the
+          # step -- losing the apt logs that explain the failure.
+          mkdir -p ${HOME}/.cache/sr3rs
           cd ${HOME}/.cache/sr3rs/
           tar -czf ${HOME}/cache_sr3rs.tar.gz *
       
