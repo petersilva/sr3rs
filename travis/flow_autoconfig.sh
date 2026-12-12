@@ -24,13 +24,13 @@ if [ "${VERSION_ID}" \> "24.04" ]; then
 else
     sudo add-apt-repository -y ppa:ssc-hpc-chp-spc/metpx
 fi
-sudo apt -y install --no-install-recommends metpx-libsr3c metpx-libsr3c-dev metpx-sr3c
 
 sudo apt update
 sudo apt -y upgrade --no-install-recommends
 sudo apt -y install --no-install-recommends python3-pyftpdlib erlang-nox erlang-diameter erlang-eldap findutils \
                     git librabbitmq4 net-tools openssh-client openssh-server python3-pip \
                     rabbitmq-server xattr wget ncftp
+sudo apt -y install --no-install-recommends metpx-libsr3c metpx-libsr3c-dev metpx-sr3c
 
  
 # The dependencies that are installed using apt are only available to system default Python versions (e.g. Python 3.8 on Ubuntu 20.04)
