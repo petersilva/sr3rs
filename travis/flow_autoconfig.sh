@@ -71,7 +71,16 @@ if [ -z "${PPA_SRC}" ]; then
     # never ran. Say it out loud instead.
     echo "WARNING: PPA source entry not found; amd64 pin NOT applied"
 fi
-if [ -n "${PPA_SRC}" ] && [ "$(dpkg --print-architecture)" = "amd64" ] && ! grep -q '^Architectures:' "${PPA_SRC}"; then
+# Only intervene where the variant is actually configured. ubuntu-26.04
+# runners set it (that is the bug); ubuntu-24.04 runners do not, and there the
+# native arch is already amd64, so the pin would be a pointless edit to a
+# source we have not otherwise validated. Detect rather than assume.
+HAVE_VARIANTS=0
+if apt-config dump 2>/dev/null | grep -q 'Architecture-Variants'; then
+    HAVE_VARIANTS=1
+fi
+if [ -n "${PPA_SRC}" ] && [ "$(dpkg --print-architecture)" = "amd64" ] \
+        && [ "${HAVE_VARIANTS}" = "1" ] && ! grep -q '^Architectures:' "${PPA_SRC}"; then
     sudo sed -i '/^Types:/a Architectures: amd64' "${PPA_SRC}"
     if grep -q '^Architectures: amd64' "${PPA_SRC}"; then
         echo "Pinned ${PPA_SRC} to Architectures: amd64 (runner uses amd64v3 variant)"
@@ -92,18 +101,25 @@ echo "--- runner apt architecture config:"
 # `grep -i Architecture` alone matches every Acquire::IndexTargets line too
 # (~6 lines of noise); the variant setting is what we actually need to see.
 apt-config dump 2>/dev/null | grep -iE 'variant|^APT::Architecture' || echo "(none)"
-echo "--- source entries mentioning peter-bsqt:"
+echo "--- metpx PPA source entry:"
+# Match `ppa.launchpad`, not `peter-bsqt`: 26.04 uses peter-bsqt/ppa but
+# 24.04 uses ssc-hpc-chp-spc/metpx, and grepping for the wrong one would print
+# a misleading "NONE FOUND (repo not configured)" on a perfectly good 24.04 box.
 # -B2: the pin inserts `Architectures:` after `Types:`, which sits TWO lines
-# ABOVE the URIs line that contains 'peter-bsqt' -- so context above is what
-# proves the pin actually landed in the file.
-grep -rh -B2 -A1 'peter-bsqt' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || echo "NONE FOUND (repo not configured)"
+# ABOVE the URIs line -- so context above is what proves the pin landed.
+grep -rh -B2 -A1 'ppa.launchpad' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || echo "NONE FOUND (repo not configured)"
 echo "--- apt-cache policy metpx-sr3c:"
 apt-cache policy metpx-sr3c || true
 echo "--- apt-cache search metpx:"
 apt-cache search metpx 2>/dev/null || true
 echo "=== end metpx PPA diagnostic ==="
 
-apt_run upgrade sudo apt -y upgrade --no-install-recommends
+## NB: no blanket `apt -y upgrade` here. It touched 206 packages (42 of them
+# irrelevant to these tests: firefox, php8.5, apache2, mysql, kubectl...) and
+# restarted ssh/systemd-journald mid-setup. It is NOT needed for correctness:
+# `apt install` below resolves its own dependencies and will pull a newer
+# version of anything a requested package actually requires -- see how
+# librabbitmq-dev was auto-pulled for metpx-sr3c without being requested.
 apt_run deps sudo apt -y install --no-install-recommends python3-pyftpdlib erlang-nox erlang-diameter erlang-eldap findutils \
                     git librabbitmq4 net-tools openssh-client openssh-server python3-pip \
                     rabbitmq-server xattr wget ncftp
