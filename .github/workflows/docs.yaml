@@ -1,8 +1,10 @@
 name: Publish Rust docs
 
+# Deliberately NOT triggered on push. The docs barely change, so rebuilding
+# and redeploying Pages on every commit is pure noise. Trigger this by hand
+# (Actions -> Publish Rust docs -> Run workflow) when there is an update
+# worth publishing.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

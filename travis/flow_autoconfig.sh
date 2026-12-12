@@ -75,10 +75,19 @@ fi
 # runners set it (that is the bug); ubuntu-24.04 runners do not, and there the
 # native arch is already amd64, so the pin would be a pointless edit to a
 # source we have not otherwise validated. Detect rather than assume.
+# NB: this must NOT be `apt-config dump | grep -q`. Under `set -o pipefail`
+# (line 3), grep -q exits at the FIRST match and closes the pipe, so
+# apt-config dies of SIGPIPE and the pipeline reports 141 -- treated as
+# failure even though the key IS present. That silently set HAVE_VARIANTS=0
+# on 26.04, skipped the pin, and broke the metpx install. Same trap is
+# documented at the `pip3 list` loop further down. Capture first, then test
+# the string in pure bash: no pipe, no subprocess, no race.
 HAVE_VARIANTS=0
-if apt-config dump 2>/dev/null | grep -q 'Architecture-Variants'; then
+APT_CFG="$(apt-config dump 2>/dev/null || true)"
+if [[ "${APT_CFG}" == *Architecture-Variants* ]]; then
     HAVE_VARIANTS=1
 fi
+echo "--- HAVE_VARIANTS=${HAVE_VARIANTS} (amd64 pin is gated on this)"
 if [ -n "${PPA_SRC}" ] && [ "$(dpkg --print-architecture)" = "amd64" ] \
         && [ "${HAVE_VARIANTS}" = "1" ] && ! grep -q '^Architectures:' "${PPA_SRC}"; then
     sudo sed -i '/^Types:/a Architectures: amd64' "${PPA_SRC}"
@@ -169,7 +178,15 @@ declare env FLOWBROKER=localhost
 declare env SFTPUSER=${USER}
 declare env TESTDOCROOT=${HOME}/sarra_devdocroot
 declare env SR3RS_PYTHON_PLUGINS_DIR=${HOME}/sr3
-declare env MQP=amqp
+# MQP comes from the job env (flow.yml: matrix.mqp), defaulting to amqp.
+# NB: this heredoc is UNQUOTED, so the shell expands the value right here.
+# The default keeps the script safe under set -u when run outside the
+# workflow. Do NOT put backticks or command substitution in this block --
+# they would be executed during expansion.
+# Replaces the old hardcoded MQP=amqp plus a post-hoc sed in the mosquitto
+# script, which only ever corrected sr3rs and left sarra on amqp -- two
+# components, different brokers, same test.
+declare env MQP=${MQP:-amqp}
 declare env several=3
 logEvents after_accept,after_work,on_housekeeping,post,after_post
 EOF

@@ -29,12 +29,28 @@ jobs:
       # Don't cancel the entire matrix when one job fails
       fail-fast: false
       matrix:
+       # NB: no_mirror and partitioned_flow are excluded ON PURPOSE -- their flow_* scripts in
+       # sr_insects have never been ported to sr3rs and are still Python-era. Enabling them here
+       # yields failures that are unported harness, not sr3rs regressions. Do not uncomment them
+       # to "complete" the matrix.
        #which_test: [ static_flow, no_mirror, flakey_broker, dynamic_flow, restart_server, partitioned_flow ]
        #which_test: [ static_flow, flakey_broker, dynamic_flow, restart_server ]
        which_test: [ static_flow ]
        osver: [ "ubuntu-26.04", "ubuntu-24.04" ]
+       # Run OPTION: which protocol the ${MQP}:// configs use. Widen to
+       # [ amqp, mqtt ] to exercise both. Deliberately independent of whether
+       # mosquitto is installed -- see the "Install MQTT broker" step below.
+       mqp: [ amqp ]
 
     runs-on: ${{ matrix.osver }}
+
+    # MQP selects the protocol for every ${MQP}:// config in the flow. It is a
+    # property of the RUN, not of the broker: a test may run MQP=amqp and still
+    # need mosquitto, because multi_static_flow hardcodes mqtt:// on purpose.
+    # flow_autoconfig.sh reads this and writes `declare env MQP=...` into
+    # default.conf -- no post-hoc sed of an already-written file.
+    env:
+      MQP: ${{ matrix.mqp || 'amqp' }}
   
     name: ${{ matrix.which_test }} on ${{ matrix.osver }}
     timeout-minutes: 40
@@ -49,7 +65,27 @@ jobs:
           travis/add_sr3rs.sh
           travis/flow_autoconfig.sh
           travis/ssh_localhost.sh
-         
+
+      # Two INDEPENDENT conditions decide whether mosquitto is installed:
+      #   1. matrix.mqp == 'mqtt'     -> the ${MQP}:// configs will use MQTT
+      #   2. matrix.always_needs_mqtt -> the test hardcodes mqtt:// anyway
+      # Only multi_static_flow qualifies for (2). Every other test needs no
+      # second broker while mqp is amqp, so those jobs skip this step entirely.
+      #
+      # `always_needs_mqtt` comes from an `include` entry which MUST match a
+      # which_test already in the matrix -- otherwise GitHub Actions builds a
+      # NEW job from it with no osver and the run errors out. Add it at the
+      # same time as the test itself:
+      #     include:
+      #       - which_test: multi_static_flow
+      #         always_needs_mqtt: true
+      #
+      # Runs after flow_autoconfig.sh because it reads credentials.conf, and
+      # flow_autoconfig.sh is what wrote MQP into default.conf.
+      - name: Install MQTT broker (mosquitto)
+        if: ${{ matrix.mqp == 'mqtt' || matrix.always_needs_mqtt == true }}
+        run: travis/flow_autoconfig_add_mosquitto.sh
+        
       - name: Setup ${{ matrix.which_test }} test.
         run: |
           cd ${HOME}; pwd; ls ; 

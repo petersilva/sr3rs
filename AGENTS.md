@@ -98,8 +98,12 @@ servers and a shared docroot.
 - `flow_check.sh` only reads logs and is safe to re-run after a setup; `flow_cleanup.sh` resets state.
   A full setup can take ~10 minutes (e.g. `flakey_broker`).
 - Keep the baseline `~/.config/sr3rs/admin.conf` and `credentials.conf` when installing test configs.
-- CI (`.github/workflows/flow.yml`) runs `static_flow`, `no_mirror`, `flakey_broker`, `dynamic_flow`,
-  `restart_server`, `partitioned_flow` on Ubuntu 22.04/24.04.
+- CI (`.github/workflows/flow.yml`) is a `which_test` × `osver` matrix, currently on `ubuntu-26.04`
+  and `ubuntu-24.04`. Tests whose `flow_*` scripts have been ported to sr3rs: `static_flow`,
+  `flakey_broker`, `dynamic_flow`, `restart_server`.
+  **`no_mirror` and `partitioned_flow` have never been run against sr3rs** -- their `flow_*` scripts
+  are still Python-era, so they are excluded on purpose. A failure there means *unported harness*,
+  not an sr3rs regression. Do not "fix" CI by enabling them.
 - `travis/flow_autoconfig.sh` installs system packages, adds a PPA, and reconfigures services. It is
   meant for disposable CI/VM images, not a personal machine; do not run it casually.
 

@@ -11,20 +11,51 @@
 sudo apt -y install mosquitto mosquitto-clients
 
 # Setup basic configs
-mkdir -p ~/.config/sr3
+mkdir -p ~/.config/sr3 ~/.config/sr3rs
 
-sed -i 's/MQP=amqp/MQP=mqtt/' ~/.config/sr3/default.conf
+# NB: MQP is deliberately NOT touched here. It is a RUN option, set by
+# flow.yml (matrix.mqp -> env.MQP) and written into default.conf by
+# flow_autoconfig.sh BEFORE this script runs. This script only decides whether
+# the MQTT BROKER gets installed -- a separate condition, because
+# multi_static_flow hardcodes mqtt:// and needs mosquitto even when MQP=amqp.
+#
+# It used to `sed -i 's/MQP=amqp/MQP=mqtt/' ~/.config/sr3/default.conf`, a
+# file flow_autoconfig.sh never creates. With no `set -e` that failed silently,
+# MQP stayed "amqp", every ${MQP}:// config kept talking AMQP, and the
+# mqtt-labelled tests passed with no MQTT broker installed at all.
 
-ADMIN_PASSWORD="`grep -e 'amqp://bunnymaster:.*@localhost' ~/.config/sr3/credentials.conf | head -1 | sed 's+amqp:\/\/bunnymaster:++;s+@localhost.*$++'`"
-OTHER_PASSWORD="`grep -e 'amqp://tsource:.*@localhost' ~/.config/sr3/credentials.conf | head -1 | sed 's+amqp:\/\/tsource:++;s+@localhost.*$++'`"
+# Passwords come from whichever credentials file exists: flow_autoconfig.sh
+# now writes ~/.config/sr3/credentials.conf, but don't assume it.
+CRED_SRC=~/.config/sr3/credentials.conf
+[ -f "${CRED_SRC}" ] || CRED_SRC=~/.config/sr3rs/credentials.conf
+ADMIN_PASSWORD="`grep -e 'amqp://bunnymaster:.*@localhost' "${CRED_SRC}" 2>/dev/null | head -1 | sed 's+amqp:\/\/bunnymaster:++;s+@localhost.*$++'`"
+OTHER_PASSWORD="`grep -e 'amqp://tsource:.*@localhost' "${CRED_SRC}" 2>/dev/null | head -1 | sed 's+amqp:\/\/tsource:++;s+@localhost.*$++'`"
 
-cat >> ~/.config/sr3/credentials.conf << EOF
+# An empty password would otherwise be written verbatim, and mosquitto would
+# then reject every connection with no hint as to why. Fail here instead.
+if [ -z "${ADMIN_PASSWORD}" ] || [ -z "${OTHER_PASSWORD}" ]; then
+    echo "FATAL: could not read broker passwords from ${CRED_SRC}"
+    exit 1
+fi
+
+# sr3rs resolves credentials via get_user_config_dir() == ~/.config/sr3rs, NOT
+# ~/.config/sr3. Writing mqtt entries only to ~/.config/sr3 means sr3rs cannot
+# authenticate to mosquitto. Land them in both.
+for DEST in ~/.config/sr3/credentials.conf ~/.config/sr3rs/credentials.conf; do
+    [ -f "${DEST}" ] || continue
+    if grep -q '^mqtt://' "${DEST}"; then
+        echo "mqtt credentials already present in ${DEST}"
+    else
+        cat >> "${DEST}" << EOF
 mqtt://bunnymaster:${ADMIN_PASSWORD}@localhost/
 mqtt://tsource:${OTHER_PASSWORD}@localhost/
 mqtt://tsub:${OTHER_PASSWORD}@localhost/
 mqtt://tfeed:${OTHER_PASSWORD}@localhost/
 mqtt://anonymous:${OTHER_PASSWORD}@localhost/
 EOF
+        echo "appended mqtt credentials to ${DEST}"
+    fi
+done
 
 echo
 
@@ -75,7 +106,11 @@ sudo mv /tmp/sarra.conf /etc/mosquitto/conf.d
 
 
 
-if [[ $(($check_wsl == "init" )) ]]; then
+# NB: `$(($check_wsl == "init" ))` is ARITHMETIC expansion, not a string
+# comparison. It evaluates both operands as unset variables (0 == 0) and is
+# therefore ALWAYS true, so `systemctl restart` was unreachable and only the
+# `service` path ever ran. Same bug was fixed in flow_autoconfig.sh.
+if [[ "$check_wsl" == "init" ]]; then
 	sudo service mosquitto restart
 else
 	sudo systemctl restart mosquitto
