@@ -387,6 +387,14 @@ impl Config {
 
     fn ensure_and_load_component_default_conf(&mut self, component: &str) {
         let config_dir = paths::get_user_config_dir();
+        self.load_component_defaults_in(&config_dir, component);
+    }
+
+    /// Body of `ensure_and_load_component_default_conf`, with the configuration directory
+    /// passed in rather than looked up. Production always passes the user's real config
+    /// dir; tests pass a tempdir so that discovery can be exercised without reading (or
+    /// creating!) files under `~/.config/sr3rs`.
+    fn load_component_defaults_in(&mut self, config_dir: &std::path::Path, component: &str) {
         let comp_dir = config_dir.join(component);
         let default_conf_path = comp_dir.join("default.conf");
 

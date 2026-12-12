@@ -47,7 +47,9 @@ Most modules are `#[cfg(not(target_arch = "wasm32"))]`. Only `message`, `postfor
 - `declare env` is stored per configuration in `Config::declared_env` and applied in
   `BaseFlow::new`, never while parsing. Python does the same (it applies `env_declared` in
   `Instance.start()`, just before `Flow.factory()`): applying at parse time would leak one
-  config's environment into every other config parsed in the same process.
+  config's environment into every other config parsed in the same process. Python had this
+  same bug via `copy.deepcopy(os.environ)` still being an `os._Environ`; see
+  MetPX/sarracenia#1703, fixed by PR #1711.
 - A second `broker` line binds the previous one with the default topic when no
   `subtopic`/`topic` resolved it (`Config::broker_unresolved`), rather than discarding it.
   This is a deliberate divergence from Python, whose `broker` setter overwrites and silently

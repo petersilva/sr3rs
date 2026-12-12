@@ -113,6 +113,226 @@ fn test_declared_env_is_applied_when_the_flow_is_built() {
 }
 
 #[test]
+fn test_declared_env_does_not_leak_into_another_config() {
+    // Regression test for the exact report in MetPX/sarracenia#1703: a `declare env` in
+    // one configuration ended up in a second configuration's environment, because the
+    // value was written to the process environment while parsing. Python fixed its copy
+    // of this in PR #1711 by storing the value and applying it at instance start instead.
+    let mut a = Config::default();
+    a.parse_string("declare env SR3RS_TEST_LEAK=from_a", "a.conf").unwrap();
+
+    // A second config parsed in the same process must not inherit A's declaration...
+    let mut b = Config::default();
+    b.parse_string("exchange xpublic", "b.conf").unwrap();
+    assert!(b.declared_env.is_empty());
+
+    // ...nor see it in the process environment...
+    assert!(std::env::var("SR3RS_TEST_LEAK").is_err());
+
+    // ...nor have it applied when B's own flow is built.
+    let _flow_b = crate::flow::BaseFlow::new(b).unwrap();
+    assert!(std::env::var("SR3RS_TEST_LEAK").is_err());
+
+    // Building A's flow applies A's value, and only A's.
+    let _flow_a = crate::flow::BaseFlow::new(a).unwrap();
+    assert_eq!(std::env::var("SR3RS_TEST_LEAK").unwrap(), "from_a");
+
+    std::env::remove_var("SR3RS_TEST_LEAK");
+}
+
+#[test]
+fn test_declared_env_last_wins_across_config_layers() {
+    use tempfile::tempdir;
+
+    // Precedence when the same variable is declared at several levels, matching Python's
+    // documented order ( sr3.1.rst ):
+    //   default.conf -> admin.conf -> <component>/default.inc -> <component>/<config>.conf
+    // Each layer overrides the one before it, so the config file's own declaration wins.
+    //
+    // The component layer is read here explicitly to test precedence in isolation.
+    // Whether sr3rs *discovers* <component>/default.inc is a separate question, covered by
+    // test_component_default_inc_is_discovered.
+    let dir = tempdir().unwrap();
+    let sub = dir.path().join("subscribe");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    let layers = [
+        (dir.path().join("admin.conf"), "0"),
+        (dir.path().join("default.conf"), "1"),
+        (sub.join("default.inc"), "2"),
+        (sub.join("hoho.conf"), "3"),
+    ];
+
+    let mut config = Config::default();
+    for (path, value) in &layers {
+        std::fs::write(path, format!("declare env A={}\n", value)).unwrap();
+        config.read_file(path.to_str().unwrap()).unwrap();
+
+        // Assert after every layer, not just at the end: if a middle layer stopped
+        // taking effect the final value would still be "3" and hide the regression.
+        assert_eq!(
+            config.declared_env.get("A").map(String::as_str),
+            Some(*value),
+            "wrong value after reading {}",
+            path.display()
+        );
+    }
+
+    // Nothing else should have been declared along the way.
+    assert_eq!(config.declared_env.len(), 1);
+}
+
+/// Seed `dir` with the two global layers ( `admin.conf` -> A=0, `default.conf` -> A=1 )
+/// and build a `Config` through them and through `component`'s own default layer, all
+/// read from `dir` rather than from the user's real configuration directory.
+///
+/// Asserts after each global layer so a broken layer is pin-pointed instead of surfacing
+/// as a wrong final value. The component layer's effect is left for the caller to assert,
+/// since that is what these tests are actually about.
+fn config_through_component_layer(dir: &std::path::Path, component: &str) -> Config {
+    std::fs::write(dir.join("admin.conf"), "declare env A=0\n").unwrap();
+    std::fs::write(dir.join("default.conf"), "declare env A=1\n").unwrap();
+
+    let mut config = Config::default();
+
+    config.read_file(dir.join("admin.conf").to_str().unwrap()).unwrap();
+    assert_eq!(config.declared_env.get("A").map(String::as_str), Some("0"), "admin.conf layer");
+
+    config.read_file(dir.join("default.conf").to_str().unwrap()).unwrap();
+    assert_eq!(config.declared_env.get("A").map(String::as_str), Some("1"), "default.conf layer");
+
+    // The component layer, pointed at the tempdir so it cannot read -- or, worse, *create*
+    // -- <component>/default.conf under the real ~/.config/sr3rs.
+    config.component = component.to_string();
+    config.host_dir = Some(dir.to_string_lossy().to_string());
+    config.load_component_defaults_in(dir, component);
+
+    config
+}
+
+#[test]
+fn test_component_default_inc_is_discovered() {
+    use tempfile::tempdir;
+
+    // Python reads <component>/default.inc as the layer between the global defaults and
+    // the configuration file itself ( issue #1196, documented in sr3.1.rst and
+    // UPGRADING.rst ). sr3rs has historically read <component>/default.conf instead, so a
+    // Python-style default.inc was silently ignored -- and Python ignores sr3rs's file in
+    // turn. Verified against CPython's own one_config(): with a component default.conf the
+    // resulting env_declared had 3 entries, with default.inc it had 4.
+    let dir = tempdir().unwrap();
+    let sub = dir.path().join("subscribe");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    std::fs::write(sub.join("default.inc"), "declare env A=2\n").unwrap();
+    std::fs::write(sub.join("hoho.conf"), "declare env A=3\n").unwrap();
+
+    let mut config = config_through_component_layer(dir.path(), "subscribe");
+    assert_eq!(
+        config.declared_env.get("A").map(String::as_str),
+        Some("2"),
+        "<component>/default.inc was not read"
+    );
+
+    // The configuration file still overrides the component layer.
+    config.load(sub.join("hoho.conf").to_str().unwrap()).unwrap();
+    assert_eq!(config.declared_env.get("A").map(String::as_str), Some("3"));
+}
+
+#[test]
+fn test_component_default_reaches_every_config_in_the_component() {
+    use tempfile::tempdir;
+
+    // A second configuration in the same component that declares nothing of its own must
+    // still inherit the component layer. A=2 comes from subscribe/default.inc alone.
+    //
+    // This is the clean end-to-end proof that discovery works: hoho.conf redeclares A=3,
+    // so it would show the same value even if the component layer were never read.
+    let dir = tempdir().unwrap();
+    let sub = dir.path().join("subscribe");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    std::fs::write(sub.join("default.inc"), "declare env A=2\n").unwrap();
+    std::fs::write(sub.join("other1.conf"), "# declares nothing about A\n").unwrap();
+
+    let mut config = config_through_component_layer(dir.path(), "subscribe");
+    config.load(sub.join("other1.conf").to_str().unwrap()).unwrap();
+
+    assert_eq!(
+        config.declared_env.get("A").map(String::as_str),
+        Some("2"),
+        "config declaring nothing of its own did not inherit the component layer"
+    );
+}
+
+#[test]
+fn test_component_default_does_not_leak_across_components() {
+    use tempfile::tempdir;
+
+    // shovel has no component layer declaring A, so a configuration there falls back to
+    // the global default.conf ( A=1 ) rather than picking up another component's
+    // declaration. Guards against component defaults ever being shared or cached across
+    // components instead of being read per-component.
+    let dir = tempdir().unwrap();
+    let shov = dir.path().join("shovel");
+    std::fs::create_dir_all(&shov).unwrap();
+
+    // subscribe does declare A, in the same directory tree, and must not bleed into shovel.
+    std::fs::create_dir_all(dir.path().join("subscribe")).unwrap();
+    std::fs::write(dir.path().join("subscribe").join("default.inc"), "declare env A=2\n").unwrap();
+
+    std::fs::write(shov.join("spade.conf"), "# declares nothing about A\n").unwrap();
+
+    let mut config = config_through_component_layer(dir.path(), "shovel");
+    config.load(shov.join("spade.conf").to_str().unwrap()).unwrap();
+
+    assert_eq!(
+        config.declared_env.get("A").map(String::as_str),
+        Some("1"),
+        "shovel did not fall back to the global default; another component's layer leaked in"
+    );
+}
+
+#[test]
+fn test_declared_env_is_not_cleared_by_load() {
+    use tempfile::tempdir;
+
+    // load() resets subscriptions and publishers before reading the config file.
+    // declared_env must not be reset along with them, or the config would silently
+    // lose every layer it inherits from admin/default/component defaults.
+    //
+    // The config file deliberately declares a *different* variable. If it redeclared A,
+    // a premature clear would be invisible: reading the file would put A straight back.
+    let dir = tempdir().unwrap();
+    let sub = dir.path().join("subscribe");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    std::fs::write(dir.path().join("default.conf"), "declare env A=1\n").unwrap();
+    std::fs::write(sub.join("default.conf"), "declare env A=2\n").unwrap();
+    let config_path = sub.join("hoho.conf");
+    std::fs::write(&config_path, "declare env B=9\n").unwrap();
+
+    let mut config = Config::default();
+    config.read_file(dir.path().join("default.conf").to_str().unwrap()).unwrap();
+    config.read_file(sub.join("default.conf").to_str().unwrap()).unwrap();
+    assert_eq!(config.declared_env.get("A").map(String::as_str), Some("2"));
+
+    // Skip apply_component_defaults: with an empty component, load() would call it and
+    // that reads the real user config dir, making this test depend on whatever happens
+    // to be in ~/.config/sr3rs. Setting the component directly also keeps load() from
+    // re-detecting it from the path.
+    config.component = "subscribe".to_string();
+
+    config.load(config_path.to_str().unwrap()).unwrap();
+
+    // A came from a layer load() never reads -- it must survive the reload.
+    assert_eq!(config.declared_env.get("A").map(String::as_str), Some("2"));
+    // B came from the file load() just read.
+    assert_eq!(config.declared_env.get("B").map(String::as_str), Some("9"));
+    assert_eq!(config.configname.as_deref(), Some("hoho"));
+}
+
+#[test]
 fn test_read_line_flags() {
     let mut config = Config::default();
     
