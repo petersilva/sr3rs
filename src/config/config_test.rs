@@ -75,15 +75,41 @@ fn test_variable_expansion() {
 #[test]
 fn test_read_line_declare() {
     let mut config = Config::default();
-    
+
+    // `declare env` is scoped to the configuration: it is stored, never written to the
+    // process environment while parsing, so one config cannot leak into another config
+    // parsed alongside it in the same process.
     config.parse_string("declare env VAR99=hoho", "test.conf").unwrap();
-    assert_eq!(std::env::var("VAR99").unwrap(), "hoho");
-    
+    assert_eq!(config.declared_env.get("VAR99").map(String::as_str), Some("hoho"));
+    assert!(std::env::var("VAR99").is_err());
+
     config.parse_string("declare env VAR98=hoho=lala", "test.conf").unwrap();
-    assert_eq!(std::env::var("VAR98").unwrap(), "hoho=lala");
-    
-    // Note: declare subscriber is not yet implemented in Rust, 
+    assert_eq!(config.declared_env.get("VAR98").map(String::as_str), Some("hoho=lala"));
+
+    // A later file still sees a value declared by an earlier one, because declared env
+    // is seeded into the expansion map instead of relying on the process environment.
+    config.parse_string("declare env VAR97=${VAR99}!", "test.conf").unwrap();
+    assert_eq!(config.declared_env.get("VAR97").map(String::as_str), Some("hoho!"));
+
+    // Note: declare subscriber is not yet implemented in Rust,
     // but we can add it to the test once it is.
+}
+
+#[test]
+fn test_declared_env_is_applied_when_the_flow_is_built() {
+    const KEY: &str = "SR3RS_TEST_SCOPED_ENV";
+
+    let mut config = Config::default();
+    config.parse_string(&format!("declare env {}=applied", KEY), "test.conf").unwrap();
+
+    // Parsing alone must not touch the process environment...
+    assert!(std::env::var(KEY).is_err());
+
+    // ...building the flow does, which is the point at which a plugin may read it.
+    let _flow = crate::flow::BaseFlow::new(config).unwrap();
+    assert_eq!(std::env::var(KEY).unwrap(), "applied");
+
+    std::env::remove_var(KEY);
 }
 
 #[test]
@@ -214,6 +240,36 @@ fn test_subscription() {
     
     assert_eq!(config.subscriptions.len(), 2);
     assert_eq!(config.subscriptions[1].bindings[0].topic, "v03.post.topic2.#");
+}
+
+#[test]
+fn test_broker_replacement_resolves_pending_subscription() {
+    let mut config = Config::default();
+    config.apply_component_defaults("subscribe");
+
+    // Two broker lines with no subtopic/topic between them. The first is bound with the
+    // default topic as soon as the second one arrives, instead of being silently discarded.
+    config.parse_string("broker amqp://user1@localhost", "test.conf").unwrap();
+    config.parse_string("broker amqp://user2@localhost", "test.conf").unwrap();
+
+    // The flush happens on the second `broker` line, before finalize().
+    assert_eq!(config.subscriptions.len(), 1);
+
+    config.finalize().unwrap();
+
+    // The second broker is bound too, so neither source is lost.
+    assert_eq!(config.subscriptions.len(), 2);
+
+    let users: Vec<String> = config
+        .subscriptions
+        .iter()
+        .map(|s| s.broker.as_ref().unwrap().url.username().to_string())
+        .collect();
+    assert_eq!(users, vec!["user1", "user2"]);
+
+    // Both fall back to the default topic, since no subtopic was given.
+    assert_eq!(config.subscriptions[0].bindings[0].topic, "v03.post.#");
+    assert_eq!(config.subscriptions[1].bindings[0].topic, "v03.post.#");
 }
 
 #[test]

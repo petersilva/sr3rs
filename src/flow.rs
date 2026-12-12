@@ -1186,6 +1186,15 @@ impl BaseFlow {
     /// for is a silent wrong answer, and Python refuses to start in the same
     /// situation (`loadCallbacks` logs `critical` and returns `False`).
     pub fn new(config: Config) -> anyhow::Result<Self> {
+        // `declare env` is applied here, immediately before the flow is built, so that it
+        // is scoped to this configuration. Python does the same: it stores declared values
+        // while parsing and applies them in Instance.start(), just before Flow.factory().
+        // Applying while parsing would leak one config's environment into every other
+        // config parsed in the same process ( see Commands::Declare ).
+        for (k, v) in &config.declared_env {
+            std::env::set_var(k, v);
+        }
+
         let mut callbacks: Vec<Arc<Mutex<dyn crate::flow::flowcb::FlowCB>>> = Vec::new();
         
         for cb_name in &config.flow_callbacks {
@@ -1258,7 +1267,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_flow_filter() {
-        let mut config = Config::new();
+        let mut config = Config::default();
         config.masks.push(crate::filter::Filter::new(".*accept.*", true, std::path::PathBuf::from("."), false).unwrap());
         config.masks.push(crate::filter::Filter::new(".*reject.*", false, std::path::PathBuf::from("."), false).unwrap());
         config.accept_unmatched = false;
@@ -1282,7 +1291,7 @@ mod tests {
        m.delete_on_post.insert("new_dir".to_string(), "/home/peter/Sarracenia/bugs/samples/data/20200105/WXO-DD/meteocode/atl/csv".to_string() );
        m.delete_on_post.insert("new_file".to_string(), "2020-01-05T03-00-01Z_FPHX14_r10zf_CC.csv".to_string() );
 
-       let config = Config::new();
+       let config = Config::default();
        let mut publ = crate::config::publisher::Publisher::new(
            None, 
            vec!["xsarra".to_string()], 
@@ -1306,7 +1315,7 @@ mod tests {
        m.delete_on_post.insert("_mirror".to_string(), "true".to_string() );
        m.delete_on_post.insert("_dest_dir".to_string(), "/home/peter/sarra_devdocroot/downloaded_by_sub_amqp/20200105/WXO-DD/bulletins/alphanumeric/20200105/SX/KWAL/03/".to_string() );
        
-       let config = Config::new();
+       let config = Config::default();
 
        let flow = BaseFlow::new(config).unwrap();
        flow.message_adjust_filter(&mut m);
@@ -1331,7 +1340,7 @@ mod tests {
             "/home/peter/sarra_devdocroot/downloaded_by_sub_amqp".to_string(),
         );
 
-        let config = Config::new();
+        let config = Config::default();
         let flow = BaseFlow::new(config).unwrap();
         flow.message_adjust_filter(&mut m);
 
@@ -1361,7 +1370,7 @@ mod tests {
         id_obj.update_file(file_path.to_str().unwrap()).unwrap();
         let checksum = id_obj.value();
 
-        let mut config = Config::new();
+        let mut config = Config::default();
         config.download = true;
         config.directory = dir.path().to_path_buf();
 
@@ -1387,7 +1396,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let target_file = dir.path().join("inline.txt");
 
-        let mut config = Config::new();
+        let mut config = Config::default();
         config.download = true;
         config.directory = dir.path().to_path_buf();
 
@@ -1419,7 +1428,7 @@ mod tests {
         let src_file = src_dir.join("test.txt");
         std::fs::write(&src_file, "download_cp data").unwrap();
 
-        let mut config = Config::new();
+        let mut config = Config::default();
         config.download = true;
         config.do_download = Some("smc_download_cp".to_string());
         config.flow_callbacks.push("smc_download_cp".to_string());
@@ -1449,7 +1458,7 @@ mod tests {
         let remove_file = dir.path().join("to_remove.txt");
         std::fs::write(&remove_file, "goodbye").unwrap();
 
-        let mut config = Config::new();
+        let mut config = Config::default();
         config.download = true;
         config.directory = dir.path().to_path_buf();
         let flow = BaseFlow::new(config).unwrap();

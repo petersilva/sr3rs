@@ -52,6 +52,16 @@ pub struct Config {
     pub configname: Option<String>,
     pub base_dir: Option<PathBuf>,
     pub broker: Option<Broker>,
+    /// True while `broker` holds a value that no `subtopic`/`topic` has snapshotted into a
+    /// subscription yet. Encountering a second `broker` line binds the pending one with the
+    /// default topic first, so a config may name two brokers without restating the default
+    /// subtopic between them.
+    ///
+    /// Deliberate divergence from Python sr3, whose `broker` setter simply overwrites and so
+    /// silently loses the first broker. The interleaved `broker`/`subtopic` pattern used by
+    /// Python's own examples and tests behaves identically in both.
+    #[serde(default)]
+    pub broker_unresolved: bool,
     pub exchange: String,
     pub exchange_suffix: Option<String>,
     pub exchange_split: u32,
@@ -151,6 +161,13 @@ pub struct Config {
     pub feeder: Option<Broker>,
     pub declared_users: HashMap<String, String>,
     pub declared_exchanges: Vec<String>,
+    /// `declare env` values, held per configuration rather than written to `std::env`
+    /// while parsing: one config's environment must not leak into the other configs
+    /// parsed in the same process. Applied in `BaseFlow::new`, mirroring Python, which
+    /// stores `cfg.env_declared` at parse time and applies it in `Instance.start()`
+    /// just before `Flow.factory(cfg)`.
+    #[serde(default)]
+    pub declared_env: HashMap<String, String>,
 
     pub options: HashMap<String, String>,
     pub config_search_paths: Vec<PathBuf>,
@@ -173,6 +190,7 @@ impl Default for Config {
             configname: None,
             base_dir: None,
             broker: None,
+            broker_unresolved: false,
             buffer_size: 4192,
             exchange: "xpublic".to_string(),
             exchange_suffix: None,
@@ -264,6 +282,7 @@ impl Default for Config {
             feeder: None,
             declared_users: HashMap::new(),
             declared_exchanges: Vec::new(),
+            declared_env: HashMap::new(),
 
             options: HashMap::new(),
             config_search_paths: vec![PathBuf::from(".")],
@@ -453,6 +472,12 @@ impl Config {
 
     pub fn parse_string(&mut self, content: &str, filename: &str) -> Result<(), ConfigError> {
         let mut vars = self.options.clone();
+        // `declare env` is scoped to this configuration: it must expand in later files
+        // ( admin.conf -> default.conf -> the config itself ) without being written to
+        // the process environment while parsing.
+        for (k, v) in &self.declared_env {
+            vars.insert(k.clone(), v.clone());
+        }
         vars.insert("APPNAME".to_string(), self.appname.clone());
         vars.insert("COMPONENT".to_string(), self.component.clone());
         if let Some(cn) = &self.configname {
@@ -529,7 +554,10 @@ impl Config {
                                 if kv.len() == 2 {
                                     let env_k = kv[0];
                                     let env_v = variable_expansion::expand_variables(kv[1], &vars);
-                                    std::env::set_var(env_k, &env_v);
+                                    // Store, do not apply. Applying here would leak this
+                                    // config's environment into every other config parsed
+                                    // in the same process; BaseFlow::new applies it instead.
+                                    self.declared_env.insert(env_k.to_string(), env_v.clone());
                                     vars.insert(env_k.to_string(), env_v);
                                 }
                             }
@@ -561,11 +589,21 @@ impl Config {
                 }
                 "broker" => {
                     if let Some(ref val) = v {
+                        // A previous broker was never resolved by a subtopic/topic: bind it with
+                        // the default topic now, before it is overwritten and lost.
+                        if self.broker.is_some() && self.broker_unresolved {
+                            log::debug!(
+                                "{}:{}: resolving pending broker with the default topic before replacing it",
+                                filename, line_no
+                            );
+                            self.parse_subscription(None, None);
+                        }
                         self.broker = Some(Broker::parse(val).map_err(|e| ConfigError::ParseContext {
                             file: filename.to_string(),
                             line: line_no,
                             message: format!("Broker error: {} (raw: {})", e, val),
                         })?);
+                        self.broker_unresolved = true;
                     }
                     Ok(())
                 }
@@ -1176,6 +1214,9 @@ impl Config {
                 self.subscriptions.push(new_sub);
             }
         }
+
+        // The current broker (if any) has now been captured by a subscription.
+        self.broker_unresolved = false;
     }
 
     fn parse_publisher(&mut self) {
@@ -1421,6 +1462,12 @@ impl Config {
         }
 
         let mut vars = self.options.clone();
+        // `declare env` is scoped to this configuration: it must expand in later files
+        // ( admin.conf -> default.conf -> the config itself ) without being written to
+        // the process environment while parsing.
+        for (k, v) in &self.declared_env {
+            vars.insert(k.clone(), v.clone());
+        }
         vars.insert("APPNAME".to_string(), self.appname.clone());
         vars.insert("COMPONENT".to_string(), self.component.clone());
         if let Some(cn) = &self.configname {
@@ -1448,6 +1495,7 @@ impl Config {
             if !self.vip.is_empty() && self.broker.is_none() && self.post_broker.is_some() {
                 log::info!("POLL/VIP: setting loopback subscription to post_broker for cache warming.");
                 self.broker = self.post_broker.clone();
+                self.broker_unresolved = true;
             }
             if !self.nodupe_ttl.is_zero() && self.nodupe_ttl < self.file_age_max {
                 log::warn!("nodupe_ttl < fileAgeMax means some files could age out of the cache and be re-ingested ( see : https://github.com/MetPX/sarracenia/issues/904 )");
@@ -1484,7 +1532,9 @@ impl Config {
                 let expanded = variable_expansion::expand_variables(&broker_url, &vars);
                 self.broker = Some(Broker::parse(&expanded).map_err(|e| ConfigError::Parse(format!("broker finalize error: {}", e)))?);
             }
-            if self.subscriptions.is_empty() {
+            // Bind the broker even when other subscriptions already exist, as long as no
+            // subtopic/topic has resolved it. Matches the flush done on a repeated `broker`.
+            if self.broker_unresolved || self.subscriptions.is_empty() {
                 self.parse_subscription(None, None);
             }
         }
