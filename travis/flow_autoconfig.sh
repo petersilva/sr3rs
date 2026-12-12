@@ -1,6 +1,14 @@
 #!/bin/bash
 
 set -euo pipefail
+
+# Trace every command with its line number. This script only ever runs on a
+# disposable CI/VM image, so a verbose log costs nothing, and a failing step
+# then names the exact line instead of leaving us to guess. stderr is not
+# redirected by the calling workflow, so the trace reaches the job log.
+PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
+set -x
+
 # Flow Test Autoconfig
 #
 # Script not meant to be run on personal machines (may break some configs)
@@ -71,8 +79,13 @@ EOF
 cp ~/.config/sarra/default.conf ~/.config/sr3rs
 
 
+# `set -x` traces assignments, so these would print the generated passwords
+# into the job log. Turn the trace off for just these two lines. (The
+# credentials heredoc below is safe: xtrace does not print heredoc bodies.)
+set +x
 ADMIN_PASSWORD=$(openssl rand -hex 6)
 OTHER_PASSWORD=$(openssl rand -hex 6)
+set -x
 cat > ~/.config/sarra/credentials.conf << EOF
 amqp://bunnymaster:${ADMIN_PASSWORD}@localhost/
 amqp://tsource:${OTHER_PASSWORD}@localhost/
