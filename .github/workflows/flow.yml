@@ -34,8 +34,8 @@ jobs:
        # yields failures that are unported harness, not sr3rs regressions. Do not uncomment them
        # to "complete" the matrix.
        #which_test: [ static_flow, no_mirror, flakey_broker, dynamic_flow, restart_server, partitioned_flow ]
-       #which_test: [ static_flow, flakey_broker, dynamic_flow, restart_server ]
-       which_test: [ static_flow ]
+       which_test: [ static_flow, flakey_broker, dynamic_flow, restart_server ]
+       #which_test: [ static_flow ]
        osver: [ "ubuntu-26.04", "ubuntu-24.04" ]
        # Run OPTION: which protocol the ${MQP}:// configs use. Widen to
        # [ amqp, mqtt ] to exercise both. Deliberately independent of whether
