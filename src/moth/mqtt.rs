@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use rumqttc::v5::{AsyncClient, MqttOptions, Event, Incoming};
-use rumqttc::v5::mqttbytes::v5::{Publish, PublishProperties};
+use rumqttc::v5::mqttbytes::v5::{ConnectProperties, Publish, PublishProperties};
 use rumqttc::v5::mqttbytes::QoS;
 
 static CONNECTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -33,6 +33,20 @@ pub struct Mqtt {
 }
 
 impl Mqtt {
+    fn session_expiry_interval(expire: Option<f64>) -> u32 {
+        expire
+            .map(|seconds| {
+                if seconds.is_finite() {
+                    seconds.clamp(0.0, u32::MAX as f64) as u32
+                } else if seconds.is_sign_positive() {
+                    u32::MAX
+                } else {
+                    0
+                }
+            })
+            .unwrap_or(u32::MAX)
+    }
+
     pub async fn new(broker: &Broker, is_subscriber: bool) -> Result<Self> {
         let conn_num = CONNECTION_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let connection_id = format!("conn_{}", conn_num);
@@ -123,6 +137,16 @@ impl Mqtt {
         options.set_keep_alive(std::time::Duration::from_secs(60));
         options.set_manual_acks(true);
         options.set_clean_start(false);
+
+        if self.is_subscriber {
+            // MQTT 5 defaults the session expiry to zero, which discards the
+            // subscription as soon as a graceful shutdown disconnects. Keep
+            // subscriber sessions across process restarts unless the queue
+            // explicitly configures a shorter expiry.
+            let mut properties = ConnectProperties::new();
+            properties.session_expiry_interval = Some(Self::session_expiry_interval(self.expire));
+            options.set_connect_properties(properties);
+        }
 
         if let Some(user) = &self.broker.user {
             let pass = self.broker.password.as_deref().unwrap_or("");
@@ -407,6 +431,15 @@ mod tests {
             Mqtt::format_client_id(None, None, Some("alice"), "conn_1"),
             "sr3rs-moth-alice-conn_1"
         );
+    }
+
+    #[test]
+    fn test_session_expiry_interval() {
+        assert_eq!(Mqtt::session_expiry_interval(None), u32::MAX);
+        assert_eq!(Mqtt::session_expiry_interval(Some(600.9)), 600);
+        assert_eq!(Mqtt::session_expiry_interval(Some(0.0)), 0);
+        assert_eq!(Mqtt::session_expiry_interval(Some(-1.0)), 0);
+        assert_eq!(Mqtt::session_expiry_interval(Some(f64::INFINITY)), u32::MAX);
     }
 
     #[test]
