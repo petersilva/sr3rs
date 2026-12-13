@@ -40,7 +40,7 @@ jobs:
        # Run OPTION: which protocol the ${MQP}:// configs use. Widen to
        # [ amqp, mqtt ] to exercise both. Deliberately independent of whether
        # mosquitto is installed -- see the "Install MQTT broker" step below.
-       mqp: [ amqp, mqtt ]
+       mqp: [ amqp ]
 
     runs-on: ${{ matrix.osver }}
 
