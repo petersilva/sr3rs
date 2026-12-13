@@ -1,4 +1,4 @@
-name: Flow Tests / AMQP
+name: Wholistic Test Flow CI Tests
 
 
 on:
@@ -40,7 +40,7 @@ jobs:
        # Run OPTION: which protocol the ${MQP}:// configs use. Widen to
        # [ amqp, mqtt ] to exercise both. Deliberately independent of whether
        # mosquitto is installed -- see the "Install MQTT broker" step below.
-       mqp: [ amqp ]
+       mqp: [ amqp, mqtt ]
 
     runs-on: ${{ matrix.osver }}
 
