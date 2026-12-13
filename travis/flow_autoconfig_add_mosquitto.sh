@@ -59,8 +59,6 @@ done
 
 echo
 
-check_wsl=$(ps --no-headers -o comm 1)
-
 # Manage mosquitto
 
 cat >/tmp/pwfile <<EOT
@@ -106,12 +104,6 @@ sudo mv /tmp/sarra.conf /etc/mosquitto/conf.d
 
 
 
-# NB: `$(($check_wsl == "init" ))` is ARITHMETIC expansion, not a string
-# comparison. It evaluates both operands as unset variables (0 == 0) and is
-# therefore ALWAYS true, so `systemctl restart` was unreachable and only the
-# `service` path ever ran. Same bug was fixed in flow_autoconfig.sh.
-if [[ "$check_wsl" == "init" ]]; then
-	sudo service mosquitto restart
-else
-	sudo systemctl restart mosquitto
-fi
+# WSL runs systemd these days, so there is no service/systemctl split left to
+# detect: restart it with systemctl directly.
+sudo systemctl restart mosquitto

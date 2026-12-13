@@ -1,8 +1,4 @@
-check_wsl=$(ps --no-headers -o comm 1)
-
-if [[ $(($check_wsl == "init" )) ]]; then
-	sudo service ssh start
-fi
+sudo systemctl start ssh
 
 # check if ssh already works *without asking for a password*
 ssh -oChallengeResponseAuthentication=no -oPasswordAuthentication=no -oStrictHostKeyChecking=no localhost /bin/true

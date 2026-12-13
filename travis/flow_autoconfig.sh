@@ -229,18 +229,7 @@ cp ~/.config/sarra/admin.conf ~/.config/sr3rs
 
 echo
 
-check_wsl=$(ps --no-headers -o comm 1)
-
-# Manage RabbitMQ
-# NB: this was `$(($check_wsl == "init" ))` -- ARITHMETIC expansion, which
-# evaluates both operands as unset variable names (0 == 0), so it was always
-# true regardless of $check_wsl, and `set -u` then aborted on `systemd: unbound
-# variable`.  Compare the process name as a string instead.
-if [[ "$check_wsl" == "init" ]]; then
-	sudo service rabbitmq-server restart
-else
-	sudo systemctl restart rabbitmq-server
-fi
+sudo systemctl restart rabbitmq-server
 sudo rabbitmq-plugins enable rabbitmq_management
 
 # delete_user returns non-zero when the user is absent, which is normal on
@@ -271,15 +260,8 @@ for p in $HOME/.local/bin /usr/local/bin; do
 done
 
 
-# NB: this was `$(($check_wsl == "init" ))` -- ARITHMETIC expansion, which
-# evaluates both operands as unset variable names (0 == 0), so it was always
-# true regardless of $check_wsl, and `set -u` then aborted on `systemd: unbound
-# variable`.  Compare the process name as a string instead.
-if [[ "$check_wsl" == "init" ]]; then
-	sudo service rabbitmq-server restart
-else 
-	sudo systemctl restart rabbitmq-server
-fi
+# Second restart of the broker, after the PATH fixups above.
+sudo systemctl restart rabbitmq-server
 
 cd /usr/local/bin
 # rabbitmqadmin is only present if a previous run left it here; mv failing
