@@ -273,12 +273,13 @@ pub trait Flow: Send + Sync {
         let mut rejected_count = 0;
 
         for m in worklist.incoming.drain(..) {
+            // Python matches masks against `urlToMatch` only; the bare `rel_path`
+            // is never tested on its own.
             let url_to_match = join_url(&m.base_url, &m.rel_path);
-            let rel_path_to_match = m.rel_path.clone();
             let mut matched_filter = None;
 
             for mask in &config.masks {
-                if mask.matches(&url_to_match) || mask.matches(&rel_path_to_match) {
+                if mask.matches(&url_to_match) {
                     matched_filter = Some(mask.clone());
                     break;
                 }
@@ -1297,6 +1298,52 @@ mod tests {
         assert_eq!(wl.incoming.len(), 1);
         assert_eq!(wl.incoming[0].rel_path, "accept_me.txt");
         assert_eq!(wl.rejected.len(), 0);
+    }
+
+    /// Python matches accept/reject masks against the URL only.  sr3rs also
+    /// matched the bare `rel_path`, so a mask like `^sub/` accepted on the path
+    /// alone even when the URL -- the thing Python tests -- did not match.
+    #[tokio::test]
+    async fn test_filter_matches_url_not_bare_rel_path() {
+        let mut config = Config::default();
+        config.masks.push(
+            crate::filter::Filter::new("^sub/", true, std::path::PathBuf::from("."), false).unwrap(),
+        );
+        config.accept_unmatched = false;
+
+        let flow = BaseFlow::new(config).unwrap();
+
+        // `rel_path` matches the mask, the joined URL does not.
+        let mut wl = Worklist::new();
+        wl.incoming.push(Message::new("https://host/dir", "sub/file.txt"));
+        flow.filter(&mut wl).await.unwrap();
+        assert!(
+            wl.incoming.is_empty(),
+            "mask must be tested against the URL, not the bare rel_path"
+        );
+        // `filter` acks and clears `rejected` before returning, so the count
+        // lives on the metrics.
+        assert_eq!(flow.metrics().lock().await.flow.msg_count_rejected, 1);
+
+        // The same mask still accepts when it is the URL that matches.
+        let mut config = Config::default();
+        config.masks.push(
+            crate::filter::Filter::new(
+                "^https://host/dir/sub/",
+                true,
+                std::path::PathBuf::from("."),
+                false,
+            )
+            .unwrap(),
+        );
+        config.accept_unmatched = false;
+
+        let flow = BaseFlow::new(config).unwrap();
+        let mut wl = Worklist::new();
+        wl.incoming.push(Message::new("https://host/dir", "sub/file.txt"));
+        flow.filter(&mut wl).await.unwrap();
+        assert_eq!(wl.incoming.len(), 1);
+        assert_eq!(flow.metrics().lock().await.flow.msg_count_rejected, 0);
     }
 
     /// Masks are matched against the URL, so `base_url` and `rel_path` have to be
