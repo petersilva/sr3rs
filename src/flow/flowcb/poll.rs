@@ -70,6 +70,32 @@ impl PollPlugin {
                 if self.config.recursive {
                     Box::pin(self.poll_directory_sftp(sftp, base_url, &entry_path, worklist)).await?;
                 }
+            } else if stat.file_type() == ssh2::FileType::Symlink
+                && !self.config.follow_symlinks
+            {
+                match sftp.readlink(base_url, &entry_path).await {
+                    Ok(target) => {
+                        msg.file_operation.insert(
+                            "link".to_string(),
+                            target.to_string_lossy().to_string(),
+                        );
+                        if let Some(mtime) = stat.mtime {
+                            let dt =
+                                chrono::DateTime::<chrono::Utc>::from_timestamp(mtime as i64, 0);
+                            if let Some(dt) = dt {
+                                msg.fields.insert("mtime".to_string(), dt.to_rfc3339());
+                            }
+                        }
+                        worklist.incoming.push(msg);
+                    }
+                    Err(e) => {
+                        crate::warn!(
+                            "POLL SFTP: Could not read symlink target for {}: {}",
+                            entry_path.display(),
+                            e
+                        );
+                    }
+                }
             } else {
                 if let Some(size) = stat.size {
                     msg.fields.insert("size".to_string(), size.to_string());

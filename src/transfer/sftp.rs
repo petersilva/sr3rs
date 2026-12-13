@@ -165,6 +165,21 @@ impl SftpTransfer {
             Ok(entries)
         }).await?
     }
+
+    pub async fn readlink(&self, url_str: &str, path: &Path) -> anyhow::Result<PathBuf> {
+        let url = url_str.to_string();
+        let path = path.to_path_buf();
+        let self_clone = Self::new(&self.config);
+        tokio::task::spawn_blocking(move || {
+            self_clone.get_sftp(&url)?;
+            let cache = SFTP_CACHE.lock().unwrap();
+            let cached = cache
+                .get(&url)
+                .ok_or_else(|| anyhow::anyhow!("SFTP cache missing for {}", url))?;
+            Ok(cached.sftp.readlink(&path)?)
+        })
+        .await?
+    }
 }
 
 #[async_trait]
