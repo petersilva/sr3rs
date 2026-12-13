@@ -52,7 +52,7 @@ jobs:
     env:
       MQP: ${{ matrix.mqp || 'amqp' }}
   
-    name: ${{ matrix.which_test }} on ${{ matrix.osver }}
+    name: ${{ matrix.which_test }} with ${{ matrix.mqp }} on ${{ matrix.osver }}
     timeout-minutes: 40
     
     steps:
