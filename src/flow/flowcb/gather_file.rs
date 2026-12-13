@@ -619,7 +619,11 @@ impl FlowCB for GatherFilePlugin {
              } else if !self.config.directory.as_os_str().is_empty() && self.config.directory != Path::new(".") {
                  let watch_dir = self.config.directory.clone();
                  if watch_dir.exists() {
-                     messages = self.walk(&watch_dir,&watch_dir);
+                     // Same base as every other call site: `walk` derives `rel_path`
+                     // by stripping `base_dir`, so passing `watch_dir` here made the
+                     // initial scan produce a different spelling than the watcher.
+                     let base_dir = self.longest_base_dir(&watch_dir);
+                     messages = self.walk(&watch_dir, &base_dir);
                  }
              }
 
@@ -871,6 +875,56 @@ mod tests {
         let file_msg = messages.iter().find(|m| !m.file_operation.contains_key("directory"));
         assert!(file_msg.is_some());
         assert_eq!(file_msg.unwrap().rel_path, "sub_folder/test_file.txt");
+    }
+
+    /// `rel_path` must not depend on which call site built the message.
+    ///
+    /// The initial scan walked with `base_dir = config.directory`, while every
+    /// other call site goes through `longest_base_dir`, which yields
+    /// `post_base_dir`.  For `post_base_url = file:/` that is `/`, so the same
+    /// file came out of the scan as `sub_folder/test_file.txt` and out of the
+    /// watcher as `tmp/<rand>/sub_folder/test_file.txt`.  nodupe keys its cache
+    /// on `rel_path`, so the two spellings became two cache entries and the file
+    /// was posted once per spelling (restart_server tests 33/34).
+    #[tokio::test]
+    async fn test_initial_scan_rel_path_matches_other_call_sites() {
+        let dir = tempdir().unwrap();
+        let base_dir = dir.path().to_path_buf();
+        let sub_dir = base_dir.join("sub_folder");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let file_path = sub_dir.join("test_file.txt");
+        fs::write(&file_path, "hello world").unwrap();
+
+        let mut config = Config::default();
+        config.directory = base_dir.clone();
+        // What `post_base_url = file:/` derives into `post_base_dir` (config.rs).
+        config.post_base_dir = Some(PathBuf::from("/"));
+        // Zero sleep: no watcher, and the "ignore existing files" discard at the
+        // end of the initial scan is gated on `sleep > 0`.
+        config.sleep = std::time::Duration::ZERO;
+        config.post_on_start = true;
+
+        let mut plugin = GatherFilePlugin::new(&config);
+
+        let mut worklist = Worklist::new();
+        plugin.gather(&mut worklist).await.unwrap();
+
+        let scanned = worklist
+            .incoming
+            .iter()
+            .find(|m| !m.file_operation.contains_key("directory"))
+            .map(|m| m.rel_path.clone())
+            .expect("initial scan should produce a message for the file");
+
+        // The same file through the path every other call site uses.
+        let base = plugin.longest_base_dir(&file_path);
+        let via_longest_base_dir = plugin.make_message(&file_path, &base).unwrap().rel_path;
+
+        assert_eq!(
+            scanned, via_longest_base_dir,
+            "initial scan gave rel_path {:?}, longest_base_dir gave {:?}",
+            scanned, via_longest_base_dir
+        );
     }
 
     #[tokio::test]
