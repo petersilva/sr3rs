@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use sr3rs::Config;
 use sr3rs::flow::{Flow, Worklist, subscribe::SubscribeFlow, sender::SenderFlow};
 use sr3rs::config::paths;
-use sr3rs::utils::{setup_logging, detect_component, resolve_patterns, is_process_running };
+use sr3rs::utils::{setup_logging, detect_component, resolve_patterns, is_process_running, stop_instances, StopTarget };
 use anyhow::Result;
 use std::io::Write;
 use std::process::Command;
@@ -558,6 +558,15 @@ async fn main() -> Result<()> {
             setup_logging(log_level, None)?;
             let configs = resolve_patterns(config_patterns,"subscribe");
 
+            // Collect every instance of every configuration before signalling any of
+            // them: stop_instances() signals the whole fleet first and only then waits
+            // ( see sr3rs::utils::stop_instances ). Stopping configuration by
+            // configuration gave each one a fresh budget while the ones already
+            // signalled were still winding down, so a poster could be dead for seconds
+            // before the subscriber that feeds it was even asked to stop -- and
+            // whatever was written in between was announced by nobody.
+            let mut per_config: Vec<(String, Vec<StopTarget>)> = Vec::new();
+
             for config_file in configs {
                 let comp = detect_component(&config_file);
                 let mut config = Config::new();
@@ -573,14 +582,14 @@ async fn main() -> Result<()> {
                     let _ = std::fs::remove_file(state_file);
                 }
 
-                let mut pids_to_stop: Vec<(i32, Option<PathBuf>)> = Vec::new();
+                let mut targets: Vec<StopTarget> = Vec::new();
 
                 for i in 1..=100 { 
                     if let Some(pid_file) = paths::find_pid_filename(config.host_dir.as_deref(), &comp, config_name, i) {
                         if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
                             if let Ok(pid) = pid_str.trim().parse::<i32>() {
                                 if is_process_running(pid) {
-                                    pids_to_stop.push((pid, Some(pid_file.clone())));
+                                    targets.push(StopTarget { pid, pid_file: Some(pid_file.clone()) });
                                 } else {
                                     let _ = std::fs::remove_file(pid_file);
                                 }
@@ -596,48 +605,35 @@ async fn main() -> Result<()> {
                 for stray in strays {
                     if stray.component.as_deref() == Some(&comp) && stray.config_file.as_deref() == config_name {
                         let p_i32 = stray.pid as i32;
-                        if !pids_to_stop.iter().any(|(p, _)| *p == p_i32) && is_process_running(p_i32) {
-                            pids_to_stop.push((p_i32, None));
+                        if !targets.iter().any(|t| t.pid == p_i32) && is_process_running(p_i32) {
+                            targets.push(StopTarget { pid: p_i32, pid_file: None });
                         }
                     }
                 }
 
-                let mut stopped_count = 0;
-                if !pids_to_stop.is_empty() {
-                    for (pid, _) in &pids_to_stop {
-                        unsafe { libc::kill(*pid, libc::SIGTERM); }
-                    }
+                per_config.push((config_file, targets));
+            }
 
-                    // Wait up to 3 seconds for processes to exit
-                    let start = std::time::Instant::now();
-                    while start.elapsed() < std::time::Duration::from_secs(3) {
-                        if !pids_to_stop.iter().any(|(p, _)| is_process_running(*p)) {
-                            break;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    }
+            // One pass over the whole fleet: SIGTERM everything, wait for all of it
+            // together, SIGKILL what is left, then clear the pid files.
+            let fleet: Vec<StopTarget> = per_config
+                .iter()
+                .flat_map(|(_, targets)| targets.iter().cloned())
+                .collect();
 
-                    // Escalate to SIGKILL if any process failed to exit
-                    for (pid, _) in &pids_to_stop {
-                        if is_process_running(*pid) {
-                            unsafe { libc::kill(*pid, libc::SIGKILL); }
-                        }
-                    }
+            stop_instances(
+                &fleet,
+                is_process_running,
+                |pid, sig| unsafe { libc::kill(pid, sig); },
+                |duration| tokio::time::sleep(duration),
+            )
+            .await;
 
-                    // Clean up PID files
-                    for (_, pid_file) in &pids_to_stop {
-                        if let Some(pf) = pid_file {
-                            let _ = std::fs::remove_file(pf);
-                        }
-                    }
-
-                    stopped_count = pids_to_stop.len();
-                }
-
-                if stopped_count > 0 {
-                    println!("Stopped {} instance(s) of {}.", stopped_count, config_file);
-                } else {
+            for (config_file, targets) in &per_config {
+                if targets.is_empty() {
                     println!("No running instances found for {}.", config_file);
+                } else {
+                    println!("Stopped {} instance(s) of {}.", targets.len(), config_file);
                 }
             }
         }

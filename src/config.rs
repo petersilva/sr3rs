@@ -386,7 +386,14 @@ impl Config {
             "subscribe" => Some("# Component defaults for subscribe\ndownload on\nmirror off\n"),
             "sarra" => Some("# Component defaults for sarra\ndownload on\n"),
             "sender" => Some("# Component defaults for sender\ndownload on\n"),
-            "post" | "cpost" => Some("# Component defaults for post\ndownload off\nsleep 0\nreject .*\\.tmp$\n"),
+            "post" => Some("# Component defaults for post\ndownload off\nsleep 0\nreject .*\\.tmp$\n"),
+            // cpost runs the C sr3_cpost, not Python's post flow ( sarracenia/sr.py:3249 ).
+            // sr3_cpost has no post_on_start option: its first pass walks every configured
+            // path and posts it ( metpx-sr3c/sr3_cpost.c, `if (sr_cfg.force_polling || !pass)` ),
+            // with sr_cache_check suppressing repeats. Without this line cpost inherited
+            // Python's False and discarded that first scan, so anything written to the tree
+            // while it was stopped was announced by nobody.
+            "cpost" => Some("# Component defaults for cpost\ndownload off\nsleep 0\npost_on_start on\nreject .*\\.tmp$\n"),
             "watch" => Some("# Component defaults for watch\ndownload off\nreject .*\\.tmp$\n"),
             "shovel" | "cpump" | "report" => Some("# Component defaults for shovel\ndownload off\n"),
             "winnow" => Some("# Component defaults for winnow\ndownload off\nnodupe_ttl 300\n"),

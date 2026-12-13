@@ -394,6 +394,50 @@ fn test_post_component_default_does_not_carry_post_on_start() {
 }
 
 #[test]
+fn test_cpost_component_default_posts_on_start() {
+    use tempfile::tempdir;
+
+    // cpost is not Python's post flow. Python launches a cpost config as the C binary
+    // ( sarracenia/sr.py:3249, `'sr3_cpost' in ... cmdline` ), and sr3_cpost has no
+    // post_on_start option at all: on its first pass it walks every configured path and
+    // posts it -- `if (sr_cfg.force_polling || !pass)` in metpx-sr3c/sr3_cpost.c -- then
+    // relies on sr_cache_check to suppress what it already announced. "Post what is
+    // already there when I start" is therefore the cpost contract, i.e. post_on_start true.
+    //
+    // sr3rs shares post's overlay between "post" | "cpost", so cpost inherited Python's
+    // False ( sarracenia/flow/post.py:18 ) and threw that first scan away
+    // ( gather_file.rs:626, "ignoring N existing files in daemon mode"). Anything written
+    // to the watched tree while the component was stopped was then announced by nobody.
+    // restart_server's test 6 lost exactly that: cdnld kept writing cfr for 4s after
+    // cpost/veille_f34 had already exited, and cfile ended up 4 files short of cfr.
+    let dir = tempdir().unwrap();
+
+    // Python's post keeps the flag off, and post's overlay must not carry it.
+    let mut post = Config::default();
+    post.component = "post".to_string();
+    assert!(!post.post_on_start, "base default");
+    post.load_component_defaults_in(dir.path(), "post");
+    assert!(!post.post_on_start, "post keeps the base default");
+
+    // cpost posts what is already there on its first pass.
+    let mut cpost = Config::default();
+    cpost.component = "cpost".to_string();
+    assert!(!cpost.post_on_start, "base default");
+    cpost.load_component_defaults_in(dir.path(), "cpost");
+    assert!(
+        cpost.post_on_start,
+        "cpost must post on start, like sr3_cpost's first walk"
+    );
+
+    let written = std::fs::read_to_string(dir.path().join("cpost").join("default.inc")).unwrap();
+    assert!(
+        written.contains("post_on_start"),
+        "cpost's <component>/default.inc must carry post_on_start: {}",
+        written
+    );
+}
+
+#[test]
 fn test_watch_component_default_inherits_the_base_sleep() {
     use tempfile::tempdir;
 

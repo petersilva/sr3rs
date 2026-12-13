@@ -272,6 +272,92 @@ pub fn is_process_running(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+/// One instance that `stop` has to take down: its pid, and the pid file to clear
+/// once it is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopTarget {
+    pub pid: i32,
+    pub pid_file: Option<PathBuf>,
+}
+
+/// The steps `stop` took, in the order it took them. Returned so that the ordering
+/// can be asserted without needing real processes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopEvent {
+    Term(i32),
+    Wait(u64),
+    Kill(i32),
+    RemovePidFile(PathBuf),
+}
+
+/// Seconds `stop` sleeps between checks for the signalled instances to exit. Python
+/// backs off `1 << attempts` for `attempts_max = 5` before it resorts to SIGKILL
+/// ( sarracenia/sr.py, `stop()` ).
+pub const STOP_WAIT_SCHEDULE: [u64; 5] = [1, 2, 4, 8, 16];
+
+/// Take down every instance in `targets`, then wait for all of them, then SIGKILL
+/// whatever survived, then clear the pid files.
+///
+/// The order is the point. Python signals SIGTERM to every instance of every
+/// configuration first and only then starts waiting ( sarracenia/sr.py, `stop()`:
+/// the signal loop runs over all configurations before the wait loop does). Waiting
+/// configuration by configuration instead gives each one a fresh budget while the
+/// ones already signalled are still winding down, so the fleet comes apart in list
+/// order over many seconds -- a poster can be dead for seconds before the subscriber
+/// that feeds it is even signalled, and whatever is written in between is announced
+/// by nobody. All instances get their full chance to shut down gracefully together.
+///
+/// `main` must therefore call this once with every instance collected from every
+/// configuration, not once per configuration.
+pub async fn stop_instances<F, K, S, Fut>(
+    targets: &[StopTarget],
+    is_running: F,
+    signal: K,
+    sleep: S,
+) -> Vec<StopEvent>
+where
+    F: Fn(i32) -> bool,
+    K: Fn(i32, i32),
+    S: Fn(std::time::Duration) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut events = Vec::new();
+
+    // 1. Ask the whole fleet to stop, before waiting for any of it.
+    for target in targets {
+        signal(target.pid, libc::SIGTERM);
+        events.push(StopEvent::Term(target.pid));
+    }
+
+    // 2. Wait, backing off, so every instance gets the same chance to exit cleanly.
+    //    An empty fleet never gets here: nothing is running, so nothing is waited on.
+    for &wait in &STOP_WAIT_SCHEDULE {
+        if !targets.iter().any(|t| is_running(t.pid)) {
+            break;
+        }
+        sleep(std::time::Duration::from_secs(wait)).await;
+        events.push(StopEvent::Wait(wait));
+    }
+
+    // 3. What is still alive once the schedule is spent gets no more time.
+    for target in targets {
+        if is_running(target.pid) {
+            signal(target.pid, libc::SIGKILL);
+            events.push(StopEvent::Kill(target.pid));
+        }
+    }
+
+    // 4. Clear pid files only once nothing is running that could still be using them.
+    for target in targets {
+        if let Some(pid_file) = &target.pid_file {
+            let _ = std::fs::remove_file(pid_file);
+            events.push(StopEvent::RemovePidFile(pid_file.clone()));
+        }
+    }
+
+    events
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrayProcess {
@@ -551,6 +637,187 @@ pub fn get_state(config_file: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    /// Two configurations of two instances each: the shape `sr3rs stop` sees when a
+    /// flow test tears down every component at once. The pid files are created for
+    /// real so that their removal can be checked, not just recorded.
+    fn fleet(dir: &std::path::Path) -> Vec<StopTarget> {
+        let with_pid_file = |name: &str, pid: i32| StopTarget {
+            pid,
+            pid_file: Some(dir.join(name)),
+        };
+        let targets = vec![
+            with_pid_file("a_01.pid", 101),
+            with_pid_file("a_02.pid", 102),
+            with_pid_file("b_01.pid", 201),
+            StopTarget { pid: 202, pid_file: None },
+        ];
+        for target in &targets {
+            if let Some(pid_file) = &target.pid_file {
+                std::fs::write(pid_file, format!("{}\n", target.pid)).unwrap();
+            }
+        }
+        targets
+    }
+
+    #[tokio::test]
+    async fn test_stop_signals_every_instance_before_waiting_for_any() {
+        let dir = tempdir().unwrap();
+        let targets = fleet(dir.path());
+
+        // Nothing ever exits, so the whole schedule runs and everything is SIGKILLed.
+        let alive = std::cell::RefCell::new(std::collections::HashSet::from([101, 102, 201, 202]));
+        let saw = std::cell::RefCell::new(Vec::new());
+
+        let events = stop_instances(
+            &targets,
+            |pid| alive.borrow().contains(&pid),
+            |pid, sig| saw.borrow_mut().push(format!("signal {pid} {sig}")),
+            |d| {
+                saw.borrow_mut().push(format!("wait {}", d.as_secs()));
+                std::future::ready(())
+            },
+        )
+        .await;
+
+        // Every instance is signalled before the first wait begins: the whole fleet is
+        // asked to stop together rather than one configuration at a time.
+        let saw = saw.borrow();
+        let first_wait = saw
+            .iter()
+            .position(|e| e.starts_with("wait"))
+            .expect("stop must wait for the instances it signalled");
+        let mut signalled: Vec<i32> = saw[..first_wait]
+            .iter()
+            .filter_map(|e| e.strip_prefix("signal ").and_then(|rest| rest.split(' ').next()))
+            .filter_map(|p| p.parse::<i32>().ok())
+            .collect();
+        signalled.sort_unstable();
+        let mut expected: Vec<i32> = targets.iter().map(|t| t.pid).collect();
+        expected.sort_unstable();
+        assert_eq!(
+            signalled, expected,
+            "all instances must get SIGTERM before stop waits for any of them"
+        );
+        drop(saw);
+
+        // Python's backoff, then SIGKILL for what survived, then the pid files.
+        assert_eq!(STOP_WAIT_SCHEDULE, [1, 2, 4, 8, 16]);
+        let terms: Vec<i32> = events
+            .iter()
+            .filter_map(|e| match e {
+                StopEvent::Term(pid) => Some(*pid),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(terms, vec![101, 102, 201, 202]);
+
+        let waits: Vec<u64> = events
+            .iter()
+            .filter_map(|e| match e {
+                StopEvent::Wait(s) => Some(*s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(waits, STOP_WAIT_SCHEDULE);
+
+        let first_kill = events
+            .iter()
+            .position(|e| matches!(e, StopEvent::Kill(_)))
+            .expect("survivors must be SIGKILLed");
+        assert!(
+            events[first_kill..].iter().all(|e| !matches!(e, StopEvent::Term(_))),
+            "no instance may be signalled after killing begins"
+        );
+
+        let removed: Vec<&PathBuf> = events
+            .iter()
+            .filter_map(|e| match e {
+                StopEvent::RemovePidFile(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            removed,
+            vec![
+                &dir.path().join("a_01.pid"),
+                &dir.path().join("a_02.pid"),
+                &dir.path().join("b_01.pid")
+            ],
+            "pid files are cleared last"
+        );
+        for pid_file in removed {
+            assert!(
+                !pid_file.exists(),
+                "{} should have been removed",
+                pid_file.display()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_stop_stops_waiting_once_every_instance_is_gone() {
+        let dir = tempdir().unwrap();
+        let targets = fleet(dir.path());
+
+        // Everything exits during the first wait, so stop does not sit through the rest
+        // of the schedule and has nothing left to SIGKILL.
+        let alive = std::cell::RefCell::new(std::collections::HashSet::from([101, 102, 201, 202]));
+        let events = stop_instances(
+            &targets,
+            |pid| alive.borrow().contains(&pid),
+            |_, _| {},
+            |_| {
+                alive.borrow_mut().clear();
+                std::future::ready(())
+            },
+        )
+        .await;
+
+        let waits: Vec<u64> = events
+            .iter()
+            .filter_map(|e| match e {
+                StopEvent::Wait(s) => Some(*s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            waits,
+            vec![1],
+            "one wait, then done: stop must not sit through the rest of the schedule"
+        );
+
+        assert!(
+            !events.iter().any(|e| matches!(e, StopEvent::Kill(_))),
+            "no SIGKILL for instances that exited cleanly"
+        );
+
+        let terms: Vec<i32> = events
+            .iter()
+            .filter_map(|e| match e {
+                StopEvent::Term(pid) => Some(*pid),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(terms, vec![101, 102, 201, 202]);
+
+        assert!(
+            !dir.path().join("a_01.pid").exists(),
+            "pid files are cleared even when nothing had to be killed"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_stop_with_nothing_to_stop_does_nothing() {
+        let events = stop_instances(&[], |_| true, |_, _| {}, |_| std::future::ready(()))
+            .await;
+
+        assert!(
+            events.is_empty(),
+            "an empty fleet must not be waited on or signalled: {:?}",
+            events
+        );
+    }
 
     #[test]
     fn test_clean_target() {
