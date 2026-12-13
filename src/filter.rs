@@ -51,8 +51,16 @@ impl Filter {
         })
     }
 
+    /// Match `text` the way Python matches a mask: `re.match` anchors at the
+    /// start of the string but does not have to consume all of it.
+    ///
+    /// `Regex::is_match` searches anywhere, so `20200105/` would match mid-URL
+    /// here and not in Python.  The anchor is applied to the search rather than
+    /// by rewriting the pattern in `Filter::new`, so the compiled regex stays
+    /// exactly what the user wrote.  `find` returns the leftmost match, so
+    /// `start() == 0` means a match begins at the beginning.
     pub fn matches(&self, text: &str) -> bool {
-        self.regex.is_match(text)
+        self.regex.find(text).is_some_and(|m| m.start() == 0)
     }
 }
 
@@ -66,5 +74,28 @@ mod tests {
         assert!(filter.matches("test.txt"));
         assert!(!filter.matches("test.png"));
         assert!(filter.accepting);
+    }
+
+    /// Python matches accept/reject masks with `re.match`, which anchors at the
+    /// start of the string but does not have to consume all of it.
+    /// `Regex::is_match` searches anywhere, so `20200105/` matched mid-URL here
+    /// and not in Python.
+    #[test]
+    fn test_filter_matches_anchored_at_start() {
+        let filter = Filter::new("20200105/", true, PathBuf::from("."), false).unwrap();
+
+        assert!(filter.matches("20200105/x.csv"), "should match at the start");
+        assert!(
+            !filter.matches("file:/home/peter/sarra_devdocroot/cfr/20200105/x.csv"),
+            "must not match mid-string, as Python's re.match would not"
+        );
+        // Anchored does not mean "must consume the whole string".
+        assert!(filter.matches("20200105/x.csv/extra"));
+
+        // A leading `.*` makes anchored and unanchored equivalent -- which is
+        // why every pattern in the flow-test configs is unaffected.
+        let glob = Filter::new(".*\\.tmp$", true, PathBuf::from("."), false).unwrap();
+        assert!(glob.matches("file:/a/b.tmp"));
+        assert!(!glob.matches("file:/a/b.txt"));
     }
 }
