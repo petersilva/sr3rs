@@ -62,7 +62,7 @@ impl MothConsumer {
         self.moth = MothFactory::new(&self.broker, true).await?;
         
         let sub = &config.subscriptions[self.subscription_idx];
-        self.moth.set_consume_options(&sub.queue.name, config.no, config.prefetch as u16, sub.queue.expire);
+        self.moth.set_consume_options(&sub.queue.name, config.moth_instance(), config.prefetch as u16, sub.queue.expire);
 
         subscribe_all_bindings(&mut self.moth, sub).await?;
         self.moth.start_consume().await?;
@@ -223,7 +223,7 @@ impl SubscribeFlow {
         
         let moth: Box<dyn Moth> = match MothFactory::new(&broker, true).await {
             Ok(mut m) => {
-                m.set_consume_options(&sub.queue.name, self.base.config.no, self.base.config.prefetch as u16, sub.queue.expire);
+                m.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
                 let mut setup_ok = true;
                 if declare {
                     if let Err(e) = subscribe_all_bindings(&mut m, sub).await {
@@ -330,7 +330,7 @@ impl SubscribeFlow {
 
                                     if let Ok(mut fresh_moth) = MothFactory::new(&broker_clone, true).await {
                                         let sub = &config_clone.subscriptions[idx];
-                                        fresh_moth.set_consume_options(&sub.queue.name, config_clone.no, config_clone.prefetch as u16, sub.queue.expire);
+                                        fresh_moth.set_consume_options(&sub.queue.name, config_clone.moth_instance(), config_clone.prefetch as u16, sub.queue.expire);
                                         if subscribe_all_bindings(&mut fresh_moth, sub).await.is_ok() {
                                             if fresh_moth.start_consume().await.is_ok() {
                                                 log::info!("Consumer {} reconnected successfully to {}", idx, broker_clone.redacted());
@@ -347,7 +347,7 @@ impl SubscribeFlow {
 
                                     if let Ok(mut fresh_moth) = MothFactory::new(&broker_clone, true).await {
                                         let sub = &config_clone.subscriptions[idx];
-                                        fresh_moth.set_consume_options(&sub.queue.name, config_clone.no, config_clone.prefetch as u16, sub.queue.expire);
+                                        fresh_moth.set_consume_options(&sub.queue.name, config_clone.moth_instance(), config_clone.prefetch as u16, sub.queue.expire);
                                         if subscribe_all_bindings(&mut fresh_moth, sub).await.is_ok() {
                                             if fresh_moth.start_consume().await.is_ok() {
                                                 log::info!("Consumer {} reconnected successfully to {}", idx, broker_clone.redacted());
@@ -449,7 +449,7 @@ impl Flow for SubscribeFlow {
             broker.password = cred.url.password().map(String::from);
 
             let mut moth = MothFactory::new(&broker, true).await?;
-            moth.set_consume_options(&sub.queue.name, self.base.config.no, self.base.config.prefetch as u16, sub.queue.expire);
+            moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
             moth.declare_queue(&sub.queue.name).await?;
             self.declaration_moths.push(Arc::new(Mutex::new(moth)));
         }
@@ -468,7 +468,7 @@ impl Flow for SubscribeFlow {
             broker.password = cred.url.password().map(String::from);
 
             let mut moth = MothFactory::new(&broker, true).await?;
-            moth.set_consume_options(&sub.queue.name, self.base.config.no, self.base.config.prefetch as u16, sub.queue.expire);
+            moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
             // Group bindings by exchange: one subscription may span multiple
             // exchanges (e.g. multi_static_flow's cdnld_f21).
             let mut by_exchange: Vec<(String, Vec<String>)> = Vec::new();

@@ -113,7 +113,7 @@ impl SenderFlow {
         
         let moth: Box<dyn Moth> = match MothFactory::new(&broker, true).await {
             Ok(mut m) => {
-                m.set_consume_options(&sub.queue.name, self.base.config.no, self.base.config.prefetch as u16, sub.queue.expire);
+                m.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
                 let mut setup_ok = true;
                 if declare {
                     let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
@@ -226,7 +226,7 @@ impl Flow for SenderFlow {
             broker.password = cred.url.password().map(String::from);
 
             let mut moth = MothFactory::new(&broker, true).await?;
-            moth.set_consume_options(&sub.queue.name, self.base.config.no, self.base.config.prefetch as u16, sub.queue.expire);
+            moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
             moth.declare_queue(&sub.queue.name).await?;
             self.declaration_moths.push(Arc::new(Mutex::new(moth)));
         }
@@ -245,7 +245,7 @@ impl Flow for SenderFlow {
             broker.password = cred.url.password().map(String::from);
 
             let mut moth = MothFactory::new(&broker, true).await?;
-            moth.set_consume_options(&sub.queue.name, self.base.config.no, self.base.config.prefetch as u16, sub.queue.expire);
+            moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
             let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
             let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
             for topic in &topics {

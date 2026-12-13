@@ -1278,6 +1278,13 @@ impl Config {
         }
     }
 
+    /// The instance number to use for MQTT client ids: the daemon
+    /// instance number when running as a daemon instance, else the
+    /// `no` option.
+    pub fn moth_instance(&self) -> Option<u32> {
+        self.instance.or(self.no)
+    }
+
     pub fn resolve_post_exchanges(&self) -> Vec<String> {
         let mut exchange_root = self.post_exchange.clone()
             .unwrap_or_else(|| {
@@ -1826,6 +1833,18 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.appname, "sr3rs");
         assert_eq!(config.exchange, "xpublic");
+    }
+
+    #[test]
+    fn test_moth_instance_prefers_daemon_instance() {
+        let mut config = Config::new();
+        assert_eq!(config.moth_instance(), None);
+        // `no` alone (no daemon instance) is used.
+        config.no = Some(2);
+        assert_eq!(config.moth_instance(), Some(2));
+        // the daemon instance number wins.
+        config.instance = Some(5);
+        assert_eq!(config.moth_instance(), Some(5));
     }
 
     #[test]

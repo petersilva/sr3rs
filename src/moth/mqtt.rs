@@ -55,11 +55,12 @@ impl Mqtt {
 
     pub fn format_client_id(queue_name: Option<&str>, instance: Option<u32>, user: Option<&str>, conn_id: &str) -> String {
         if let Some(q) = queue_name {
-            if let Some(inst) = instance {
-                format!("{}_i{:02}", q, inst)
-            } else {
-                q.to_string()
-            }
+            // The client id must always carry the instance id: when the
+            // instance is unknown, default to the first instance (1).
+            // Otherwise multiple instances of one flow would share a client
+            // id and the broker would drop all but one.
+            let inst = instance.unwrap_or(1);
+            format!("{}_i{:02}", q, inst)
         } else {
             let user_part = user.unwrap_or("unknown");
             format!("sr3rs-moth-{}-{}", user_part, conn_id)
@@ -400,7 +401,7 @@ mod tests {
         );
         assert_eq!(
             Mqtt::format_client_id(Some("q1"), None, Some("alice"), "conn_1"),
-            "q1"
+            "q1_i01"
         );
         assert_eq!(
             Mqtt::format_client_id(None, None, Some("alice"), "conn_1"),
