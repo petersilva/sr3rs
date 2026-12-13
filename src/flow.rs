@@ -124,6 +124,20 @@ pub fn set_local_file_attributes(local_file: &std::path::Path, msg: &Message, co
     }
 }
 
+/// Join `base_url` and `rel_path` into the URL that accept/reject masks are
+/// matched against, carrying exactly one separator.
+///
+/// This is the rule Python applies in `Flow.accept` when building `urlToMatch`:
+/// concatenate when either side already carries a separator (dropping one when
+/// both do), otherwise insert `/`.
+fn join_url(base_url: &str, rel_path: &str) -> String {
+    match (base_url.ends_with('/'), rel_path.starts_with('/')) {
+        (true, true) => format!("{}{}", base_url, &rel_path[1..]),
+        (false, false) => format!("{}/{}", base_url, rel_path),
+        _ => format!("{}{}", base_url, rel_path),
+    }
+}
+
 #[async_trait]
 pub trait Flow: Send + Sync {
     fn config(&self) -> &Config;
@@ -259,7 +273,7 @@ pub trait Flow: Send + Sync {
         let mut rejected_count = 0;
 
         for m in worklist.incoming.drain(..) {
-            let url_to_match = format!("{}{}", m.base_url, m.rel_path);
+            let url_to_match = join_url(&m.base_url, &m.rel_path);
             let rel_path_to_match = m.rel_path.clone();
             let mut matched_filter = None;
 
@@ -1283,6 +1297,65 @@ mod tests {
         assert_eq!(wl.incoming.len(), 1);
         assert_eq!(wl.incoming[0].rel_path, "accept_me.txt");
         assert_eq!(wl.rejected.len(), 0);
+    }
+
+    /// Masks are matched against the URL, so `base_url` and `rel_path` have to be
+    /// joined the way Python joins them in `Flow.accept`:
+    ///
+    /// ```text
+    /// baseUrl ends '/' and relPath starts '/'  -> concat, dropping one
+    /// either side carries a separator          -> concat as-is
+    /// neither                                  -> baseUrl + '/' + relPath
+    /// ```
+    ///
+    /// `flow.rs` used to concatenate unconditionally, so `https://host/dir` +
+    /// `file.txt` was tested against `https://host/dirfile.txt`.
+    #[tokio::test]
+    async fn test_filter_matches_url_with_exactly_one_separator() {
+        let mut config = Config::default();
+        // Anchored on both ends so the test is about joining, not about the
+        // `is_match` vs Python's `re.match` anchoring divergence.
+        config.masks.push(crate::filter::Filter::new(
+            "^https://host/dir/file\\.txt$",
+            true,
+            std::path::PathBuf::from("."),
+            false,
+        ).unwrap());
+        config.accept_unmatched = false;
+
+        let flow = BaseFlow::new(config).unwrap();
+
+        // Neither side carries a separator: one has to be inserted.
+        let mut wl = Worklist::new();
+        wl.incoming.push(Message::new("https://host/dir", "file.txt"));
+        flow.filter(&mut wl).await.unwrap();
+        assert_eq!(
+            wl.incoming.len(),
+            1,
+            "https://host/dir + file.txt must join to https://host/dir/file.txt"
+        );
+
+        // Only the base carries one: concatenate as-is.
+        let mut wl = Worklist::new();
+        wl.incoming.push(Message::new("https://host/dir/", "file.txt"));
+        flow.filter(&mut wl).await.unwrap();
+        assert_eq!(
+            wl.incoming.len(),
+            1,
+            "https://host/dir/ + file.txt must join to https://host/dir/file.txt"
+        );
+
+        // Both carry one: exactly one survives.
+        let mut wl = Worklist::new();
+        let mut both = Message::new("https://host/dir/", "file.txt");
+        both.rel_path = "/file.txt".to_string();
+        wl.incoming.push(both);
+        flow.filter(&mut wl).await.unwrap();
+        assert_eq!(
+            wl.incoming.len(),
+            1,
+            "https://host/dir/ + /file.txt must collapse to https://host/dir/file.txt"
+        );
     }
  
     #[test] 
