@@ -72,7 +72,9 @@ Which flow tests run?
 
 #### Config String substitution.
 
-When doing flow\_setup.sh and installing configurations, the conversion logic
+Do not actually need this anymore, as conversion has now been implemented in
+the rust version, and the flow tests modified to use it.  Before,
+when doing flow\_setup.sh and installing configurations, the conversion logic
 would replace 'sr3' with 'sarra' in file paths to find the v2 configs.
 when running under rust, you ended up turning 'sr3rs' into 'sarrars' and
 so looking in ~/.config/sarrars, which failed, so no configurations were
@@ -174,15 +176,15 @@ now implemented both native Rust plugins and dynamic Python plugin loading in a 
 
 How the Hybrid Architecture Works:
    1. The user specifies a plugin in a .conf file via flowCallback sarracenia.flowcb.log.Log.
-   2. The Rust BaseFlow parses this config and asks flowcb::get_plugin() for the implementation.
-   3. get_plugin first checks if "log" corresponds to any natively built Rust plugin (like log or sample). If it finds one, it returns the blazing-fast Rust
+   2. The Rust BaseFlow parses this config and asks flowcb::get\_plugin() for the implementation.
+   3. get\_plugin first checks if "log" corresponds to any natively built Rust plugin (like log or sample). If it finds one, it returns the blazing-fast Rust
       implementation natively.
-   4. If the plugin isn't recognized (e.g., flowCallback my_custom_plugin), get_plugin automatically falls back to creating a PyWrapperPlugin.
+   4. If the plugin isn't recognized (e.g., flowCallback my\_custom\_plugin), get\_plugin automatically falls back to creating a PyWrapperPlugin.
    5. The PyWrapperPlugin spins up the embedded Python interpreter (via PyO3), adds ~/.config/sr3/plugins to the sys.path, loads the .py file, and instantiates the
       Python class just like the original Python Sarracenia!
-   6. When the Rust flow loop reaches an execution phase (like after_accept), it hands off its Rust Worklist to the PyWrapperPlugin. 
+   6. When the Rust flow loop reaches an execution phase (like after\_accept), it hands off its Rust Worklist to the PyWrapperPlugin. 
    7. The wrapper seamlessly serializes the Worklist and Messages into Python dicts, executes the python plugin off the async runtime thread via
-      tokio::task::spawn_blocking (safely dodging the GIL), and maps the resulting arrays back to standard Rust structs!
+      tokio::task::spawn\_blocking (safely dodging the GIL), and maps the resulting arrays back to standard Rust structs!
 
 This is the ultimate migration strategy—existing users with custom Sarracenia Python plugins won't have to rewrite a single line of code, but the underlying system
 gets all the performance and safety benefits of Rust!
@@ -200,8 +202,8 @@ search path for python modules is currently hard coded to let the tests work.
 
 In the python implementation, there is a field in messages called *deleteOnPost*  which contains the names of fields
 that are to be deleted prior to publishing a message. In the rust implemetnation, it is different, there is a 
-separate HashMap so we just omit the single delete_on_post HashMap from messages sent.  But that means that all temp 
-stuff in messages is m.delete_on_post[ 'key' ] = ['value' ] ...   
+separate HashMap so we just omit the single delete\_on\_post HashMap from messages sent.  But that means that all temp 
+stuff in messages is m.delete\_on\_post[ 'key' ] = ['value' ] ...   
 
 If a python plugin sets such a field, it needs a mapping when calling it.
 
@@ -220,7 +222,7 @@ Future enhancements.
 
 ## A stable ABI for rust plugins?
 
-  * This is a not very idiomatic rust. I'm still trying to understand. It seems like rust avoids dynamic libraries,
+  * having a stable ABI for plugins is not very idiomatic rust. I'm still trying to understand. It seems like rust avoids dynamic libraries,
     and wants everything to be compiled at once. The current plugin architecture means distributing as source
     and compiling the whole application with plugins at once. It's kind of the opposite of what a plugin should be.
 
