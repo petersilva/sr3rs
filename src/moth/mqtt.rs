@@ -12,16 +12,24 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use rumqttc::v5::{AsyncClient, MqttOptions, Event, Incoming};
-use rumqttc::v5::mqttbytes::v5::{ConnectProperties, Publish, PublishProperties};
+use rumqttc::v5::mqttbytes::v5::{ConnectProperties, PubAckReason, Publish, PublishProperties};
 use rumqttc::v5::mqttbytes::QoS;
 
 static CONNECTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+const PUBLISH_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub struct Mqtt {
     broker: Broker,
     is_subscriber: bool,
     client: Option<AsyncClient>,
     publish_rx: Mutex<Option<tokio::sync::mpsc::Receiver<Publish>>>,
+    publish_ack_request_tx: Mutex<
+        Option<
+            tokio::sync::mpsc::UnboundedSender<
+                tokio::sync::oneshot::Sender<(u16, PubAckReason)>,
+            >,
+        >,
+    >,
     worker_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
     unacked: Arc<Mutex<HashMap<u16, Publish>>>,
     queue_name: Option<String>,
@@ -56,6 +64,7 @@ impl Mqtt {
             is_subscriber,
             client: None,
             publish_rx: Mutex::new(None),
+            publish_ack_request_tx: Mutex::new(None),
             worker_handle: Mutex::new(None),
             unacked: Arc::new(Mutex::new(HashMap::new())),
             queue_name: None,
@@ -242,13 +251,41 @@ impl Mqtt {
         let cap = ((self.prefetch as usize) * 10).max(256);
         let (client, mut eventloop) = AsyncClient::new(options, cap);
         let (tx, rx) = tokio::sync::mpsc::channel(cap);
+        let (publish_ack_request_tx, mut publish_ack_request_rx) =
+            tokio::sync::mpsc::unbounded_channel::<
+                tokio::sync::oneshot::Sender<(u16, PubAckReason)>,
+            >();
 
         let worker = tokio::spawn(async move {
+            let mut pending_publish_acks = HashMap::new();
             loop {
                 match eventloop.poll().await {
                     Ok(Event::Incoming(Incoming::Publish(publish))) => {
                         if tx.send(publish).await.is_err() {
                             log::debug!("MOTH MQTT: publish receiver dropped, exiting background eventloop");
+                            break;
+                        }
+                    }
+                    Ok(Event::Incoming(Incoming::PubAck(puback))) => {
+                        Self::route_publish_ack(
+                            &mut pending_publish_acks,
+                            puback.pkid,
+                            puback.reason,
+                        );
+                    }
+                    Ok(Event::Outgoing(rumqttc::Outgoing::Publish(packet_id)))
+                        if packet_id != 0 =>
+                    {
+                        // rumqttc can emit this again when retransmitting an
+                        // in-flight QoS 1 publish after a reconnect.
+                        if pending_publish_acks.contains_key(&packet_id) {
+                            continue;
+                        }
+                        while let Some(waiter) = publish_ack_request_rx.recv().await {
+                            if waiter.is_closed() {
+                                continue;
+                            }
+                            pending_publish_acks.insert(packet_id, waiter);
                             break;
                         }
                     }
@@ -258,6 +295,22 @@ impl Mqtt {
                     }
                     Ok(_) => {}
                     Err(e) => {
+                        if let rumqttc::v5::ConnectionError::MqttState(
+                            rumqttc::v5::StateError::PubAckFail { reason },
+                        ) = &e
+                        {
+                            let packet_id = pending_publish_acks
+                                .iter()
+                                .find(|(_, waiter)| !waiter.is_closed())
+                                .map(|(packet_id, _)| *packet_id);
+                            if let Some(packet_id) = packet_id {
+                                Self::route_publish_ack(
+                                    &mut pending_publish_acks,
+                                    packet_id,
+                                    *reason,
+                                );
+                            }
+                        }
                         log::warn!("MOTH MQTT: eventloop error: {}", e);
                         tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
                     }
@@ -267,6 +320,7 @@ impl Mqtt {
 
         self.client = Some(client);
         *self.publish_rx.lock().await = Some(rx);
+        *self.publish_ack_request_tx.lock().await = Some(publish_ack_request_tx);
         *self.worker_handle.lock().await = Some(worker);
         Ok(())
     }
@@ -319,6 +373,52 @@ impl Mqtt {
                 }
             }
             Ok(None)
+        }
+    }
+
+    fn route_publish_ack(
+        pending: &mut HashMap<
+            u16,
+            tokio::sync::oneshot::Sender<(u16, PubAckReason)>,
+        >,
+        packet_id: u16,
+        reason: PubAckReason,
+    ) {
+        if let Some(waiter) = pending.remove(&packet_id) {
+            let _ = waiter.send((packet_id, reason));
+        } else {
+            log::debug!(
+                "MOTH MQTT: received unmatched PUBACK for packet id {}",
+                packet_id
+            );
+        }
+    }
+
+    async fn wait_for_publish_ack(
+        receiver: tokio::sync::oneshot::Receiver<(u16, PubAckReason)>,
+    ) -> Result<()> {
+        let (packet_id, reason) = tokio::time::timeout(PUBLISH_ACK_TIMEOUT, receiver)
+            .await
+            .context("timed out waiting for MQTT PUBACK")?
+            .context("MQTT eventloop stopped before PUBACK")?;
+
+        match reason {
+            PubAckReason::Success => {
+                log::debug!("MOTH MQTT: broker PUBACK received for packet id {}", packet_id);
+                Ok(())
+            }
+            PubAckReason::NoMatchingSubscribers => {
+                log::warn!(
+                    "MOTH MQTT: broker PUBACK for packet id {} reports no matching subscribers",
+                    packet_id
+                );
+                Ok(())
+            }
+            reason => anyhow::bail!(
+                "MQTT broker rejected publish packet {} with PUBACK reason {:?}",
+                packet_id,
+                reason
+            ),
         }
     }
 }
@@ -446,6 +546,15 @@ impl Moth for Mqtt {
 
             log::info!("MOTH MQTT publish: topic={:?} exchange={:?}", safe_topic, exchange);
 
+            let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+            self.publish_ack_request_tx
+                .lock()
+                .await
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("MQTT publish acknowledgment worker not initialized"))?
+                .send(ack_tx)
+                .map_err(|_| anyhow::anyhow!("MQTT publish acknowledgment worker stopped"))?;
+
             client.publish_with_properties(
                 safe_topic,
                 QoS::AtLeastOnce,
@@ -453,6 +562,7 @@ impl Moth for Mqtt {
                 raw_body.into_bytes(),
                 props,
             ).await?;
+            Self::wait_for_publish_ack(ack_rx).await?;
 
             Ok(())
         } else {
@@ -489,6 +599,7 @@ impl Moth for Mqtt {
         }
         self.client = None;
         *self.publish_rx.lock().await = None;
+        *self.publish_ack_request_tx.lock().await = None;
         self.unacked.lock().await.clear();
         Ok(())
     }
@@ -542,6 +653,34 @@ mod tests {
                 .and_then(|properties| properties.session_expiry_interval),
             Some(0)
         );
+    }
+
+    #[test]
+    fn test_puback_is_routed_to_matching_waiter() {
+        let mut pending = HashMap::new();
+        let (ack_tx, mut ack_rx) = tokio::sync::oneshot::channel();
+        pending.insert(42, ack_tx);
+
+        Mqtt::route_publish_ack(&mut pending, 41, PubAckReason::Success);
+        assert!(matches!(
+            ack_rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+
+        Mqtt::route_publish_ack(&mut pending, 42, PubAckReason::Success);
+        assert_eq!(
+            ack_rx.try_recv().unwrap(),
+            (42, PubAckReason::Success)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_wait_for_publish_ack_rejects_negative_puback() {
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        ack_tx.send((7, PubAckReason::NotAuthorized)).unwrap();
+
+        let error = Mqtt::wait_for_publish_ack(ack_rx).await.unwrap_err();
+        assert!(error.to_string().contains("NotAuthorized"));
     }
 
     #[test]

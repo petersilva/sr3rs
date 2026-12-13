@@ -114,12 +114,33 @@ impl DiskNoDupePlugin {
         };
 
         let mut state = self.state.lock().unwrap();
-        if let Some(kdict) = state.cache_dict.get_mut(&key) {
-            kdict.remove(&path);
-            if kdict.is_empty() {
+        let (removed, is_empty) = if let Some(kdict) = state.cache_dict.get_mut(&key) {
+            let removed = kdict.remove(&path).is_some();
+            (removed, kdict.is_empty())
+        } else {
+            (false, false)
+        };
+        if removed {
+            if is_empty {
                 state.cache_dict.remove(&key);
             }
-            crate::debug!("DiskNoDupePlugin: removed failed item from cache: key={} path={}", key, path);
+
+            let encoded_path = utf8_percent_encode(&path, NON_ALPHANUMERIC).to_string();
+            if let Some(fp) = &mut state.fp {
+                if let Err(e) = writeln!(fp, "! {} {}", key, encoded_path).and_then(|_| fp.flush()) {
+                    crate::error!(
+                        "DiskNoDupePlugin: failed to persist removal from cache: key={} path={}: {}",
+                        key,
+                        path,
+                        e
+                    );
+                }
+            }
+            crate::debug!(
+                "DiskNoDupePlugin: removed failed item from cache: key={} path={}",
+                key,
+                path
+            );
         }
     }
 
@@ -142,6 +163,24 @@ impl DiskNoDupePlugin {
                 if let Ok(line) = line {
                     let words: Vec<&str> = line.split_whitespace().collect();
                     if words.len() >= 3 {
+                        if words[0] == "!" {
+                            let key = words[1];
+                            let path = percent_decode_str(words[2]).decode_utf8_lossy().to_string();
+                            let (removed, is_empty) = if let Some(kdict) = state.cache_dict.get_mut(key) {
+                                let removed = kdict.remove(&path).is_some();
+                                (removed, kdict.is_empty())
+                            } else {
+                                (false, false)
+                            };
+                            if removed {
+                                state.count = state.count.saturating_sub(1);
+                            }
+                            if is_empty {
+                                state.cache_dict.remove(key);
+                            }
+                            continue;
+                        }
+
                         let key = words[0];
                         if let Ok(ctime) = words[1].parse::<f64>() {
                             let qpath = words[2];
@@ -406,6 +445,43 @@ mod tests {
 
         assert_eq!(wl2.incoming.len(), 0);
         assert_eq!(wl2.rejected.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_disk_nodupe_post_failure_is_not_restored_after_restart() {
+        let tmp = tempdir().unwrap();
+        let mut config = Config::default();
+        config.component = "sarra".to_string();
+        config.configname = Some("post_failure_test".to_string());
+        config.nodupe_ttl = std::time::Duration::from_secs(3600);
+
+        let mtime = (DiskNoDupePlugin::now_flt() - 100.0).to_string();
+        let mut msg = Message::new("https://NotARealURL", "failed_publish.txt");
+        msg.fields.insert("mtime".to_string(), mtime);
+
+        let cache_file = tmp.path().join("recent_files.cache");
+        let mut plugin = DiskNoDupePlugin::new(&config);
+        plugin.state.lock().unwrap().cache_file = cache_file.clone();
+        plugin.on_start().await.unwrap();
+
+        let mut first = Worklist::new();
+        first.incoming.push(msg.clone());
+        plugin.after_accept(&mut first).await.unwrap();
+        assert_eq!(first.incoming.len(), 1);
+
+        // A failed post (including a missing MQTT PUBACK) removes the
+        // optimistic after_accept entry and persists that removal.
+        plugin.on_post_failed(&msg).await.unwrap();
+
+        let mut restarted = DiskNoDupePlugin::new(&config);
+        restarted.state.lock().unwrap().cache_file = cache_file;
+        restarted.on_start().await.unwrap();
+        let mut retry = Worklist::new();
+        retry.incoming.push(msg);
+        restarted.after_accept(&mut retry).await.unwrap();
+
+        assert_eq!(retry.incoming.len(), 1);
+        assert!(retry.rejected.is_empty());
     }
 
     #[tokio::test]
