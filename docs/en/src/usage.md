@@ -8,10 +8,20 @@ Behaviours and options defined over there should, in general, work the same in s
 
 Differences from the Python implementation:
 
+ * All components defaults in \<component\>/default.inc so they are user visible, and can be changed by the user.
+   This means we can be a bit more opinionated about defaults, since users can change them if they disagree.
+   in Python they are built-in.
+
+   * Default *reject .*\.tmp$ is included as component default for post, poll and watch components.
+     So flows automatically use that file transfer completion scheme.
+
  * poll:
    * Default *sleep* setting (which sets the polling scheduled\_interval) is 5 seconds. In sr3, it is 0.1 seconds.
    * Default includes *reject .*\.tmp$* (which you can see in poll/default.inc.) In Python, you have to add that yourself.
 
  * watch:
    * will create hardlinks events when appropriate, where the python version will just generate a regular file event.
+
+ * cpost, and cpump do not call the c version, but are aliases for the built-in rust post.
+   They are present so tests and legacy configurations work unchanged, but use of the components is deprecated.
 

@@ -157,6 +157,8 @@ Elements already addressed in the current implementation.
  * refactor to reproduce moth class with mqtt v5 support
  * flowcb plugin architecture. but for now, no dynamic ones.
  * Github Action to publish documentation tree 
+ * per component configs (like https://github.com/MetPX/sarracenia/issues/1196 ) pre-populated with built-in ones.
+   This is better than python, because the user can override them if they so choose.
 
 
  * sr3rs view starts up a GUI with a canvas. On the canvas there are:
