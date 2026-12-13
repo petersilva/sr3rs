@@ -512,6 +512,16 @@ impl Flow for SubscribeFlow {
         for moth_mutex in &self.declaration_moths {
             let mut moth = moth_mutex.lock().await;
             for sub in &self.base.config.subscriptions {
+                if sub
+                    .broker
+                    .as_ref()
+                    .map(|cred| matches!(cred.url.scheme(), "mqtt" | "mqtts"))
+                    .unwrap_or(false)
+                {
+                    // MQTT sessions are client-id scoped. The standalone
+                    // cleanup below purges every configured instance id.
+                    continue;
+                }
                 if !deleted_queues.contains(&sub.queue.name) {
                     if last_log_time.elapsed().as_secs() >= 10 {
                         log::info!("Deleting queue: {}", sub.queue.name);
@@ -527,6 +537,42 @@ impl Flow for SubscribeFlow {
         // 2. Standalone cleanup connections
         for (broker_url, queues) in broker_map {
             let broker = crate::broker::Broker::parse(&broker_url)?;
+            if matches!(broker.url.scheme(), "mqtt" | "mqtts") {
+                let mut unique_queues = std::collections::HashSet::new();
+                for queue_name in queues {
+                    if !unique_queues.insert(queue_name.clone()) {
+                        continue;
+                    }
+                    if last_log_time.elapsed().as_secs() >= 10 {
+                        log::info!(
+                            "Purging MQTT subscriber sessions for queue {} ({} instances)",
+                            queue_name,
+                            self.base.config.instances.max(1)
+                        );
+                        last_log_time = std::time::Instant::now();
+                    }
+                    match MothFactory::purge_mqtt_sessions(
+                        &broker,
+                        &queue_name,
+                        self.base.config.instances,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            deleted_queues.insert(queue_name);
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "Failed to purge MQTT sessions for queue {}: {}",
+                                queue_name,
+                                e
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
+
             log::info!("Connecting to broker for standalone queue deletion: {}", redact_url(&broker_url));
             if let Ok(mut moth) = MothFactory::new(&broker, false).await {
                 for q_name in queues {

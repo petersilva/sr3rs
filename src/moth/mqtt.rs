@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use crate::moth::Moth;
 use crate::broker::Broker;
 use crate::message::Message;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -82,6 +82,88 @@ impl Mqtt {
         }
     }
 
+    fn connection_options(
+        broker: &Broker,
+        client_id: String,
+        clean_start: bool,
+        session_expiry_interval: Option<u32>,
+    ) -> MqttOptions {
+        let is_tls = broker.url.scheme() == "mqtts";
+        let host = broker.url.host_str().unwrap_or("localhost");
+        let port = broker.url.port().unwrap_or(if is_tls { 8883 } else { 1883 });
+
+        let mut options = MqttOptions::new(client_id, host, port);
+        options.set_keep_alive(std::time::Duration::from_secs(60));
+        options.set_clean_start(clean_start);
+
+        if let Some(session_expiry_interval) = session_expiry_interval {
+            let mut properties = ConnectProperties::new();
+            properties.session_expiry_interval = Some(session_expiry_interval);
+            options.set_connect_properties(properties);
+        }
+
+        if let Some(user) = &broker.user {
+            let pass = broker.password.as_deref().unwrap_or("");
+            options.set_credentials(user, pass);
+        }
+
+        if is_tls {
+            options.set_transport(rumqttc::Transport::tls_with_default_config());
+        }
+
+        options
+    }
+
+    /// Delete one persistent MQTT subscriber session without subscribing to it.
+    ///
+    /// MQTT has no queue-delete packet. Connecting with the same client ID and
+    /// Clean Start set discards that client's stored subscriptions and queued
+    /// messages. A zero session expiry ensures the fresh, empty session is not
+    /// retained when this cleanup connection disconnects.
+    pub async fn purge_session(broker: &Broker, queue_name: &str, instance: u32) -> Result<()> {
+        let client_id = Self::format_client_id(Some(queue_name), Some(instance));
+        let options = Self::connection_options(broker, client_id.clone(), true, Some(0));
+        let (client, mut eventloop) = AsyncClient::new(options, 16);
+        let timeout = std::time::Duration::from_secs(10);
+
+        let connack = tokio::time::timeout(timeout, async {
+            loop {
+                if let Event::Incoming(Incoming::ConnAck(connack)) = eventloop.poll().await? {
+                    return Ok::<_, anyhow::Error>(connack);
+                }
+            }
+        })
+        .await
+        .context("timed out connecting to MQTT broker to purge session")??;
+
+        if connack.session_present {
+            log::warn!(
+                "MOTH MQTT: broker reported a resumed session while purging client_id '{}'",
+                client_id
+            );
+        }
+
+        client.disconnect().await?;
+        tokio::time::timeout(timeout, async {
+            loop {
+                if matches!(
+                    eventloop.poll().await?,
+                    Event::Outgoing(rumqttc::Outgoing::Disconnect)
+                ) {
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await
+        .context("timed out disconnecting after MQTT session purge")??;
+
+        log::info!(
+            "MOTH MQTT: purged persistent session for client_id '{}'",
+            client_id
+        );
+        Ok(())
+    }
+
     pub fn format_subscription_topic(queue_name: &str, exchange: &str, topic: &str) -> String {
         let mqtt_topic = topic.replace('.', "/").replace('*', "+");
         let full_topic = if !exchange.is_empty() && exchange != "/" {
@@ -145,29 +227,17 @@ impl Mqtt {
             is_tls
         );
 
-        let mut options = MqttOptions::new(cid, host, port);
-        options.set_keep_alive(std::time::Duration::from_secs(60));
+        let mut options = Self::connection_options(
+            &self.broker,
+            cid,
+            !persistent_session,
+            if persistent_session {
+                Some(Self::session_expiry_interval(self.expire))
+            } else {
+                None
+            },
+        );
         options.set_manual_acks(true);
-        options.set_clean_start(!persistent_session);
-
-        if persistent_session {
-            // MQTT 5 defaults the session expiry to zero, which discards the
-            // subscription as soon as a graceful shutdown disconnects. Keep
-            // subscriber sessions across process restarts unless the queue
-            // explicitly configures a shorter expiry.
-            let mut properties = ConnectProperties::new();
-            properties.session_expiry_interval = Some(Self::session_expiry_interval(self.expire));
-            options.set_connect_properties(properties);
-        }
-
-        if let Some(user) = &self.broker.user {
-            let pass = self.broker.password.as_deref().unwrap_or("");
-            options.set_credentials(user, pass);
-        }
-
-        if is_tls {
-            options.set_transport(rumqttc::Transport::tls_with_default_config());
-        }
 
         let cap = ((self.prefetch as usize) * 10).max(256);
         let (client, mut eventloop) = AsyncClient::new(options, cap);
@@ -402,8 +472,11 @@ impl Moth for Mqtt {
         self.subscribe(&[topic.to_string()], exchange, queue_name).await
     }
 
-    async fn delete_queue(&mut self, _queue_name: &str) -> Result<()> {
-        Ok(())
+    async fn delete_queue(&mut self, queue_name: &str) -> Result<()> {
+        if self.client.is_some() {
+            self.close().await?;
+        }
+        Self::purge_session(&self.broker, queue_name, self.instance.unwrap_or(1)).await
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -449,6 +522,26 @@ mod tests {
         assert_eq!(Mqtt::session_expiry_interval(Some(0.0)), 0);
         assert_eq!(Mqtt::session_expiry_interval(Some(-1.0)), 0);
         assert_eq!(Mqtt::session_expiry_interval(Some(f64::INFINITY)), u32::MAX);
+    }
+
+    #[test]
+    fn test_purge_session_options_reset_the_stored_session() {
+        let broker = Broker::parse("mqtt://alice@localhost/").unwrap();
+        let options = Mqtt::connection_options(
+            &broker,
+            Mqtt::format_client_id(Some("q1"), Some(3)),
+            true,
+            Some(0),
+        );
+
+        assert_eq!(options.client_id(), "q1_i03");
+        assert!(options.clean_start());
+        assert_eq!(
+            options
+                .connect_properties()
+                .and_then(|properties| properties.session_expiry_interval),
+            Some(0)
+        );
     }
 
     #[test]

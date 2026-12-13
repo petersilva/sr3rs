@@ -137,4 +137,23 @@ impl MothFactory {
             _ => Err(anyhow::anyhow!("Unsupported protocol scheme: {}", scheme)),
         }
     }
+
+    /// Purge persistent MQTT subscriber sessions for every configured
+    /// instance of a queue. Other protocols manage queue cleanup through
+    /// `delete_queue` and do not need this operation.
+    pub async fn purge_mqtt_sessions(
+        broker: &Broker,
+        queue_name: &str,
+        instances: u32,
+    ) -> Result<()> {
+        if !matches!(broker.url.scheme(), "mqtt" | "mqtts") {
+            return Ok(());
+        }
+
+        for instance in 1..=instances.max(1) {
+            mqtt::Mqtt::purge_session(broker, queue_name, instance).await?;
+        }
+
+        Ok(())
+    }
 }
