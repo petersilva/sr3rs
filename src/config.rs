@@ -263,7 +263,7 @@ impl Default for Config {
             force_polling: false,
             inline: false,
             inline_byte_max: 4096,
-            time_copy: false,
+            time_copy: true,
             identity_method: "sha512".to_string(),
             post_paths: Vec::new(),
             memory_max: 0,
@@ -382,12 +382,12 @@ impl Config {
 
     fn get_component_default_inc_content(component: &str) -> Option<&'static str> {
         match component {
-            "poll" => Some("# Component defaults for poll\nnodupe_ttl 7h\npermDefault 400\nsleep 5\nreject .*\\.tmp$\n"),
+            "poll" => Some("# Component defaults for poll\nnodupe_ttl 7h\nfileAgeMax 30d\npermDefault 400\nsleep 5\nreject .*\\.tmp$\n"),
             "subscribe" => Some("# Component defaults for subscribe\ndownload on\nmirror off\n"),
             "sarra" => Some("# Component defaults for sarra\ndownload on\n"),
             "sender" => Some("# Component defaults for sender\ndownload on\n"),
-            "post" | "cpost" => Some("# Component defaults for post\ndownload off\npost_on_start off\nsleep 0\nreject .*\\.tmp$\n"),
-            "watch" => Some("# Component defaults for watch\ndownload off\nsleep 5\nreject .*\\.tmp$\n"),
+            "post" | "cpost" => Some("# Component defaults for post\ndownload off\nsleep 0\nreject .*\\.tmp$\n"),
+            "watch" => Some("# Component defaults for watch\ndownload off\nreject .*\\.tmp$\n"),
             "shovel" | "cpump" | "report" => Some("# Component defaults for shovel\ndownload off\n"),
             "winnow" => Some("# Component defaults for winnow\ndownload off\nnodupe_ttl 300\n"),
             _ => None,

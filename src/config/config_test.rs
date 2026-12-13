@@ -338,6 +338,104 @@ fn test_component_default_does_not_leak_across_components() {
 }
 
 #[test]
+fn test_poll_component_default_sets_file_age_max() {
+    use tempfile::tempdir;
+
+    // Python's poll module carries fileAgeMax = 30 days ( sarracenia/flow/poll.py ), while
+    // its base config leaves fileAgeMax at 0 = disabled ( config/__init__.py:887 ). sr3rs's
+    // base already agrees at 0, but its component overlay did not carry the cutoff, so poll
+    // would consider arbitrarily old files that Python skips -- and would announce them.
+    //
+    // Both implementations treat 0 as "no limit" ( gather_file.rs:288 vs gather/file.py:478 ),
+    // so only the component layer can differ here.
+    let dir = tempdir().unwrap();
+
+    let mut config = Config::default();
+    config.component = "poll".to_string();
+    assert!(
+        config.file_age_max.is_zero(),
+        "the base default must stay disabled, matching Python's fileAgeMax = 0"
+    );
+
+    config.load_component_defaults_in(dir.path(), "poll");
+
+    assert_eq!(
+        config.file_age_max,
+        std::time::Duration::from_secs(30 * 24 * 60 * 60),
+        "poll's <component>/default.inc must carry Python's 30-day fileAgeMax"
+    );
+}
+
+#[test]
+fn test_post_component_default_does_not_carry_post_on_start() {
+    use tempfile::tempdir;
+
+    // post_on_start only has an effect when sleep > 0 ( gather_file.rs:626 ), i.e. when a
+    // component runs as a long-lived watcher -- which is what watch is for. A one-shot post
+    // walks the tree unconditionally, so carrying the flag in post's component default would
+    // only suggest it does something. The base default ( false ) still applies, so dropping
+    // the line changes no behaviour; it removes a misleading one.
+    let dir = tempdir().unwrap();
+
+    let mut config = Config::default();
+    config.component = "post".to_string();
+    assert!(!config.post_on_start, "base default");
+
+    config.load_component_defaults_in(dir.path(), "post");
+
+    assert!(!config.post_on_start, "post_on_start must stay false from the base");
+
+    let written = std::fs::read_to_string(dir.path().join("post").join("default.inc")).unwrap();
+    assert!(
+        !written.contains("post_on_start"),
+        "post's <component>/default.inc must not carry post_on_start: {}",
+        written
+    );
+}
+
+#[test]
+fn test_watch_component_default_inherits_the_base_sleep() {
+    use tempfile::tempdir;
+
+    // Python's watch sets no sleep of its own and inherits the base 0.1s. sr3rs's watch
+    // used to carry sleep 5, which is a poll's cadence, not a watcher's: watch is
+    // event-driven ( gather_file.rs:537 arms an inotify watcher whenever sleep is
+    // non-zero ), so a5s idle backoff only delays the loop without delaying detection.
+    // Inheriting the base is both closer to Python and the faster of the two.
+    let dir = tempdir().unwrap();
+
+    let mut config = Config::default();
+    config.component = "watch".to_string();
+    assert_eq!(
+        config.sleep,
+        std::time::Duration::from_millis(100),
+        "base default, Python's sleep 0.1"
+    );
+
+    config.load_component_defaults_in(dir.path(), "watch");
+
+    assert_eq!(
+        config.sleep,
+        std::time::Duration::from_millis(100),
+        "watch must inherit the base 0.1s sleep, matching Python"
+    );
+}
+
+#[test]
+fn test_time_copy_defaults_to_true_like_python() {
+    // Python's base default_options has timeCopy = True ( sarracenia/flow/__init__.py ),
+    // and the post, poll and watch modules all re-assert it. sr3rs defaulted it to false,
+    // so a message that already carried an mtime had it overwritten with local metadata
+    // instead of being preserved ( flow.rs:83-99 ). A plain local post is unaffected --
+    // both branches fall back to std::fs::metadata there -- but relaying is not.
+    let config = Config::default();
+    assert!(
+        config.time_copy,
+        "timeCopy must default to true, matching Python"
+    );
+}
+
+#[test]
 fn test_declared_env_is_not_cleared_by_load() {
     use tempfile::tempdir;
 
