@@ -138,6 +138,18 @@ fn join_url(base_url: &str, rel_path: &str) -> String {
     }
 }
 
+/// Report a message that cannot be turned into a transfer because a required
+/// field is absent.
+///
+/// 422 is Python's `known_report_codes` entry *"Unprocessable Content: could
+/// not determine path to transfer to"*, and the code `Flow.work` uses for the
+/// same shape of failure (`new_dir message field missing`).  404 is reserved
+/// for *"no pattern match"* -- a mask reject -- and 400 is not in the table at
+/// all, so Python would log it as an unknown report code.
+fn reject_malformed(msg: &mut Message, field: &str) {
+    msg.set_report(422, format!("missing {field}"));
+}
+
 #[async_trait]
 pub trait Flow: Send + Sync {
     fn config(&self) -> &Config;
@@ -273,6 +285,27 @@ pub trait Flow: Send + Sync {
         let mut rejected_count = 0;
 
         for m in worklist.incoming.drain(..) {
+            // No baseUrl means there is no URL to match or download from, and
+            // no relPath means no file to transfer -- `message_adjust_filter`
+            // would derive an empty `new_file` and `work()` would aim the
+            // download at the destination directory itself.  Either way the
+            // message is malformed rather than unmatched, so this is checked
+            // before the masks: no pattern can rescue it.  Python has no
+            // graceful path either -- `m['baseUrl'][-1]` in `Flow.accept`
+            // raises IndexError.
+            if m.base_url.trim().is_empty() || m.rel_path.trim().is_empty() {
+                let mut msg = m;
+                let field = if msg.base_url.trim().is_empty() {
+                    "baseUrl"
+                } else {
+                    "relPath"
+                };
+                reject_malformed(&mut msg, field);
+                worklist.rejected.push(msg);
+                rejected_count += 1;
+                continue;
+            }
+
             // Python matches masks against `urlToMatch` only; the bare `rel_path`
             // is never tested on its own.
             let url_to_match = join_url(&m.base_url, &m.rel_path);
@@ -1344,6 +1377,73 @@ mod tests {
         flow.filter(&mut wl).await.unwrap();
         assert_eq!(wl.incoming.len(), 1);
         assert_eq!(flow.metrics().lock().await.flow.msg_count_rejected, 0);
+    }
+
+    /// A message with no `base_url` has no URL to match against or download
+    /// from, so it is malformed rather than merely unmatched.  Python has no
+    /// graceful path for this either: `m['baseUrl'][-1]` in `Flow.accept`
+    /// raises `IndexError`.  sr3rs rejects it instead of crashing, and does so
+    /// before the masks are consulted -- no pattern can rescue it.
+    #[tokio::test]
+    async fn test_filter_rejects_message_without_base_url() {
+        let mut config = Config::default();
+        // Even an accepting-everything mask must not let it through.
+        config.masks.push(
+            crate::filter::Filter::new(".*", true, std::path::PathBuf::from("."), false).unwrap(),
+        );
+        config.accept_unmatched = true;
+
+        let flow = BaseFlow::new(config).unwrap();
+        let mut wl = Worklist::new();
+        wl.incoming.push(Message::new("", "sub/file.txt"));
+        flow.filter(&mut wl).await.unwrap();
+
+        assert!(
+            wl.incoming.is_empty(),
+            "a message with no base_url must not be accepted"
+        );
+        assert_eq!(flow.metrics().lock().await.flow.msg_count_rejected, 1);
+    }
+
+    /// The corollary to a missing `base_url`: no `rel_path` means no file to
+    /// transfer.  `message_adjust_filter` derives an empty `new_file` from it,
+    /// and `work()` then joins that onto `new_dir` -- aiming the download at the
+    /// destination directory itself.  `v03` decoding starts both fields empty
+    /// and only fills them when the key is present, so this is reachable from
+    /// the broker.
+    #[tokio::test]
+    async fn test_filter_rejects_message_without_rel_path() {
+        let mut config = Config::default();
+        // Even an accepting-everything mask must not let it through.
+        config.masks.push(
+            crate::filter::Filter::new(".*", true, std::path::PathBuf::from("."), false).unwrap(),
+        );
+        config.accept_unmatched = true;
+
+        let flow = BaseFlow::new(config).unwrap();
+        let mut wl = Worklist::new();
+        wl.incoming.push(Message::new("https://host/dir", ""));
+        flow.filter(&mut wl).await.unwrap();
+
+        assert!(
+            wl.incoming.is_empty(),
+            "a message with no rel_path must not be accepted"
+        );
+        assert_eq!(flow.metrics().lock().await.flow.msg_count_rejected, 1);
+    }
+
+    /// The report code for a malformed message is 422, not 400.  Python's
+    /// `known_report_codes` defines it as *"Unprocessable Content: could not
+    /// determine path to transfer to"*, and `Flow.work` uses 422 for the
+    /// same shape of failure (`new_dir message field missing`).  404 is
+    /// reserved for *"no pattern match"* -- a mask reject.
+    #[test]
+    fn test_malformed_message_reports_422() {
+        let mut msg = Message::new("", "");
+        reject_malformed(&mut msg, "baseUrl");
+        let report = msg.report.expect("reject_malformed must set a report");
+        assert_eq!(report.code, 422);
+        assert!(report.message.contains("baseUrl"), "the report must name the absent field");
     }
 
     /// Masks are matched against the URL, so `base_url` and `rel_path` have to be
