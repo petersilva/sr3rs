@@ -67,7 +67,7 @@ impl Mqtt {
         })
     }
 
-    pub fn format_client_id(queue_name: Option<&str>, instance: Option<u32>, user: Option<&str>, conn_id: &str) -> String {
+    pub fn format_client_id(queue_name: Option<&str>, instance: Option<u32>) -> String {
         if let Some(q) = queue_name {
             // The client id must always carry the instance id: when the
             // instance is unknown, default to the first instance (1).
@@ -76,8 +76,9 @@ impl Mqtt {
             let inst = instance.unwrap_or(1);
             format!("{}_i{:02}", q, inst)
         } else {
-            let user_part = user.unwrap_or("unknown");
-            format!("sr3rs-moth-{}-{}", user_part, conn_id)
+            // MQTT 5 allows the broker to assign an ID to a clean-start
+            // client. Publisher-only connections have no durable session.
+            String::new()
         }
     }
 
@@ -120,25 +121,36 @@ impl Mqtt {
             return Ok(());
         }
 
-        let cid = Self::format_client_id(
-            self.queue_name.as_deref(),
-            self.instance,
-            self.broker.user.as_deref(),
-            &self.connection_id,
-        );
+        let persistent_session = self.is_subscriber && self.queue_name.is_some();
+        let cid = if persistent_session {
+            Self::format_client_id(self.queue_name.as_deref(), self.instance)
+        } else {
+            String::new()
+        };
+        let cid_for_log = if cid.is_empty() {
+            "<broker-assigned>"
+        } else {
+            &cid
+        };
 
         let host = self.broker.url.host_str().unwrap_or("localhost");
         let is_tls = self.broker.url.scheme() == "mqtts";
         let port = self.broker.url.port().unwrap_or(if is_tls { 8883 } else { 1883 });
 
-        log::info!("MOTH MQTT: connecting to {}:{} with client_id '{}' (tls: {})", host, port, cid, is_tls);
+        log::info!(
+            "MOTH MQTT: connecting to {}:{} with client_id '{}' (tls: {})",
+            host,
+            port,
+            cid_for_log,
+            is_tls
+        );
 
         let mut options = MqttOptions::new(cid, host, port);
         options.set_keep_alive(std::time::Duration::from_secs(60));
         options.set_manual_acks(true);
-        options.set_clean_start(false);
+        options.set_clean_start(!persistent_session);
 
-        if self.is_subscriber {
+        if persistent_session {
             // MQTT 5 defaults the session expiry to zero, which discards the
             // subscription as soon as a graceful shutdown disconnects. Keep
             // subscriber sessions across process restarts unless the queue
@@ -420,17 +432,14 @@ mod tests {
     #[test]
     fn test_format_client_id() {
         assert_eq!(
-            Mqtt::format_client_id(Some("q1"), Some(2), Some("alice"), "conn_1"),
+            Mqtt::format_client_id(Some("q1"), Some(2)),
             "q1_i02"
         );
         assert_eq!(
-            Mqtt::format_client_id(Some("q1"), None, Some("alice"), "conn_1"),
+            Mqtt::format_client_id(Some("q1"), None),
             "q1_i01"
         );
-        assert_eq!(
-            Mqtt::format_client_id(None, None, Some("alice"), "conn_1"),
-            "sr3rs-moth-alice-conn_1"
-        );
+        assert_eq!(Mqtt::format_client_id(None, None), "");
     }
 
     #[test]
