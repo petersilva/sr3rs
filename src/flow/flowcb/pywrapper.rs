@@ -344,6 +344,14 @@ class MockConfig:
             kwargs.set_item("component", &_config.component)?;
             kwargs.set_item("config", _config.configname.clone().unwrap_or_else(|| "unknown".to_string()))?;
             kwargs.set_item("logLevel", &_config.log_level)?;
+            kwargs.set_item(
+                "path",
+                _config
+                    .path
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+            )?;
             if let Some(pbd) = &_config.post_base_dir {
                 kwargs.set_item("post_baseDir", pbd.to_string_lossy().to_string())?;
             }

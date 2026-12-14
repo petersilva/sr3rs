@@ -35,6 +35,7 @@ async fn main() -> eframe::Result<()> {
             .with_icon(icon)
             .with_app_id("sr3rs_ui")
             .with_drag_and_drop(true),
+        persist_window: true,
         ..Default::default()
     };
     

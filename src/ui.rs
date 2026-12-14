@@ -7,6 +7,10 @@ use eframe::egui;
 use std::collections::HashMap;
 use serde::{Serialize, Deserialize};
 
+const SHOW_STORAGE_POSITION_KEY: &str = "__sr3rs_ui_show_storage";
+const GRAPH_VIEW_OFFSET_KEY: &str = "__sr3rs_ui_graph_view_offset";
+const GRAPH_VIEW_ZOOM_KEY: &str = "__sr3rs_ui_graph_view_zoom";
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ConfigInfo {
     pub name: String,
@@ -14,6 +18,19 @@ pub struct ConfigInfo {
     pub exchange: String,
     pub post_exchanges: Vec<String>,
     pub file_path: String,
+    /// Local output directory configured with `directory`.
+    #[serde(default)]
+    pub directory: Option<String>,
+    /// Local input directories configured with `path`.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Explicit `post_baseDir`, used as a read location by post/cpost/watch.
+    #[serde(default)]
+    pub post_base_dir: Option<String>,
+    #[serde(default = "default_file_protocol")]
+    pub read_protocol: String,
+    #[serde(default = "default_file_protocol")]
+    pub write_protocol: String,
     pub subtopics: Vec<String>,
     pub state: String,
 }
@@ -29,6 +46,22 @@ pub struct Edge {
     pub end_idx: usize,
     pub post_exchange: String,
     pub subtopics: Vec<String>,
+}
+
+pub struct StorageNode {
+    pub path: String,
+    pub pos: egui::Pos2,
+    pub readers: Vec<StorageLink>,
+    pub writers: Vec<StorageLink>,
+}
+
+pub struct StorageLink {
+    pub config_idx: usize,
+    pub protocol: String,
+}
+
+fn default_file_protocol() -> String {
+    "file:".to_string()
 }
 
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
@@ -62,6 +95,22 @@ impl IoBackend for NativeBackend {
                     exchange: config.resolve_exchange(),
                     post_exchanges: config.resolve_post_exchanges(),
                     file_path: config_file.clone(),
+                    directory: config.directory_configured
+                        .then(|| normalize_storage_path(&config.directory.to_string_lossy())),
+                    paths: config.path.iter()
+                        .map(|path| normalize_storage_path(&path.to_string_lossy()))
+                        .collect(),
+                    post_base_dir: config.post_base_dir_configured
+                        .then(|| config.post_base_dir.as_ref())
+                        .flatten()
+                        .map(|path| normalize_storage_path(&path.to_string_lossy())),
+                    read_protocol: storage_protocol_label(
+                        config.poll_url.as_deref().map(|url| ("pollUrl", url)),
+                    ),
+                    // post_baseUrl is an advertised content URL, not a storage transport.
+                    write_protocol: storage_protocol_label(
+                        config.send_to.as_deref().map(|url| ("sendTo", url)),
+                    ),
                     state: crate::utils::get_state(&config_file),
                     subtopics: {
                         let mut t: Vec<String> = config.subscriptions.iter().flat_map(|s| s.bindings.iter().map(|b| b.topic.clone())).collect();
@@ -244,6 +293,8 @@ pub struct OpenEditor {
 pub struct MyApp {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    pub storage_nodes: Vec<StorageNode>,
+    pub show_storage: bool,
     pub zoom: f32,
     pub offset: egui::Vec2,
     pub open_editors: HashMap<String, OpenEditor>,
@@ -264,6 +315,8 @@ impl MyApp {
         Self {
             nodes: Vec::new(),
             edges: Vec::new(),
+            storage_nodes: Vec::new(),
+            show_storage: true,
             zoom: 1.0,
             offset: egui::Vec2::ZERO,
             open_editors: HashMap::new(),
@@ -281,6 +334,8 @@ impl MyApp {
         Self {
             nodes: Vec::new(),
             edges: Vec::new(),
+            storage_nodes: Vec::new(),
+            show_storage: true,
             zoom: 1.0,
             offset: egui::Vec2::ZERO,
             open_editors: HashMap::new(),
@@ -357,6 +412,51 @@ impl MyApp {
         }
     }
 
+    fn open_editor_for(
+        &mut self,
+        path: String,
+        name: String,
+        component: String,
+        _ctx: &egui::Context,
+    ) {
+        if let Some(editor) = self.open_editors.get_mut(&path) {
+            editor.is_open = true;
+            return;
+        }
+
+        let backend = self.backend.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Ok(content) = pollster::block_on(backend.read_file(&path)) {
+                let editor = OpenEditor {
+                    file_path: path.clone(),
+                    content,
+                    node_name: name,
+                    node_component: component,
+                    log_lines: Vec::new(),
+                    last_log_fetch_time: -100.0,
+                    save_status: None,
+                    is_open: true,
+                };
+                self.open_editors.insert(path, editor);
+            }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.save_status = Some("Loading...".to_string());
+            let loader = self.async_load_result.clone();
+            let ctx_clone = _ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let res = backend.read_file(&path).await;
+                if let Ok(mut guard) = loader.lock() {
+                    *guard = Some(res.map(|content| (path, content, name, component)));
+                }
+                ctx_clone.request_repaint();
+            });
+        }
+    }
+
     pub fn sync_configs(&mut self) {
         // This needs to be async or handled via a message channel.
         // For simplicity in this turn, we'll let the binary handle the initial load.
@@ -365,7 +465,23 @@ impl MyApp {
     pub fn build_graph(&mut self, config_infos: Vec<ConfigInfo>, positions: HashMap<String, (f32, f32)>) {
         self.nodes.clear();
         self.edges.clear();
+        self.storage_nodes.clear();
+        self.show_storage = positions
+            .get(SHOW_STORAGE_POSITION_KEY)
+            .map(|&(value, _)| value > 0.5)
+            .unwrap_or(true);
+        if let Some(&(x, y)) = positions.get(GRAPH_VIEW_OFFSET_KEY) {
+            if x.is_finite() && y.is_finite() {
+                self.offset = egui::vec2(x, y);
+            }
+        }
+        if let Some(&(zoom, _)) = positions.get(GRAPH_VIEW_ZOOM_KEY) {
+            if zoom.is_finite() && zoom > 0.0 {
+                self.zoom = zoom;
+            }
+        }
         let mut exchange_to_nodes: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut path_to_storage: HashMap<String, usize> = HashMap::new();
 
         for (i, info) in config_infos.into_iter().enumerate() {
             let color = if info.state.contains("(ERR)") {
@@ -395,6 +511,49 @@ impl MyApp {
                 pos,
                 color,
             });
+
+            if let Some(directory) = &self.nodes[i].info.directory {
+                let write_directory = normalize_storage_path(directory);
+                add_storage_reference(
+                    &mut self.storage_nodes,
+                    &mut path_to_storage,
+                    &positions,
+                    &write_directory,
+                    i,
+                    false,
+                    &self.nodes[i].info.write_protocol,
+                    self.nodes[i].pos,
+                );
+            }
+            for path in &self.nodes[i].info.paths {
+                let read_directory = normalize_storage_path(path);
+                add_storage_reference(
+                    &mut self.storage_nodes,
+                    &mut path_to_storage,
+                    &positions,
+                    &read_directory,
+                    i,
+                    true,
+                    &self.nodes[i].info.read_protocol,
+                    self.nodes[i].pos,
+                );
+            }
+            if should_read_post_base_dir(
+                &self.nodes[i].info.component,
+                self.nodes[i].info.post_base_dir.is_some(),
+            ) {
+                let post_base_dir = self.nodes[i].info.post_base_dir.as_ref().unwrap();
+                add_storage_reference(
+                    &mut self.storage_nodes,
+                    &mut path_to_storage,
+                    &positions,
+                    post_base_dir,
+                    i,
+                    true,
+                    "file:",
+                    self.nodes[i].pos,
+                );
+            }
         }
 
         for (idx, node) in self.nodes.iter().enumerate() {
@@ -411,6 +570,193 @@ impl MyApp {
                 }
             }
         }
+    }
+}
+
+fn add_storage_reference(
+    storage_nodes: &mut Vec<StorageNode>,
+    path_to_storage: &mut HashMap<String, usize>,
+    positions: &HashMap<String, (f32, f32)>,
+    path: &str,
+    config_idx: usize,
+    reads: bool,
+    protocol: &str,
+    config_pos: egui::Pos2,
+) {
+    let storage_idx = if let Some(&idx) = path_to_storage.get(path) {
+        idx
+    } else {
+        let idx = storage_nodes.len();
+        let storage_pos = positions
+            .get(&format!("storage:{}", path))
+            .map(|&(x, y)| egui::pos2(x, y))
+            .unwrap_or(config_pos + egui::vec2(180.0, 90.0 + idx as f32 * 75.0));
+        storage_nodes.push(StorageNode {
+            path: path.to_string(),
+            pos: storage_pos,
+            readers: Vec::new(),
+            writers: Vec::new(),
+        });
+        path_to_storage.insert(path.to_string(), idx);
+        idx
+    };
+
+    let configs = if reads {
+        &mut storage_nodes[storage_idx].readers
+    } else {
+        &mut storage_nodes[storage_idx].writers
+    };
+    if !configs.iter().any(|link| {
+        link.config_idx == config_idx && link.protocol == protocol
+    }) {
+        configs.push(StorageLink {
+            config_idx,
+            protocol: protocol.to_string(),
+        });
+    }
+}
+
+fn should_read_post_base_dir(component: &str, is_configured: bool) -> bool {
+    is_configured && matches!(component, "post" | "cpost" | "watch")
+}
+
+fn normalize_storage_path(directory: &str) -> String {
+    use std::path::{Component, Path, PathBuf};
+
+    let unresolved_variable = directory.contains("${");
+    let path = Path::new(directory);
+    #[cfg(not(target_arch = "wasm32"))]
+    let path = {
+        let expanded = if directory == "~" || directory.starts_with("~/") {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| {
+                    if directory == "~" {
+                        home
+                    } else {
+                        home.join(&directory[2..])
+                    }
+                })
+                .unwrap_or_else(|| path.to_path_buf())
+        } else {
+            path.to_path_buf()
+        };
+        if expanded.is_absolute() || unresolved_variable {
+            expanded
+        } else {
+            std::env::current_dir().unwrap_or_default().join(expanded)
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let path = path.to_path_buf();
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let path = if unresolved_variable {
+        path
+    } else {
+        path.canonicalize().unwrap_or(path)
+    };
+
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() && !path.is_absolute() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized.to_string_lossy().into_owned()
+}
+
+fn storage_protocol_label(setting: Option<(&str, &str)>) -> String {
+    let Some((name, value)) = setting else {
+        return default_file_protocol();
+    };
+
+    match url::Url::parse(value) {
+        Ok(mut url) if url.scheme() != "file" => {
+            let _ = url.set_password(None);
+            format!("{} {}", name, url)
+        }
+        Ok(_) => default_file_protocol(),
+        Err(_) if value.starts_with("file:") => default_file_protocol(),
+        Err(_) if value.contains(':') => format!("{} {}", name, value),
+        Err(_) => default_file_protocol(),
+    }
+}
+
+fn draw_storage_link(painter: &egui::Painter, start: egui::Pos2, end: egui::Pos2, zoom: f32) {
+    let delta = end - start;
+    if delta.length_sq() <= f32::EPSILON {
+        return;
+    }
+
+    let direction = delta.normalized();
+    let color = egui::Color32::BLACK;
+    painter.line_segment([start, end], egui::Stroke::new(3.0 * zoom, color));
+
+    let tip = start + delta * 0.78;
+    let base = tip - direction * (13.0 * zoom);
+    let side = egui::vec2(-direction.y, direction.x) * (5.5 * zoom);
+    painter.add(egui::Shape::convex_polygon(
+        vec![tip, base + side, base - side],
+        color,
+        egui::Stroke::NONE,
+    ));
+}
+
+fn place_edge_label(
+    painter: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    anchor: egui::Pos2,
+    left_aligned: bool,
+    zoom: f32,
+    occupied: &mut Vec<egui::Rect>,
+) {
+    let galley = painter.layout_no_wrap(text.to_string(), font, color);
+    let size = galley.size();
+    let min_x = if left_aligned {
+        anchor.x
+    } else {
+        anchor.x - size.x
+    };
+    let base_rect = egui::Rect::from_min_size(
+        egui::pos2(min_x, anchor.y - size.y),
+        size,
+    );
+    let step = (size.y + 4.0 * zoom).max(10.0);
+    let rect = find_non_overlapping_label_rect(base_rect, occupied, step);
+
+    occupied.push(rect);
+    painter.galley(rect.min, galley, color);
+}
+
+fn find_non_overlapping_label_rect(
+    base: egui::Rect,
+    occupied: &[egui::Rect],
+    step: f32,
+) -> egui::Rect {
+    let mut lane = 0;
+    loop {
+        let offsets = if lane == 0 {
+            [0.0, 0.0]
+        } else {
+            [-(lane as f32) * step, lane as f32 * step]
+        };
+        for offset in offsets {
+            let shift = egui::vec2(0.0, offset);
+            let candidate = egui::Rect::from_min_max(base.min + shift, base.max + shift);
+            if !occupied.iter().any(|rect| rect.intersects(candidate)) {
+                return candidate;
+            }
+        }
+        lane += 1;
     }
 }
 
@@ -469,6 +815,7 @@ impl eframe::App for MyApp {
         }
 
         let mut save_layout = false;
+        let mut edit_requested = None;
 
         egui::CentralPanel::default().show(ctx, |ui| {
             let edge_text_color = if ui.visuals().dark_mode {
@@ -482,8 +829,18 @@ impl eframe::App for MyApp {
                 if ui.button("Reset View").clicked() {
                     self.zoom = 1.0;
                     self.offset = egui::Vec2::ZERO;
+                    save_layout = true;
                 }
-                ui.label("Scroll to zoom, drag background to pan, drag nodes to move them. Click to edit.");
+                let show_storage_response = ui.checkbox(&mut self.show_storage, "Show Storage")
+                    .on_hover_text("Hide storage cylinders and their vectors; keep broker/post_broker vectors visible");
+                if show_storage_response.changed() {
+                    save_layout = true;
+                }
+                ui.label(if self.show_storage {
+                    "Scroll to zoom; drag to pan/move. Arrows show read/write direction."
+                } else {
+                    "Storage hidden; broker/post_broker vectors remain visible."
+                });
                 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let config_dir = crate::config::paths::get_user_config_dir();
@@ -495,7 +852,10 @@ impl eframe::App for MyApp {
 
             // Handle panning
             if response.dragged() {
-                 self.offset += response.drag_delta();
+                self.offset += response.drag_delta();
+            }
+            if response.drag_stopped() {
+                save_layout = true;
             }
 
             // Handle zooming only when hovering over the graph background panel
@@ -504,6 +864,7 @@ impl eframe::App for MyApp {
                 if scroll_delta != 0.0 {
                     let zoom_factor = (scroll_delta * 0.001).exp();
                     self.zoom *= zoom_factor;
+                    save_layout = true;
                 }
             }
 
@@ -511,11 +872,29 @@ impl eframe::App for MyApp {
                 (pos.to_vec2() * self.zoom + self.offset).to_pos2()
             };
 
-            // Draw edges (lines only)
+            // Config-to-config edges represent broker/post_broker message flow.
             for edge in &self.edges {
                 let start = to_screen(self.nodes[edge.start_idx].pos);
                 let end = to_screen(self.nodes[edge.end_idx].pos);
-                painter.line_segment([start, end], egui::Stroke::new(2.0 * self.zoom, egui::Color32::from_gray(200)));
+                painter.line_segment(
+                    [start, end],
+                    egui::Stroke::new(3.0 * self.zoom, egui::Color32::from_rgb(25, 150, 65)),
+                );
+            }
+
+            let mut occupied_label_rects = Vec::new();
+            if self.show_storage {
+                for storage in &self.storage_nodes {
+                    let storage_pos = to_screen(storage.pos);
+                    for link in &storage.writers {
+                        let config_pos = to_screen(self.nodes[link.config_idx].pos);
+                        draw_storage_link(&painter, config_pos, storage_pos, self.zoom);
+                    }
+                    for link in &storage.readers {
+                        let config_pos = to_screen(self.nodes[link.config_idx].pos);
+                        draw_storage_link(&painter, storage_pos, config_pos, self.zoom);
+                    }
+                }
             }
 
             // Draw nodes
@@ -549,6 +928,16 @@ impl eframe::App for MyApp {
                 let node_resp = ui.interact(rect, node_id, egui::Sense::click_and_drag());
 
                 node_resp.context_menu(|ui| {
+                    if ui.button("Edit").clicked() {
+                        edit_requested = Some((
+                            node.info.file_path.clone(),
+                            node.info.name.clone(),
+                            node.info.component.clone(),
+                        ));
+                        ui.close_menu();
+                    }
+                    ui.separator();
+
                     let actions = ["start", "stop", "enable", "disable", "cleanup", "remove"];
                     for action in actions {
                         if ui.button(action).clicked() {
@@ -596,45 +985,11 @@ impl eframe::App for MyApp {
                 }
                 
                 if node_resp.clicked() {
-                    let _path = node.info.file_path.clone();
-                    let _name = node.info.name.clone();
-                    let _comp = node.info.component.clone();
-                    let _backend = self.backend.clone();
-                    
-                    if let Some(editor) = self.open_editors.get_mut(&_path) {
-                        editor.is_open = true;
-                    } else {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        {
-                            if let Ok(content) = pollster::block_on(_backend.read_file(&_path)) {
-                                let editor = OpenEditor {
-                                    file_path: _path.clone(),
-                                    content,
-                                    node_name: _name,
-                                    node_component: _comp,
-                                    log_lines: Vec::new(),
-                                    last_log_fetch_time: -100.0,
-                                    save_status: None,
-                                    is_open: true,
-                                };
-                                self.open_editors.insert(_path, editor);
-                            }
-                        }
-                        
-                        #[cfg(target_arch = "wasm32")]
-                        {
-                            self.save_status = Some("Loading...".to_string());
-                            let loader = self.async_load_result.clone();
-                            let ctx_clone = ctx.clone();
-                            wasm_bindgen_futures::spawn_local(async move {
-                                let res = _backend.read_file(&_path).await;
-                                if let Ok(mut guard) = loader.lock() {
-                                    *guard = Some(res.map(|c| (_path, c, _name, _comp)));
-                                }
-                                ctx_clone.request_repaint();
-                            });
-                        }
-                    }
+                    edit_requested = Some((
+                        node.info.file_path.clone(),
+                        node.info.name.clone(),
+                        node.info.component.clone(),
+                    ));
                 }
 
                 painter.rect_filled(rect, rounding, node.color);
@@ -669,8 +1024,112 @@ impl eframe::App for MyApp {
                     });
                 }
             }
-            
-            // Draw edge labels and arrows (on top of nodes)
+
+            if self.show_storage {
+            // Draw shared storage locations as cylinders.
+            for storage in &mut self.storage_nodes {
+                let screen_pos = to_screen(storage.pos);
+                let size = egui::vec2(140.0 * self.zoom, 64.0 * self.zoom);
+                let rect = egui::Rect::from_center_size(screen_pos, size);
+                let response = ui.interact(
+                    rect.expand(5.0 * self.zoom),
+                    ui.id().with(("storage", &storage.path)),
+                    egui::Sense::click_and_drag(),
+                );
+                if response.dragged() {
+                    storage.pos += response.drag_delta() / self.zoom;
+                }
+                if response.drag_stopped() {
+                    save_layout = true;
+                }
+
+                let body_color = egui::Color32::from_rgb(105, 155, 180);
+                let outline = egui::Stroke::new(1.5 * self.zoom, egui::Color32::from_rgb(55, 85, 105));
+                let body = egui::Rect::from_min_max(
+                    screen_pos + egui::vec2(-size.x / 2.0, -size.y * 0.28),
+                    screen_pos + egui::vec2(size.x / 2.0, size.y * 0.28),
+                );
+                painter.rect_filled(body, 0.0, body_color);
+                painter.rect_stroke(body, 0.0, outline);
+                painter.add(egui::Shape::ellipse_filled(
+                    screen_pos + egui::vec2(0.0, size.y * 0.28),
+                    egui::vec2(size.x / 2.0, size.y * 0.22),
+                    body_color,
+                ));
+                painter.add(egui::Shape::ellipse_stroke(
+                    screen_pos + egui::vec2(0.0, size.y * 0.28),
+                    egui::vec2(size.x / 2.0, size.y * 0.22),
+                    outline,
+                ));
+                painter.add(egui::Shape::ellipse_filled(
+                    screen_pos + egui::vec2(0.0, -size.y * 0.28),
+                    egui::vec2(size.x / 2.0, size.y * 0.22),
+                    egui::Color32::from_rgb(145, 190, 210),
+                ));
+                painter.add(egui::Shape::ellipse_stroke(
+                    screen_pos + egui::vec2(0.0, -size.y * 0.28),
+                    egui::vec2(size.x / 2.0, size.y * 0.22),
+                    outline,
+                ));
+
+                let display_name = std::path::Path::new(&storage.path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&storage.path);
+                painter.text(
+                    screen_pos,
+                    egui::Align2::CENTER_CENTER,
+                    display_name,
+                    egui::FontId::proportional(11.0 * self.zoom),
+                    egui::Color32::BLACK,
+                );
+                if response.hovered() {
+                    egui::show_tooltip(ctx, response.id.with("storage_path"), |ui| {
+                        ui.label(format!("Directory: {}", storage.path));
+                        ui.label(format!("Read by {} config(s)", storage.readers.len()));
+                        ui.label(format!("Written by {} config(s)", storage.writers.len()));
+                    });
+                }
+            }
+
+            // Label storage vectors without interfering with the green flow labels.
+            let storage_label_font = egui::FontId::proportional(10.0 * self.zoom);
+            for storage in &self.storage_nodes {
+                let storage_pos = to_screen(storage.pos);
+                for link in &storage.writers {
+                    let config_pos = to_screen(self.nodes[link.config_idx].pos);
+                    let delta = storage_pos - config_pos;
+                    place_edge_label(
+                        &painter,
+                        &link.protocol,
+                        storage_label_font.clone(),
+                        edge_text_color,
+                        config_pos + delta * 0.5 + egui::vec2(0.0, -4.0 * self.zoom),
+                        delta.x >= 0.0,
+                        self.zoom,
+                        &mut occupied_label_rects,
+                    );
+                }
+                for link in &storage.readers {
+                    let config_pos = to_screen(self.nodes[link.config_idx].pos);
+                    let delta = config_pos - storage_pos;
+                    place_edge_label(
+                        &painter,
+                        &link.protocol,
+                        storage_label_font.clone(),
+                        edge_text_color,
+                        storage_pos + delta * 0.5 + egui::vec2(0.0, -4.0 * self.zoom),
+                        delta.x >= 0.0,
+                        self.zoom,
+                        &mut occupied_label_rects,
+                    );
+                }
+            }
+            }
+
+            // Draw broker/post_broker edge labels and arrows regardless of the
+            // storage visibility setting.
             for edge in &self.edges {
                 let start = to_screen(self.nodes[edge.start_idx].pos);
                 let end = to_screen(self.nodes[edge.end_idx].pos);
@@ -681,57 +1140,73 @@ impl eframe::App for MyApp {
                     let label_font = egui::FontId::proportional(11.0 * self.zoom);
                     let up_offset = egui::vec2(0.0, -4.0 * self.zoom); // visually "above" the line on screen
                     
-                    let (source_align, consumer_align) = if dir.x > 0.0 {
-                        (egui::Align2::LEFT_BOTTOM, egui::Align2::RIGHT_BOTTOM)
-                    } else {
-                        (egui::Align2::RIGHT_BOTTOM, egui::Align2::LEFT_BOTTOM)
-                    };
-                    
                     // The label should start clearing the node bounding box.
                     // A radius of 75-80 is typically enough to clear the dynamic rectangle width.
                     let box_clearance = 75.0 * self.zoom;
                     
                     // Label at source: post_exchange
-                    painter.text(
-                        start + dir * box_clearance + up_offset,
-                        source_align,
+                    place_edge_label(
+                        &painter,
                         &edge.post_exchange,
                         label_font.clone(),
                         edge_text_color,
+                        start + dir * box_clearance + up_offset,
+                        dir.x > 0.0,
+                        self.zoom,
+                        &mut occupied_label_rects,
                     );
 
                     // Label at consumer: subtopics
                     if !edge.subtopics.is_empty() {
                         let subtopics_text = edge.subtopics.join(", ");
-                        painter.text(
-                            end - dir * box_clearance + up_offset,
-                            consumer_align,
-                            subtopics_text,
+                        place_edge_label(
+                            &painter,
+                            &subtopics_text,
                             label_font,
                             edge_text_color,
+                            end - dir * box_clearance + up_offset,
+                            dir.x <= 0.0,
+                            self.zoom,
+                            &mut occupied_label_rects,
                         );
                     }
 
                     // Draw arrow head (solid triangle) at 60% along the line
                     let tip = start + (end - start) * 0.6;
-                    let arrow_len = 15.0 * self.zoom;
+                    let arrow_len = 17.0 * self.zoom;
                     let base = tip - dir * arrow_len;
-                    let side = egui::vec2(-dir.y, dir.x) * (7.0 * self.zoom);
+                    let side = egui::vec2(-dir.y, dir.x) * (8.0 * self.zoom);
                     
                     painter.add(egui::Shape::convex_polygon(
                         vec![tip, base + side, base - side],
-                        egui::Color32::from_gray(150),
+                        egui::Color32::from_rgb(25, 150, 65),
                         egui::Stroke::NONE,
                     ));
                 }
             }
         });
 
+        if let Some((path, name, component)) = edit_requested {
+            self.open_editor_for(path, name, component, ctx);
+        }
+
         if save_layout {
             let mut positions = HashMap::new();
             for node in &self.nodes {
                 positions.insert(node.info.name.clone(), (node.pos.x, node.pos.y));
             }
+            for storage in &self.storage_nodes {
+                positions.insert(format!("storage:{}", storage.path), (storage.pos.x, storage.pos.y));
+            }
+            positions.insert(
+                SHOW_STORAGE_POSITION_KEY.to_string(),
+                (if self.show_storage { 1.0 } else { 0.0 }, 0.0),
+            );
+            positions.insert(
+                GRAPH_VIEW_OFFSET_KEY.to_string(),
+                (self.offset.x, self.offset.y),
+            );
+            positions.insert(GRAPH_VIEW_ZOOM_KEY.to_string(), (self.zoom, 0.0));
             let _backend = self.backend.clone();
             
             #[cfg(not(target_arch = "wasm32"))]
@@ -920,6 +1395,11 @@ mod tests {
                     exchange: "ex_test".to_string(),
                     post_exchanges: vec!["ex_post".to_string()],
                     file_path: "/tmp/test.conf".to_string(),
+                    directory: Some("/tmp/data".to_string()),
+                    paths: Vec::new(),
+                    post_base_dir: None,
+                    read_protocol: "file:".to_string(),
+                    write_protocol: "file:".to_string(),
                     subtopics: vec!["v02.#".to_string()],
                     state: "run".to_string(),
                 }
@@ -947,6 +1427,7 @@ mod tests {
         let backend = Arc::new(DummyBackend);
         let mut app = MyApp::new(backend.clone());
         assert_eq!(app.zoom, 1.0);
+        assert!(app.show_storage);
         assert!(app.open_editors.is_empty());
 
         let configs = vec![ConfigInfo {
@@ -955,6 +1436,11 @@ mod tests {
             exchange: "ex1".to_string(),
             post_exchanges: vec!["ex2".to_string()],
             file_path: "/tmp/n1.conf".to_string(),
+            directory: Some("/tmp/data".to_string()),
+            paths: Vec::new(),
+            post_base_dir: None,
+            read_protocol: "file:".to_string(),
+            write_protocol: "file:".to_string(),
             subtopics: vec!["#".to_string()],
             state: "run".to_string(),
         }];
@@ -964,6 +1450,149 @@ mod tests {
         app.build_graph(configs, positions);
         assert_eq!(app.nodes.len(), 1);
         assert_eq!(app.nodes[0].pos, egui::pos2(50.0, 50.0));
+    }
+
+    #[test]
+    fn configs_with_equivalent_directories_share_storage() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let config = |name: &str, directory: Option<&str>, paths: Vec<&str>| ConfigInfo {
+            name: name.to_string(),
+            component: "subscribe".to_string(),
+            exchange: String::new(),
+            post_exchanges: Vec::new(),
+            file_path: format!("/tmp/{}.conf", name),
+            directory: directory.map(str::to_string),
+            paths: paths.into_iter().map(str::to_string).collect(),
+            post_base_dir: None,
+            read_protocol: "pollUrl sftp://localhost".to_string(),
+            write_protocol: "sendTo sftp://localhost".to_string(),
+            subtopics: Vec::new(),
+            state: "stop".to_string(),
+        };
+
+        app.build_graph(
+            vec![
+                config("first", Some("/tmp/storage/../data"), Vec::new()),
+                config("second", Some("/tmp/other"), vec!["/tmp/data"]),
+            ],
+            HashMap::new(),
+        );
+
+        let shared = app.storage_nodes.iter()
+            .find(|storage| storage.path == normalize_storage_path("/tmp/data"))
+            .unwrap();
+        assert_eq!(shared.writers.len(), 1);
+        assert_eq!(shared.writers[0].config_idx, 0);
+        assert_eq!(shared.readers.len(), 1);
+        assert_eq!(shared.readers[0].config_idx, 1);
+    }
+
+    #[test]
+    fn explicit_post_base_dir_is_a_read_only_storage_for_post_family() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let config = |name: &str, component: &str| ConfigInfo {
+            name: name.to_string(),
+            component: component.to_string(),
+            exchange: String::new(),
+            post_exchanges: Vec::new(),
+            file_path: format!("/tmp/{}.conf", name),
+            directory: None,
+            paths: Vec::new(),
+            post_base_dir: Some("/tmp/shared-input".to_string()),
+            read_protocol: "pollUrl sftp://localhost".to_string(),
+            write_protocol: "file:".to_string(),
+            subtopics: Vec::new(),
+            state: "stop".to_string(),
+        };
+
+        app.build_graph(
+            vec![config("cpost_reader", "cpost"), config("sarra_ignored", "sarra")],
+            HashMap::new(),
+        );
+
+        assert_eq!(app.storage_nodes.len(), 1);
+        assert_eq!(app.storage_nodes[0].readers.len(), 1);
+        assert_eq!(app.storage_nodes[0].readers[0].config_idx, 0);
+        assert_eq!(app.storage_nodes[0].readers[0].protocol, "file:");
+        assert!(app.storage_nodes[0].writers.is_empty());
+    }
+
+    #[test]
+    fn implicit_default_directory_is_not_shown_as_storage() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        app.build_graph(
+            vec![ConfigInfo {
+                name: "default_dir".to_string(),
+                component: "subscribe".to_string(),
+                exchange: String::new(),
+                post_exchanges: Vec::new(),
+                file_path: "/tmp/default_dir.conf".to_string(),
+                directory: None,
+                paths: Vec::new(),
+                post_base_dir: None,
+                read_protocol: "file:".to_string(),
+                write_protocol: "file:".to_string(),
+                subtopics: Vec::new(),
+                state: "stop".to_string(),
+            }],
+            HashMap::new(),
+        );
+
+        assert!(app.storage_nodes.is_empty());
+    }
+
+    #[test]
+    fn show_storage_setting_restores_from_saved_positions() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let mut positions = HashMap::new();
+        positions.insert(SHOW_STORAGE_POSITION_KEY.to_string(), (0.0, 0.0));
+
+        app.build_graph(Vec::new(), positions);
+
+        assert!(!app.show_storage);
+    }
+
+    #[test]
+    fn graph_view_restores_saved_pan_and_zoom() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let mut positions = HashMap::new();
+        positions.insert(GRAPH_VIEW_OFFSET_KEY.to_string(), (125.0, -40.0));
+        positions.insert(GRAPH_VIEW_ZOOM_KEY.to_string(), (1.75, 0.0));
+
+        app.build_graph(Vec::new(), positions);
+
+        assert_eq!(app.offset, egui::vec2(125.0, -40.0));
+        assert_eq!(app.zoom, 1.75);
+    }
+
+    #[test]
+    fn unresolved_variable_paths_are_not_prefixed_with_working_directory() {
+        assert_eq!(
+            normalize_storage_path("${SAMPLEDATA}"),
+            "${SAMPLEDATA}"
+        );
+    }
+
+    #[test]
+    fn overlapping_edge_labels_are_moved_to_separate_lanes() {
+        let first = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(80.0, 16.0));
+        let overlapping = egui::Rect::from_min_size(egui::pos2(40.0, 12.0), egui::vec2(80.0, 16.0));
+        let placed = find_non_overlapping_label_rect(overlapping, &[first], 20.0);
+
+        assert!(!first.intersects(placed));
+    }
+
+    #[test]
+    fn storage_protocol_labels_identify_local_and_sftp_access() {
+        assert_eq!(storage_protocol_label(None), "file:");
+        assert_eq!(
+            storage_protocol_label(Some(("pollUrl", "file:///data/in"))),
+            "file:"
+        );
+        assert_eq!(
+            storage_protocol_label(Some(("sendTo", "sftp://alice:secret@example.com/out"))),
+            "sendTo sftp://alice@example.com/out"
+        );
     }
 
     #[test]

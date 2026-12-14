@@ -24,7 +24,7 @@ md5 = "0.8.0"
 sha2 = "0.11.0"
 base64 = "0.22.1"
 hex = "0.4.3"
-eframe = "0.27"
+eframe = { version = "0.27", features = ["persistence"] }
 egui = "0.27"
 image = { version = "0.25", default-features = false, features = ["png"] }
 wasm-bindgen = "0.2"

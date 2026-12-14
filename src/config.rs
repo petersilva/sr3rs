@@ -88,7 +88,14 @@ pub struct Config {
     pub topic_prefix: Vec<String>,
     pub masks: Vec<Filter>,
     pub accept_unmatched: bool,
+    /// Local destination directory used when this flow writes downloaded files.
     pub directory: PathBuf,
+    /// Whether a `directory` directive supplied the output directory.
+    #[serde(default)]
+    pub directory_configured: bool,
+    /// Local source directories read by this flow; configs may specify multiple paths.
+    #[serde(default)]
+    pub path: Vec<PathBuf>,
     pub download: bool,
     pub do_download: Option<String>,
     pub report: bool,
@@ -120,6 +127,9 @@ pub struct Config {
     pub post_topic_prefix: Option<Vec<String>>,
     pub post_format: Option<String>,
     pub post_base_dir: Option<PathBuf>,
+    /// Whether `post_baseDir` was explicitly supplied rather than derived by finalize.
+    #[serde(default)]
+    pub post_base_dir_configured: bool,
     pub post_base_url: Option<String>,
     pub poll_url: Option<String>,
 
@@ -224,6 +234,8 @@ impl Default for Config {
             max_inflight_messages: 0,
             accept_unmatched: true,
             directory: PathBuf::from("."),
+            directory_configured: false,
+            path: Vec::new(),
             download: false,
             do_download: None,
             mirror: true, // Default for most components in SR3
@@ -244,6 +256,7 @@ impl Default for Config {
             post_topic_prefix: None,
             post_format: None,
             post_base_dir: None,
+            post_base_dir_configured: false,
             post_base_url: None,
             poll_url: None,
 
@@ -712,9 +725,16 @@ impl Config {
                     }
                     Ok(())
                 }
-                "directory" | "path" => {
+                "directory" => {
                     if let Some(ref val) = v {
                         self.directory = PathBuf::from(val);
+                        self.directory_configured = true;
+                    }
+                    Ok(())
+                }
+                "path" => {
+                    if let Some(ref val) = v {
+                        self.path.push(PathBuf::from(val));
                     }
                     Ok(())
                 }
@@ -929,6 +949,7 @@ impl Config {
                 "post_baseDir" => {
                     if let Some(ref val) = v {
                         self.post_base_dir = Some(PathBuf::from(val));
+                        self.post_base_dir_configured = true;
                     }
                     Ok(())
                 }
@@ -1914,6 +1935,26 @@ mod tests {
         config.parse_string(content, "test.conf").unwrap();
         assert_eq!(config.exchange, "xpublic");
         assert_eq!(config.prefetch, 25);
+    }
+
+    #[test]
+    fn path_inputs_are_separate_from_output_directory() {
+        let mut config = Config::new();
+        assert!(!config.directory_configured);
+        config
+            .parse_string(
+                "directory /output\npath /input/one\npath /input/two\npost_baseDir /shared/input",
+                "test.conf",
+            )
+            .unwrap();
+
+        assert_eq!(config.directory, PathBuf::from("/output"));
+        assert!(config.directory_configured);
+        assert_eq!(
+            config.path,
+            vec![PathBuf::from("/input/one"), PathBuf::from("/input/two")]
+        );
+        assert!(config.post_base_dir_configured);
     }
 
     #[test]
