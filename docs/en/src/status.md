@@ -5,6 +5,8 @@ Tracking what is going on in the project.
 
 Got to this point by running flow tests:
  * static, flakey, restart, dynamic, multi\_static now all pass.
+ * ubuntu 24.04 and 26.04
+ * on mqtt and amqp 0.91
 
 So can use those for re-factoring and regression testing.
 
@@ -12,7 +14,7 @@ So can use those for re-factoring and regression testing.
 This was initially done using the python version as a crutch:
 The python version is patched a bit, described under Testing Method.
    
-After all the flows were passing, refactors are happenning:
+After the flows were passing, refactors are happenning:
    * python plugin path was hard coded, now it's sensible.
    * python plugin search used to just get ignored. now crashes more appropriately.
    * Rust version now has config option implemented, reducing one python crutch.
@@ -33,7 +35,8 @@ So this was developed initially mostly with Google Gemini,
 
 ## ToDo
 
- * github actions to run flow tests.
+ * does not do groups (matching $1,$2 in accept statements) 
+ * time interval display format?  sec+usec isn't doing it for me.
  * audits.
    * log rotation?
  * processing of link & rename arguments does not feel right. need review and test suite.
@@ -133,6 +136,7 @@ will override the presence of the rust implementation and run sr3
 
 Elements already addressed in the current implementation.
 
+ * github actions to run flow tests with both amqp and mqtt.
  * confirmed that amqp connections broken are recovered.
  * confirmed disk retry works (basically.)
  * host state dir... forget what the option is called.
