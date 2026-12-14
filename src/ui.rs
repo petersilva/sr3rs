@@ -1459,6 +1459,15 @@ fn infer_broker_storage_reads(nodes: &[Node], edges: &[Edge], storage_nodes: &mu
         };
         for &source_idx in publisher_indices {
             let source = &nodes[source_idx].info;
+            // A publisher with output storage serves that output to the next
+            // consumer. If it has no output store, pass its known input storage
+            // through instead (for storage-less relays such as winnow/shovel).
+            let source_has_output_storage = storage_nodes.iter().any(|storage| {
+                storage
+                    .writers
+                    .iter()
+                    .any(|link| link.config_idx == source_idx)
+            });
             for &target_idx in subscriber_indices {
                 let target = &nodes[target_idx].info;
                 if source.post_broker_id.is_none() || source.post_broker_id != target.broker_id {
@@ -1471,11 +1480,17 @@ fn infer_broker_storage_reads(nodes: &[Node], edges: &[Edge], storage_nodes: &mu
                     .map(post_base_url_prefix_label)
                     .unwrap_or_else(|| source.write_protocol.clone());
                 for (storage_idx, storage) in storage_nodes.iter().enumerate() {
-                    let source_uses_storage = storage
-                        .writers
-                        .iter()
-                        .chain(storage.readers.iter())
-                        .any(|link| link.config_idx == source_idx);
+                    let source_uses_storage = if source_has_output_storage {
+                        storage
+                            .writers
+                            .iter()
+                            .any(|link| link.config_idx == source_idx)
+                    } else {
+                        storage
+                            .readers
+                            .iter()
+                            .any(|link| link.config_idx == source_idx)
+                    };
                     if source_uses_storage {
                         inferred_reads.push((storage_idx, target_idx, protocol.clone()));
                     }
@@ -3101,6 +3116,49 @@ impl eframe::App for MyApp {
 mod tests {
     use super::*;
 
+    fn graph_config(
+        name: &str,
+        component: &str,
+        publisher_exchange: Option<&str>,
+        subscription_exchange: Option<&str>,
+        broker_id: Option<&str>,
+        post_broker_id: Option<&str>,
+        directory: Option<&str>,
+        post_base_dir: Option<&str>,
+    ) -> ConfigInfo {
+        ConfigInfo {
+            name: name.to_string(),
+            component: component.to_string(),
+            publisher_links: publisher_exchange
+                .map(|exchange| {
+                    vec![ExchangeLink {
+                        exchange: exchange.to_string(),
+                        topic: "v03.post".to_string(),
+                    }]
+                })
+                .unwrap_or_default(),
+            subscription_links: subscription_exchange
+                .map(|exchange| {
+                    vec![ExchangeLink {
+                        exchange: exchange.to_string(),
+                        topic: "v03.#".to_string(),
+                    }]
+                })
+                .unwrap_or_default(),
+            file_path: format!("/tmp/{}.conf", name),
+            broker_id: broker_id.map(str::to_string),
+            post_broker_id: post_broker_id.map(str::to_string),
+            post_base_url: None,
+            directory: directory.map(str::to_string),
+            paths: Vec::new(),
+            path_replacements: Vec::new(),
+            post_base_dir: post_base_dir.map(str::to_string),
+            read_protocol: "file:".to_string(),
+            write_protocol: "file:".to_string(),
+            state: "stop".to_string(),
+        }
+    }
+
     struct DummyBackend;
 
     #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
@@ -3567,6 +3625,138 @@ mod tests {
         assert_eq!(storage.readers[1].config_idx, 1);
         assert!(storage.readers[1].inferred);
         assert_eq!(storage.readers[1].protocol, "http://localhost:8090 ...");
+    }
+
+    #[test]
+    fn downstream_inference_uses_output_storage_instead_of_upstream_inputs() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let broker = "amqp://broker:5672/vhost";
+
+        app.build_graph(
+            vec![
+                graph_config(
+                    "upstream_post",
+                    "post",
+                    Some("upstream"),
+                    None,
+                    None,
+                    Some(broker),
+                    None,
+                    Some("/tmp/upstream-input"),
+                ),
+                graph_config(
+                    "downloading_subscriber",
+                    "subscribe",
+                    Some("downstream"),
+                    Some("upstream"),
+                    Some(broker),
+                    Some(broker),
+                    Some("/tmp/download-output"),
+                    None,
+                ),
+                graph_config(
+                    "downstream_subscriber",
+                    "subscribe",
+                    None,
+                    Some("downstream"),
+                    Some(broker),
+                    None,
+                    None,
+                    None,
+                ),
+            ],
+            HashMap::new(),
+        );
+
+        let upstream_input = app
+            .storage_nodes
+            .iter()
+            .find(|storage| storage.path == normalize_storage_path("/tmp/upstream-input"))
+            .unwrap();
+        assert!(
+            upstream_input
+                .readers
+                .iter()
+                .any(|link| link.config_idx == 1 && link.inferred)
+        );
+        assert!(
+            !upstream_input
+                .readers
+                .iter()
+                .any(|link| link.config_idx == 2)
+        );
+
+        let download_output = app
+            .storage_nodes
+            .iter()
+            .find(|storage| storage.path == normalize_storage_path("/tmp/download-output"))
+            .unwrap();
+        assert!(
+            download_output
+                .readers
+                .iter()
+                .any(|link| link.config_idx == 2 && link.inferred)
+        );
+    }
+
+    #[test]
+    fn downstream_inference_passes_through_inputs_when_no_output_storage_exists() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let broker = "amqp://broker:5672/vhost";
+
+        app.build_graph(
+            vec![
+                graph_config(
+                    "upstream_post",
+                    "post",
+                    Some("upstream"),
+                    None,
+                    None,
+                    Some(broker),
+                    None,
+                    Some("/tmp/upstream-input"),
+                ),
+                graph_config(
+                    "storage_less_relay",
+                    "winnow",
+                    Some("downstream"),
+                    Some("upstream"),
+                    Some(broker),
+                    Some(broker),
+                    None,
+                    None,
+                ),
+                graph_config(
+                    "downstream_subscriber",
+                    "subscribe",
+                    None,
+                    Some("downstream"),
+                    Some(broker),
+                    None,
+                    None,
+                    None,
+                ),
+            ],
+            HashMap::new(),
+        );
+
+        let upstream_input = app
+            .storage_nodes
+            .iter()
+            .find(|storage| storage.path == normalize_storage_path("/tmp/upstream-input"))
+            .unwrap();
+        assert!(
+            upstream_input
+                .readers
+                .iter()
+                .any(|link| link.config_idx == 1 && link.inferred)
+        );
+        assert!(
+            upstream_input
+                .readers
+                .iter()
+                .any(|link| link.config_idx == 2 && link.inferred)
+        );
     }
 
     #[test]
