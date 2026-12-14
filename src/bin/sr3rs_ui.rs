@@ -4,7 +4,7 @@
 //
 
 use eframe::egui;
-use sr3rs::ui::{MyApp, NativeBackend, IoBackend};
+use sr3rs::ui::{IoBackend, MyApp, NativeBackend, SshBackend};
 use clap::Parser;
 use std::path::PathBuf;
 use sr3rs::config::paths;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
 struct Cli {
-    /// Override the default configuration directory
+    /// Local config directory, or ssh://[user@]host[:port][/absolute/path] for remote configs
     #[arg(long = "configDir", alias = "config_dir")]
     config_dir: Option<PathBuf>,
 }
@@ -22,11 +22,14 @@ struct Cli {
 #[tokio::main]
 async fn main() -> eframe::Result<()> {
     let cli = Cli::parse();
-    
+    let config_dir = cli
+        .config_dir
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned());
     let icon = load_icon();
 
-    if let Some(config_dir) = cli.config_dir {
-        paths::set_config_dir_override(config_dir);
+    if let Some(config_dir) = &cli.config_dir {
+        paths::set_config_dir_override(config_dir.clone());
     }
 
     let native_options = eframe::NativeOptions {
@@ -39,7 +42,19 @@ async fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     
-    let backend = Arc::new(NativeBackend);
+    let backend: Arc<dyn IoBackend + Send + Sync> = if let Some(remote_config_dir) =
+        config_dir.as_deref().filter(|path| path.starts_with("ssh://"))
+    {
+        match SshBackend::from_config_dir(remote_config_dir) {
+            Ok(backend) => Arc::new(backend),
+            Err(error) => {
+                eprintln!("Invalid remote configDir: {}", error);
+                return Ok(());
+            }
+        }
+    } else {
+        Arc::new(NativeBackend)
+    };
     let config_infos = backend.load_configs().await;
     let positions = backend.load_positions().await;
 

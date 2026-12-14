@@ -58,6 +58,13 @@ pub fn get_user_config_dir() -> PathBuf {
         return overridden;
     }
 
+    get_local_user_config_dir()
+}
+
+/// Return the local per-user config directory, ignoring `--configDir`.
+/// UI state such as node positions belongs to the local client even when it
+/// is viewing a remote configuration tree.
+pub fn get_local_user_config_dir() -> PathBuf {
     ProjectDirs::from("ca.gc.science", "sarracenia", "sr3rs")
         .map(|d| d.config_dir().to_path_buf())
         .unwrap_or_else(|| {

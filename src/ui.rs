@@ -82,6 +82,73 @@ pub trait IoBackend {
     async fn execute_action(&self, action: &str, target: &str) -> Result<String, String>;
 }
 
+fn config_info_from_config(
+    config: &crate::Config,
+    config_file: &str,
+    component: &str,
+    state: String,
+    remote_storage_namespace: Option<&str>,
+) -> ConfigInfo {
+    let normalize_storage_path = |path: &std::path::Path| {
+        let value = path.to_string_lossy();
+        if let Some(namespace) = remote_storage_namespace {
+            qualify_remote_storage_path(namespace, &value)
+        } else {
+            normalize_storage_path(&value)
+        }
+    };
+
+    ConfigInfo {
+        name: config.configname.clone().unwrap_or_else(|| "unknown".to_string()),
+        component: component.to_string(),
+        exchange: config.resolve_exchange(),
+        post_exchanges: config.resolve_post_exchanges(),
+        file_path: config_file.to_string(),
+        broker_id: config.broker.as_ref().map(broker_identity),
+        post_broker_id: config.post_broker.as_ref().map(broker_identity),
+        post_base_url: config.post_base_url.clone(),
+        directory: config
+            .directory_configured
+            .then(|| normalize_storage_path(&config.directory)),
+        paths: config.path.iter().map(|path| normalize_storage_path(path)).collect(),
+        post_base_dir: config
+            .post_base_dir_configured
+            .then(|| config.post_base_dir.as_ref())
+            .flatten()
+            .map(|path| normalize_storage_path(path)),
+        read_protocol: storage_protocol_label(config.poll_url.as_deref().map(|url| ("pollUrl", url))),
+        // post_baseUrl is an advertised content URL, not a storage transport.
+        write_protocol: storage_protocol_label(config.send_to.as_deref().map(|url| ("sendTo", url))),
+        state,
+        subtopics: {
+            let mut topics: Vec<String> = config
+                .subscriptions
+                .iter()
+                .flat_map(|subscription| {
+                    subscription.bindings.iter().map(|binding| binding.topic.clone())
+                })
+                .collect();
+            if topics.is_empty() {
+                if !config.topic_prefix.is_empty() {
+                    let mut parts = config.topic_prefix.clone();
+                    parts.push("#".to_string());
+                    topics.push(parts.join("."));
+                } else if !config.subtopics.is_empty() {
+                    topics.extend(config.subtopics.clone());
+                } else {
+                    topics.push("#".to_string());
+                }
+            }
+
+            match component {
+                "sender" | "post" | "cpost" | "cpump" => topics.clear(),
+                _ => {}
+            }
+            topics
+        },
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub struct NativeBackend;
 
@@ -96,53 +163,13 @@ impl IoBackend for NativeBackend {
             let mut config = crate::Config::new();
             config.apply_component_defaults(&component);
             if config.load(&config_file).is_ok() && config.finalize().is_ok() {
-                results.push(ConfigInfo {
-                    name: config.configname.clone().unwrap_or_else(|| "unknown".to_string()),
-                    component: component.clone(),
-                    exchange: config.resolve_exchange(),
-                    post_exchanges: config.resolve_post_exchanges(),
-                    file_path: config_file.clone(),
-                    broker_id: config.broker.as_ref().map(broker_identity),
-                    post_broker_id: config.post_broker.as_ref().map(broker_identity),
-                    post_base_url: config.post_base_url.clone(),
-                    directory: config.directory_configured
-                        .then(|| normalize_storage_path(&config.directory.to_string_lossy())),
-                    paths: config.path.iter()
-                        .map(|path| normalize_storage_path(&path.to_string_lossy()))
-                        .collect(),
-                    post_base_dir: config.post_base_dir_configured
-                        .then(|| config.post_base_dir.as_ref())
-                        .flatten()
-                        .map(|path| normalize_storage_path(&path.to_string_lossy())),
-                    read_protocol: storage_protocol_label(
-                        config.poll_url.as_deref().map(|url| ("pollUrl", url)),
-                    ),
-                    // post_baseUrl is an advertised content URL, not a storage transport.
-                    write_protocol: storage_protocol_label(
-                        config.send_to.as_deref().map(|url| ("sendTo", url)),
-                    ),
-                    state: crate::utils::get_state(&config_file),
-                    subtopics: {
-                        let mut t: Vec<String> = config.subscriptions.iter().flat_map(|s| s.bindings.iter().map(|b| b.topic.clone())).collect();
-                        if t.is_empty() {
-                            if !config.topic_prefix.is_empty() {
-                                let mut parts = config.topic_prefix.clone();
-                                parts.push("#".to_string());
-                                t.push(parts.join("."));
-                            } else if !config.subtopics.is_empty() {
-                                t.extend(config.subtopics.clone());
-                            } else {
-                                t.push("#".to_string());
-                            }
-                        }
-                        
-                        match component.as_str() {
-                            "sender" | "post" | "cpost" | "cpump" => t.clear(),
-                            _ => {}
-                        }
-                        t
-                    },
-                });
+                results.push(config_info_from_config(
+                    &config,
+                    &config_file,
+                    &component,
+                    crate::utils::get_state(&config_file),
+                    None,
+                ));
             }
         }
         results
@@ -191,6 +218,405 @@ impl IoBackend for NativeBackend {
             Err(String::from_utf8_lossy(&output.stderr).into_owned())
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub struct SshBackend {
+    destination: String,
+    port: Option<u16>,
+    // None deliberately uses the remote sr3rs default (~/.config/sr3rs), so
+    // lifecycle/status commands share the remote server's normal state.
+    remote_config_dir: Option<String>,
+    storage_namespace: String,
+    positions_path: std::path::PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct RawStorageDirectives {
+    directory: Option<String>,
+    paths: Vec<String>,
+    post_base_dir: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SshBackend {
+    pub fn from_config_dir(config_dir: &str) -> Result<Self, String> {
+        use std::hash::{Hash, Hasher};
+
+        let url = url::Url::parse(config_dir).map_err(|error| error.to_string())?;
+        if url.scheme() != "ssh" {
+            return Err("Remote configDir must use ssh://".to_string());
+        }
+        if url.password().is_some() || !url.query().is_none() || !url.fragment().is_none() {
+            return Err("Use SSH agent authentication; passwords, query strings, and fragments are not supported in configDir".to_string());
+        }
+
+        let host = url
+            .host_str()
+            .filter(|host| !host.is_empty())
+            .ok_or_else(|| "SSH configDir must include a host".to_string())?;
+        let host_for_ssh = if host.contains(':') && !host.starts_with('[') {
+            format!("[{}]", host)
+        } else {
+            host.to_string()
+        };
+        let username = percent_encoding::percent_decode_str(url.username())
+            .decode_utf8_lossy()
+            .into_owned();
+        let destination = if username.is_empty() {
+            host_for_ssh.clone()
+        } else {
+            format!("{}@{}", username, host_for_ssh)
+        };
+        let remote_config_dir = percent_encoding::percent_decode_str(url.path())
+            .decode_utf8_lossy()
+            .into_owned();
+        let remote_config_dir = if remote_config_dir.is_empty() || remote_config_dir == "/" {
+            None
+        } else if remote_config_dir.starts_with('/') {
+            Some(remote_config_dir)
+        } else {
+            return Err("SSH configDir must contain an absolute remote path".to_string());
+        };
+
+        let storage_namespace = format!(
+            "ssh://{}{}",
+            host_for_ssh,
+            url.port().map(|port| format!(":{}", port)).unwrap_or_default()
+        );
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        config_dir.hash(&mut hasher);
+        let positions_path = crate::config::paths::get_local_user_config_dir()
+            .join("ui")
+            .join(format!("remote_{:016x}_node_positions.json", hasher.finish()));
+
+        Ok(Self {
+            destination,
+            port: url.port(),
+            remote_config_dir,
+            storage_namespace,
+            positions_path,
+        })
+    }
+
+    fn sr3rs_command(&self, args: &[&str]) -> String {
+        let args = args
+            .iter()
+            .map(|arg| shell_quote(arg))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let find_sr3rs = "sr3rs_bin=$(command -v sr3rs 2>/dev/null || true); \
+            if [ -z \"$sr3rs_bin\" ] && [ -x \"$HOME/.cargo/bin/sr3rs\" ]; then \
+                sr3rs_bin=\"$HOME/.cargo/bin/sr3rs\"; \
+            fi; \
+            if [ -z \"$sr3rs_bin\" ]; then \
+                echo 'sr3rs not found in PATH or ~/.cargo/bin on remote host' >&2; exit 127; \
+            fi; ";
+        if let Some(config_dir) = &self.remote_config_dir {
+            format!(
+                "{}if [ {} = \"${{XDG_CONFIG_HOME:-$HOME/.config}}/sr3rs\" ]; then \"$sr3rs_bin\" {}; else \"$sr3rs_bin\" --configDir {} {}; fi",
+                find_sr3rs,
+                shell_quote(config_dir),
+                args,
+                shell_quote(config_dir),
+                args
+            )
+        } else {
+            format!("{}\"$sr3rs_bin\" {}", find_sr3rs, args)
+        }
+    }
+
+    fn run_remote(&self, command_line: &str, input: Option<&[u8]>) -> Result<String, String> {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let mut command = std::process::Command::new("ssh");
+        command.arg("-T").arg("-o").arg("BatchMode=yes");
+        if let Some(port) = self.port {
+            command.arg("-p").arg(port.to_string());
+        }
+        command.arg(&self.destination).arg(command_line);
+
+        let output = if let Some(input) = input {
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|error| format!("Failed to start ssh: {}", error))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(input)
+                    .map_err(|error| format!("Failed to send data over ssh: {}", error))?;
+            }
+            child
+                .wait_with_output()
+                .map_err(|error| format!("Failed to wait for ssh: {}", error))?
+        } else {
+            command
+                .output()
+                .map_err(|error| format!("Failed to start ssh: {}", error))?
+        };
+
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            Err(if stderr.is_empty() {
+                format!("Remote command exited with {}", output.status)
+            } else {
+                stderr
+            })
+        }
+    }
+
+    fn load_remote_configs(&self) -> Result<Vec<ConfigInfo>, String> {
+        let output = self.run_remote(&self.sr3rs_command(&["show"]), None)?;
+        let resolved = parse_show_output(&output)?;
+        let states = self
+            .run_remote(&self.sr3rs_command(&["status"]), None)
+            .map(|output| parse_status_output(&output))
+            .unwrap_or_default();
+
+        let paths: Vec<String> = resolved.iter().map(|(path, _)| path.clone()).collect();
+        let raw_storage = self.load_raw_storage_directives(&paths)?;
+        let mut configs: Vec<ConfigInfo> = resolved
+            .into_iter()
+            .map(|(file_path, config)| {
+                let component = config.component.clone();
+                let name = config.configname.as_deref().unwrap_or("unknown");
+                let state = states
+                    .get(&format!("{}/{}", component, name))
+                    .cloned()
+                    .unwrap_or_else(|| "new".to_string());
+                config_info_from_config(
+                    &config,
+                    &file_path,
+                    &component,
+                    state,
+                    Some(&self.storage_namespace),
+                )
+            })
+            .collect();
+
+        for config in &mut configs {
+            if let Some(raw) = raw_storage.get(&config.file_path) {
+                if config.directory.is_none() {
+                    config.directory = raw
+                        .directory
+                        .as_deref()
+                        .map(|path| qualify_remote_storage_path(&self.storage_namespace, path));
+                }
+                if config.paths.is_empty() {
+                    config.paths = raw
+                        .paths
+                        .iter()
+                        .map(|path| qualify_remote_storage_path(&self.storage_namespace, path))
+                        .collect();
+                }
+                if config.post_base_dir.is_none()
+                    && should_read_post_base_dir(
+                        &config.component,
+                        raw.post_base_dir.is_some(),
+                    )
+                {
+                    config.post_base_dir = raw
+                        .post_base_dir
+                        .as_deref()
+                        .map(|path| qualify_remote_storage_path(&self.storage_namespace, path));
+                }
+            }
+        }
+
+        Ok(configs)
+    }
+
+    fn load_raw_storage_directives(
+        &self,
+        config_files: &[String],
+    ) -> Result<HashMap<String, RawStorageDirectives>, String> {
+        if config_files.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let files = config_files
+            .iter()
+            .map(|path| shell_quote(path))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let command = format!(
+            "grep -H -E '^[[:space:]]*(directory|path|post_baseDir)[[:space:]]+' -- {} 2>/dev/null || true",
+            files
+        );
+        let output = self.run_remote(&command, None)?;
+        Ok(parse_raw_storage_directives(&output))
+    }
+
+    fn read_remote_file(&self, path: &str) -> Result<String, String> {
+        let log_prefix = std::path::Path::new("/tmp/sr3rs_no_state_cache/log");
+        let path = std::path::Path::new(path);
+        let command = if path.starts_with(log_prefix) {
+            let filename = path
+                .file_name()
+                .and_then(|filename| filename.to_str())
+                .ok_or_else(|| "Invalid remote log path".to_string())?;
+            if let Some(config_dir) = &self.remote_config_dir {
+                let sentinel_path = format!("/tmp/sr3rs_no_state_cache/log/{}", filename);
+                let default_path = format!("\"$HOME/.cache/sr3rs/log/\"{}", shell_quote(filename));
+                format!(
+                    "if [ {} = \"${{XDG_CONFIG_HOME:-$HOME/.config}}/sr3rs\" ]; then tail -n 200 -- {}; else tail -n 200 -- {}; fi",
+                    shell_quote(config_dir),
+                    default_path,
+                    shell_quote(&sentinel_path)
+                )
+            } else {
+                format!("tail -n 200 -- \"$HOME/.cache/sr3rs/log/\"{}", shell_quote(filename))
+            }
+        } else {
+            format!("cat -- {}", shell_quote(&path.to_string_lossy()))
+        };
+        self.run_remote(&command, None)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_raw_storage_directives(output: &str) -> HashMap<String, RawStorageDirectives> {
+    let mut directives: HashMap<String, RawStorageDirectives> = HashMap::new();
+    for line in output.lines() {
+        let Some((config_file, setting)) = line.split_once(':') else {
+            continue;
+        };
+        let mut parts = setting.trim().splitn(2, char::is_whitespace);
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        let Some(value) = parts.next().map(str::trim).filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        let entry = directives.entry(config_file.to_string()).or_default();
+        match key {
+            "directory" => entry.directory = Some(value.to_string()),
+            "path" => entry.paths.push(value.to_string()),
+            "post_baseDir" => entry.post_base_dir = Some(value.to_string()),
+            _ => {}
+        }
+    }
+    directives
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[async_trait::async_trait]
+impl IoBackend for SshBackend {
+    async fn load_configs(&self) -> Vec<ConfigInfo> {
+        match self.load_remote_configs() {
+            Ok(configs) => {
+                if configs.is_empty() {
+                    eprintln!(
+                        "No configs found in remote configDir {}; use ssh://host for the remote default or specify the config directory itself",
+                        self.remote_config_dir.as_deref().unwrap_or("(remote default)")
+                    );
+                }
+                configs
+            }
+            Err(error) => {
+                eprintln!("Failed to load remote configurations over SSH: {}", error);
+                Vec::new()
+            }
+        }
+    }
+
+    async fn read_file(&self, path: &str) -> Result<String, String> {
+        self.read_remote_file(path)
+    }
+
+    async fn write_file(&self, path: &str, content: &str) -> Result<(), String> {
+        let command = format!("cat > {}", shell_quote(path));
+        self.run_remote(&command, Some(content.as_bytes())).map(|_| ())
+    }
+
+    async fn load_positions(&self) -> HashMap<String, (f32, f32)> {
+        std::fs::read_to_string(&self.positions_path)
+            .ok()
+            .and_then(|data| serde_json::from_str(&data).ok())
+            .unwrap_or_default()
+    }
+
+    async fn save_positions(&self, positions: HashMap<String, (f32, f32)>) -> Result<(), String> {
+        let directory = self
+            .positions_path
+            .parent()
+            .ok_or_else(|| "Invalid local UI positions path".to_string())?;
+        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        let data = serde_json::to_string_pretty(&positions).map_err(|error| error.to_string())?;
+        std::fs::write(&self.positions_path, data).map_err(|error| error.to_string())
+    }
+
+    async fn execute_action(&self, action: &str, target: &str) -> Result<String, String> {
+        self.run_remote(&self.sr3rs_command(&[action, target]), None)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_show_output(output: &str) -> Result<Vec<(String, crate::Config)>, String> {
+    let mut resolved = Vec::new();
+    let mut current_path = None;
+    let mut json = String::new();
+
+    let parse_current = |path: String, json: &str| -> Result<(String, crate::Config), String> {
+        let config = serde_json::from_str(json)
+            .map_err(|error| format!("Failed to parse resolved config {}: {}", path, error))?;
+        Ok((path, config))
+    };
+
+    for line in output.lines() {
+        if let Some(header) = line.strip_prefix("--- Configuration: ") {
+            if let Some(path) = current_path.take() {
+                resolved.push(parse_current(path, json.trim())?);
+                json.clear();
+            }
+            current_path = Some(
+                header
+                    .strip_suffix(" ---")
+                    .ok_or_else(|| "Malformed sr3rs show output header".to_string())?
+                    .to_string(),
+            );
+        } else if current_path.is_some() {
+            json.push_str(line);
+            json.push('\n');
+        }
+    }
+
+    if let Some(path) = current_path {
+        resolved.push(parse_current(path, json.trim())?);
+    }
+    Ok(resolved)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_status_output(output: &str) -> HashMap<String, String> {
+    let mut states = HashMap::new();
+    let mut in_table = false;
+    for line in output.lines() {
+        if line.starts_with("Component/Config") {
+            in_table = true;
+            continue;
+        }
+        if !in_table || line.starts_with("---") {
+            continue;
+        }
+        let mut columns = line.split_whitespace();
+        if let (Some(name), Some(state)) = (columns.next(), columns.next()) {
+            if name.contains('/') {
+                states.insert(name.to_string(), state.to_string());
+            }
+        }
+    }
+    states
 }
 
 pub struct WebBackend {
@@ -738,6 +1164,15 @@ fn should_read_post_base_dir(component: &str, is_configured: bool) -> bool {
 fn normalize_storage_path(directory: &str) -> String {
     use std::path::{Component, Path, PathBuf};
 
+    if directory.starts_with("ssh://") && directory.contains("${") {
+        return directory.to_string();
+    }
+    if let Ok(url) = url::Url::parse(directory) {
+        if url.scheme() == "ssh" {
+            return url.to_string();
+        }
+    }
+
     let unresolved_variable = directory.contains("${");
     let path = Path::new(directory);
     #[cfg(not(target_arch = "wasm32"))]
@@ -785,6 +1220,21 @@ fn normalize_storage_path(directory: &str) -> String {
         }
     }
     normalized.to_string_lossy().into_owned()
+}
+
+fn qualify_remote_storage_path(namespace: &str, path: &str) -> String {
+    let remote_path = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{}", path)
+    };
+    let qualified = format!("{}{}", namespace, remote_path);
+    if qualified.contains("${") {
+        return qualified;
+    }
+    url::Url::parse(&qualified)
+        .map(|url| url.to_string())
+        .unwrap_or(qualified)
 }
 
 fn storage_protocol_label(setting: Option<(&str, &str)>) -> String {
@@ -2157,6 +2607,68 @@ mod tests {
                 inferred: true,
             }),
             egui::Color32::BLACK
+        );
+    }
+
+    #[test]
+    fn remote_show_output_parses_multiple_resolved_configs() {
+        let config = crate::Config::new();
+        let json = serde_json::to_string_pretty(&config).unwrap();
+        let output = format!(
+            "--- Configuration: /remote/configs/subscribe/one.conf ---\n{}\n--- Configuration: /remote/configs/post/two.conf ---\n{}\n",
+            json, json
+        );
+
+        let resolved = parse_show_output(&output).unwrap();
+
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].0, "/remote/configs/subscribe/one.conf");
+        assert_eq!(resolved[1].0, "/remote/configs/post/two.conf");
+    }
+
+    #[test]
+    fn ssh_config_dir_uses_agent_auth_and_remote_path() {
+        let backend =
+            SshBackend::from_config_dir("ssh://peter@example.test:2222/home/peter/.config/sr3rs")
+                .unwrap();
+
+        assert_eq!(backend.destination, "peter@example.test");
+        assert_eq!(backend.port, Some(2222));
+        assert_eq!(
+            backend.remote_config_dir.as_deref(),
+            Some("/home/peter/.config/sr3rs")
+        );
+        assert_eq!(backend.storage_namespace, "ssh://example.test:2222");
+        let command = backend.sr3rs_command(&["show"]);
+        assert!(command.contains("$HOME/.cargo/bin/sr3rs"));
+        assert!(command.contains("--configDir"));
+        let default_backend = SshBackend::from_config_dir("ssh://example.test").unwrap();
+        assert_eq!(default_backend.remote_config_dir, None);
+        assert!(!default_backend
+            .sr3rs_command(&["status"])
+            .contains("--configDir"));
+        assert!(SshBackend::from_config_dir(
+            "ssh://peter:secret@example.test/home/peter/.config/sr3rs"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn raw_remote_config_directives_recover_legacy_storage_fields() {
+        let parsed = parse_raw_storage_directives(
+            "/remote/cpost/example.conf:path ${SAMPLEDATA}\n/remote/cpost/example.conf:post_baseDir /shared/output\n/remote/post/writer.conf:directory /shared/output\n",
+        );
+
+        let cpost = parsed.get("/remote/cpost/example.conf").unwrap();
+        assert_eq!(cpost.paths, vec!["${SAMPLEDATA}"]);
+        assert_eq!(cpost.post_base_dir.as_deref(), Some("/shared/output"));
+        assert_eq!(
+            parsed
+                .get("/remote/post/writer.conf")
+                .unwrap()
+                .directory
+                .as_deref(),
+            Some("/shared/output")
         );
     }
 

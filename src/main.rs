@@ -34,7 +34,7 @@ struct Cli {
     #[arg(long, global = true)]
     debug: bool,
 
-    /// Override the default configuration directory
+    /// Local config directory, or ssh://[user@]host[:port][/absolute/path] for remote configs
     #[arg(long = "configDir", global = true, alias = "config_dir")]
     config_dir: Option<PathBuf>,
 
