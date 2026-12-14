@@ -32,6 +32,9 @@ pub struct ConfigInfo {
     /// Local input directories configured with `path`.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// Path replacements (`pattern,replacement`) configured on the flow.
+    #[serde(default)]
+    pub path_replacements: Vec<String>,
     /// Explicit `post_baseDir`, used as a read location by post/cpost/watch.
     #[serde(default)]
     pub post_base_dir: Option<String>,
@@ -113,6 +116,12 @@ fn config_info_from_config(
             .directory_configured
             .then(|| normalize_storage_path(&config.directory)),
         paths: config.path.iter().map(|path| normalize_storage_path(path)).collect(),
+        path_replacements: config
+            .options
+            .get("pathReplace")
+            .cloned()
+            .into_iter()
+            .collect(),
         post_base_dir: config
             .post_base_dir_configured
             .then(|| config.post_base_dir.as_ref())
@@ -241,6 +250,7 @@ struct RawStorageDirectives {
     directory: Option<String>,
     paths: Vec<String>,
     post_base_dir: Option<String>,
+    path_replacements: Vec<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -506,6 +516,9 @@ impl SshBackend {
                         .map(|path| qualify_remote_storage_path(&self.storage_namespace, path))
                         .collect();
                 }
+                if config.path_replacements.is_empty() {
+                    config.path_replacements = raw.path_replacements.clone();
+                }
                 if config.post_base_dir.is_none()
                     && should_read_post_base_dir(
                         &config.component,
@@ -536,7 +549,7 @@ impl SshBackend {
             .collect::<Vec<_>>()
             .join(" ");
         let command = format!(
-            "grep -H -E '^[[:space:]]*(directory|path|post_baseDir)[[:space:]]+' -- {} 2>/dev/null || true",
+            "grep -H -E '^[[:space:]]*(directory|path|post_baseDir|pathReplace)[[:space:]]+' -- {} 2>/dev/null || true",
             files
         );
         let output = self.run_remote(&command, None)?;
@@ -589,6 +602,7 @@ fn parse_raw_storage_directives(output: &str) -> HashMap<String, RawStorageDirec
             "directory" => entry.directory = Some(value.to_string()),
             "path" => entry.paths.push(value.to_string()),
             "post_baseDir" => entry.post_base_dir = Some(value.to_string()),
+            "pathReplace" => entry.path_replacements.push(value.to_string()),
             _ => {}
         }
     }
@@ -1231,41 +1245,33 @@ impl MyApp {
             }
         }
 
-        let mut inferred_reads = Vec::new();
-        for edge in &self.edges {
-            let source = &self.nodes[edge.start_idx].info;
-            let target = &self.nodes[edge.end_idx].info;
-            if source.post_broker_id.is_none() || source.post_broker_id != target.broker_id {
-                continue;
-            }
+        infer_broker_storage_reads(&self.nodes, &self.edges, &mut self.storage_nodes);
 
-            let protocol = source
-                .post_base_url
-                .as_deref()
-                .map(post_base_url_prefix_label)
-                .unwrap_or_else(|| source.write_protocol.clone());
-            for (storage_idx, storage) in self.storage_nodes.iter().enumerate() {
-                let source_uses_storage = storage
-                    .writers
-                    .iter()
-                    .chain(storage.readers.iter())
-                    .any(|link| link.config_idx == edge.start_idx);
-                if source_uses_storage {
-                    inferred_reads.push((storage_idx, edge.end_idx, protocol.clone()));
+        let mut path_replace_writes = Vec::new();
+        for storage in &self.storage_nodes {
+            for link in &storage.readers {
+                let replacements = &self.nodes[link.config_idx].info.path_replacements;
+                if let Some(output_path) =
+                    apply_path_replacements(&storage.path, replacements)
+                {
+                    path_replace_writes.push((link.config_idx, output_path));
                 }
             }
         }
-
-        for (storage_idx, target_idx, protocol) in inferred_reads {
-            let readers = &mut self.storage_nodes[storage_idx].readers;
-            if !readers.iter().any(|link| link.config_idx == target_idx) {
-                readers.push(StorageLink {
-                    config_idx: target_idx,
-                    protocol,
-                    inferred: true,
-                });
-            }
+        for (config_idx, output_path) in path_replace_writes {
+            let output_path = normalize_storage_path(&output_path);
+            add_storage_reference(
+                &mut self.storage_nodes,
+                &mut path_to_storage,
+                &positions,
+                &output_path,
+                config_idx,
+                false,
+                "file:",
+                true,
+            );
         }
+        infer_broker_storage_reads(&self.nodes, &self.edges, &mut self.storage_nodes);
 
         let layout_version = positions
             .get(HIERARCHICAL_LAYOUT_VERSION_KEY)
@@ -1325,6 +1331,72 @@ fn add_storage_reference(
             inferred,
         });
     }
+}
+
+fn infer_broker_storage_reads(nodes: &[Node], edges: &[Edge], storage_nodes: &mut [StorageNode]) {
+    let mut inferred_reads = Vec::new();
+    for edge in edges {
+        let source = &nodes[edge.start_idx].info;
+        let target = &nodes[edge.end_idx].info;
+        if source.post_broker_id.is_none() || source.post_broker_id != target.broker_id {
+            continue;
+        }
+
+        let protocol = source
+            .post_base_url
+            .as_deref()
+            .map(post_base_url_prefix_label)
+            .unwrap_or_else(|| source.write_protocol.clone());
+        for (storage_idx, storage) in storage_nodes.iter().enumerate() {
+            let source_uses_storage = storage
+                .writers
+                .iter()
+                .chain(storage.readers.iter())
+                .any(|link| link.config_idx == edge.start_idx);
+            if source_uses_storage {
+                inferred_reads.push((storage_idx, edge.end_idx, protocol.clone()));
+            }
+        }
+    }
+
+    for (storage_idx, target_idx, protocol) in inferred_reads {
+        let readers = &mut storage_nodes[storage_idx].readers;
+        if !readers.iter().any(|link| link.config_idx == target_idx) {
+            readers.push(StorageLink {
+                config_idx: target_idx,
+                protocol,
+                inferred: true,
+            });
+        }
+    }
+}
+
+fn apply_path_replacements(path: &str, rules: &[String]) -> Option<String> {
+    let mut output = path.to_string();
+    for rule in rules {
+        let Some((pattern, replacement)) = rule.split_once(',') else {
+            continue;
+        };
+        if pattern.is_empty() {
+            continue;
+        }
+        if let Some(replaced) = replace_storage_path_once(&output, pattern, replacement) {
+            output = replaced;
+        }
+    }
+    (output != path).then_some(output)
+}
+
+fn replace_storage_path_once(path: &str, pattern: &str, replacement: &str) -> Option<String> {
+    let (prefix, path_part) = if let Some((scheme, remainder)) = path.split_once("://") {
+        let slash = remainder.find('/')?;
+        let authority_end = slash + scheme.len() + 3;
+        (&path[..authority_end], &path[authority_end..])
+    } else {
+        ("", path)
+    };
+    let replaced = path_part.replacen(pattern, replacement, 1);
+    (replaced != path_part).then(|| format!("{}{}", prefix, replaced))
 }
 
 fn estimated_config_node_size(info: &ConfigInfo) -> egui::Vec2 {
@@ -2768,6 +2840,7 @@ mod tests {
                     post_base_url: None,
                     directory: Some("/tmp/data".to_string()),
                     paths: Vec::new(),
+                    path_replacements: Vec::new(),
                     post_base_dir: None,
                     read_protocol: "file:".to_string(),
                     write_protocol: "file:".to_string(),
@@ -2812,6 +2885,7 @@ mod tests {
             post_base_url: None,
             directory: Some("/tmp/data".to_string()),
             paths: Vec::new(),
+            path_replacements: Vec::new(),
             post_base_dir: None,
             read_protocol: "file:".to_string(),
             write_protocol: "file:".to_string(),
@@ -2845,6 +2919,7 @@ mod tests {
                 post_base_url: None,
                 directory: Some(format!("/tmp/data/{}", index)),
                 paths: Vec::new(),
+                path_replacements: Vec::new(),
                 post_base_dir: None,
                 read_protocol: "file:".to_string(),
                 write_protocol: "file:".to_string(),
@@ -2922,6 +2997,7 @@ mod tests {
             post_base_url: None,
             directory: directory.map(str::to_string),
             paths: paths.into_iter().map(str::to_string).collect(),
+            path_replacements: Vec::new(),
             post_base_dir: None,
             read_protocol: "pollUrl sftp://localhost".to_string(),
             write_protocol: "sendTo sftp://localhost".to_string(),
@@ -2960,6 +3036,7 @@ mod tests {
             post_base_url: Some("https://cdn.example/data/".to_string()),
             directory: Some("/tmp/shared-data".to_string()),
             paths: Vec::new(),
+            path_replacements: Vec::new(),
             post_base_dir: None,
             read_protocol: "file:".to_string(),
             write_protocol: "file:".to_string(),
@@ -2977,6 +3054,7 @@ mod tests {
             post_base_url: None,
             directory: None,
             paths: Vec::new(),
+            path_replacements: Vec::new(),
             post_base_dir: None,
             read_protocol: "file:".to_string(),
             write_protocol: "file:".to_string(),
@@ -3011,6 +3089,7 @@ mod tests {
             post_base_url: Some("http://localhost:8090/published/".to_string()),
             directory: None,
             paths: Vec::new(),
+            path_replacements: Vec::new(),
             post_base_dir: Some("/tmp/cpost-input".to_string()),
             read_protocol: "file:".to_string(),
             write_protocol: "file:".to_string(),
@@ -3028,6 +3107,7 @@ mod tests {
             post_base_url: None,
             directory: None,
             paths: Vec::new(),
+            path_replacements: Vec::new(),
             post_base_dir: None,
             read_protocol: "file:".to_string(),
             write_protocol: "file:".to_string(),
@@ -3047,6 +3127,42 @@ mod tests {
     }
 
     #[test]
+    fn path_replace_creates_an_inferred_outbound_storage_edge() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        app.build_graph(
+            vec![ConfigInfo {
+                name: "transformer".to_string(),
+                component: "subscribe".to_string(),
+                exchange: "input".to_string(),
+                post_exchanges: Vec::new(),
+                file_path: "/tmp/transformer.conf".to_string(),
+                broker_id: None,
+                post_broker_id: None,
+                post_base_url: None,
+                directory: None,
+                paths: vec!["/tmp/input/before".to_string()],
+                path_replacements: vec!["before,after".to_string()],
+                post_base_dir: None,
+                read_protocol: "file:".to_string(),
+                write_protocol: "file:".to_string(),
+                subtopics: Vec::new(),
+                state: "stop".to_string(),
+            }],
+            HashMap::new(),
+        );
+
+        assert_eq!(app.storage_nodes.len(), 2);
+        let output = app
+            .storage_nodes
+            .iter()
+            .find(|storage| storage.path == normalize_storage_path("/tmp/input/after"))
+            .unwrap();
+        assert_eq!(output.writers.len(), 1);
+        assert_eq!(output.writers[0].config_idx, 0);
+        assert!(output.writers[0].inferred);
+    }
+
+    #[test]
     fn explicit_post_base_dir_is_a_read_only_storage_for_post_family() {
         let mut app = MyApp::new(Arc::new(DummyBackend));
         let config = |name: &str, component: &str| ConfigInfo {
@@ -3060,6 +3176,7 @@ mod tests {
             post_base_url: None,
             directory: None,
             paths: Vec::new(),
+            path_replacements: Vec::new(),
             post_base_dir: Some("/tmp/shared-input".to_string()),
             read_protocol: "pollUrl sftp://localhost".to_string(),
             write_protocol: "file:".to_string(),
@@ -3094,6 +3211,7 @@ mod tests {
                 post_base_url: None,
                 directory: None,
                 paths: Vec::new(),
+                path_replacements: Vec::new(),
                 post_base_dir: None,
                 read_protocol: "file:".to_string(),
                 write_protocol: "file:".to_string(),
@@ -3270,12 +3388,13 @@ mod tests {
     #[test]
     fn raw_remote_config_directives_recover_legacy_storage_fields() {
         let parsed = parse_raw_storage_directives(
-            "/remote/cpost/example.conf:path ${SAMPLEDATA}\n/remote/cpost/example.conf:post_baseDir /shared/output\n/remote/post/writer.conf:directory /shared/output\n",
+            "/remote/cpost/example.conf:path ${SAMPLEDATA}\n/remote/cpost/example.conf:post_baseDir /shared/output\n/remote/cpost/example.conf:pathReplace /incoming/,/outgoing/\n/remote/post/writer.conf:directory /shared/output\n",
         );
 
         let cpost = parsed.get("/remote/cpost/example.conf").unwrap();
         assert_eq!(cpost.paths, vec!["${SAMPLEDATA}"]);
         assert_eq!(cpost.post_base_dir.as_deref(), Some("/shared/output"));
+        assert_eq!(cpost.path_replacements, vec!["/incoming/,/outgoing/"]);
         assert_eq!(
             parsed
                 .get("/remote/post/writer.conf")
