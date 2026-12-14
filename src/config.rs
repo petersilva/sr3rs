@@ -79,6 +79,8 @@ pub struct Config {
     pub prefetch: u32,
     #[serde(default = "default_message_count_in_flight_receive_max")]
     pub message_count_in_flight_receive_max: u32,
+    pub queue_declare: bool,
+    pub queue_bind: bool,
     pub cluster: Option<String>,
     pub hostname: Option<String>,
     pub source: Option<String>,
@@ -207,6 +209,8 @@ impl Default for Config {
             queue_name: "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}".to_string(),
             prefetch: 10,
             message_count_in_flight_receive_max: default_message_count_in_flight_receive_max(),
+            queue_declare: true,
+            queue_bind: true,
             accel_threshold: 0,
             strip: None,
             expire: None,
@@ -751,6 +755,14 @@ impl Config {
                     }
                     Ok(())
                 }
+                "queueDeclare" => {
+                    self.queue_declare = is_true(v.as_deref().unwrap_or("true"));
+                    Ok(())
+                }
+                "queueBind" => {
+                    self.queue_bind = is_true(v.as_deref().unwrap_or("true"));
+                    Ok(())
+                }
                 "messageDebugDump" => {
                     let val_str = v.as_deref().unwrap_or("true");
                     self.message_debug_dump = is_true(val_str);
@@ -1237,6 +1249,8 @@ impl Config {
                         sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
                         sub.queue.message_count_in_flight_receive_max =
                             self.message_count_in_flight_receive_max;
+                        sub.queue.declare = self.queue_declare;
+                        sub.queue.bind = self.queue_bind;
                         found = true;
                         break;
                     }
@@ -1256,6 +1270,8 @@ impl Config {
                 new_sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
                 new_sub.queue.message_count_in_flight_receive_max =
                     self.message_count_in_flight_receive_max;
+                new_sub.queue.declare = self.queue_declare;
+                new_sub.queue.bind = self.queue_bind;
                 self.subscriptions.push(new_sub);
             }
         }
@@ -1925,9 +1941,13 @@ mod tests {
                 "
                 broker mqtt://first@localhost/
                 messageCountInFlightReceiveMax 256
+                queueDeclare off
+                queueBind off
                 subtopic first.#
                 broker mqtt://second@localhost/
                 messageCountInFlightReceiveMax 512
+                queueDeclare on
+                queueBind on
                 subtopic second.#
                 ",
                 "test.conf",
@@ -1941,12 +1961,16 @@ mod tests {
                 .message_count_in_flight_receive_max,
             256
         );
+        assert!(!config.subscriptions[0].queue.declare);
+        assert!(!config.subscriptions[0].queue.bind);
         assert_eq!(
             config.subscriptions[1]
                 .queue
                 .message_count_in_flight_receive_max,
             512
         );
+        assert!(config.subscriptions[1].queue.declare);
+        assert!(config.subscriptions[1].queue.bind);
     }
 
     #[test]

@@ -114,6 +114,7 @@ impl SenderFlow {
         let moth: Box<dyn Moth> = match MothFactory::new(&broker, true).await {
             Ok(mut m) => {
                 m.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
+                m.set_queue_options(sub.queue.declare, sub.queue.bind);
                 m.set_message_count_in_flight_receive_max(
                     sub.queue.message_count_in_flight_receive_max as u16,
                 );
@@ -221,6 +222,9 @@ impl Flow for SenderFlow {
         let subscriptions_count = self.base.config.subscriptions.len();
         for idx in 0..subscriptions_count {
             let sub = &self.base.config.subscriptions[idx];
+            if !sub.queue.declare {
+                continue;
+            }
             let cred = sub.broker.as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
             
@@ -230,6 +234,7 @@ impl Flow for SenderFlow {
 
             let mut moth = MothFactory::new(&broker, true).await?;
             moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
+            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
             moth.set_message_count_in_flight_receive_max(
                 sub.queue.message_count_in_flight_receive_max as u16,
             );
@@ -243,6 +248,9 @@ impl Flow for SenderFlow {
         let subscriptions_count = self.base.config.subscriptions.len();
         for idx in 0..subscriptions_count {
             let sub = &self.base.config.subscriptions[idx];
+            if !sub.queue.bind {
+                continue;
+            }
             let cred = sub.broker.as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
             
@@ -252,6 +260,7 @@ impl Flow for SenderFlow {
 
             let mut moth = MothFactory::new(&broker, true).await?;
             moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
+            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
             moth.set_message_count_in_flight_receive_max(
                 sub.queue.message_count_in_flight_receive_max as u16,
             );

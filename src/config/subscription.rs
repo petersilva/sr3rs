@@ -6,6 +6,10 @@
 use serde::{Serialize, Deserialize};
 use crate::config::credentials::Credential;
 
+fn default_message_count_in_flight_receive_max() -> u32 {
+    20_000
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Binding {
     pub exchange: Option<String>,
@@ -20,6 +24,7 @@ pub struct QueueConfig {
     pub auto_delete: bool,
     pub durable: bool,
     pub prefetch: u32,
+    #[serde(default = "default_message_count_in_flight_receive_max")]
     pub message_count_in_flight_receive_max: u32,
     pub expire: Option<f64>,
     pub queue_type: Option<String>,
@@ -94,7 +99,8 @@ impl Subscription {
                 auto_delete: false,
                 durable: true,
                 prefetch: 10,
-                message_count_in_flight_receive_max: 20_000,
+                message_count_in_flight_receive_max:
+                    default_message_count_in_flight_receive_max(),
                 expire: None,
                 queue_type: None,
                 bind: true,

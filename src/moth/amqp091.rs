@@ -24,6 +24,8 @@ pub struct Amqp091 {
     queue_name: Option<String>,
     prefetch: u16,
     expire: Option<f64>,
+    declare: bool,
+    bind: bool,
     connection_id: String,
 }
 
@@ -53,6 +55,8 @@ impl Amqp091 {
             queue_name: None,
             prefetch: 10,
             expire: None,
+            declare: true,
+            bind: true,
             connection_id,
         })
     }
@@ -60,6 +64,11 @@ impl Amqp091 {
 
 #[async_trait]
 impl Moth for Amqp091 {
+    fn set_queue_options(&mut self, declare: bool, bind: bool) {
+        self.declare = declare;
+        self.bind = bind;
+    }
+
     fn set_consume_options(&mut self, queue_name: &str, _instance: Option<u32>, prefetch: u16, expire: Option<f64>) {
         self.queue_name = Some(queue_name.to_string());
         self.prefetch = prefetch;
@@ -75,36 +84,35 @@ impl Moth for Amqp091 {
             }
         }
 
-        let decl_res = self.channel.queue_declare(
+        let declared = self.channel.queue_declare(
             queue_name,
             QueueDeclareOptions {
                 durable: true,
                 ..Default::default()
             },
             args.clone(),
-        ).await;
-
-        if decl_res.is_err() {
-            log::warn!("MOTH: queue_declare failed for queue {}. Reconnecting and recreating queue...", queue_name);
-            if let Ok(fresh_moth) = Self::new(&self.broker, false).await {
-                let _ = fresh_moth.channel.queue_delete(queue_name, lapin::options::QueueDeleteOptions::default()).await;
-                let _ = fresh_moth.channel.queue_declare(
-                    queue_name,
-                    QueueDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    args.clone(),
-                ).await;
-                self.connection = fresh_moth.connection;
-                self.channel = fresh_moth.channel;
-            }
-        }
+        ).await.map_err(|error| {
+            log::error!(
+                "MOTH: queue_declare failed for queue {}; subscription setup will retry: {}",
+                queue_name,
+                error
+            );
+            error
+        })?;
         self.queue_name = Some(queue_name.to_string());
+        log::info!(
+            "MOTH: queue declared {} (messages waiting: {})",
+            queue_name,
+            declared.message_count()
+        );
         Ok(())
     }
 
     async fn bind_queue(&mut self, queue_name: &str, exchange: &str, topic: &str) -> Result<()> {
+        if !self.bind {
+            return Ok(());
+        }
+
         let mut args = FieldTable::default();
         if let Some(expire) = self.expire {
             let expire_ms = (expire * 1000.0) as u32;
@@ -152,9 +160,15 @@ impl Moth for Amqp091 {
 
     async fn subscribe(&mut self, topics: &[String], exchange: &str, queue_name: &str) -> Result<()> {
         log::info!("MOTH: AMQP 0.9.1 subscribing to topics {:?} on exchange {} with queue {}", topics, exchange, queue_name);
-        self.declare_queue(queue_name).await?;
-        for topic in topics {
-            self.bind_queue(queue_name, exchange, topic).await?;
+        if self.declare {
+            self.declare_queue(queue_name).await?;
+        } else {
+            self.queue_name = Some(queue_name.to_string());
+        }
+        if self.bind {
+            for topic in topics {
+                self.bind_queue(queue_name, exchange, topic).await?;
+            }
         }
         Ok(())
     }

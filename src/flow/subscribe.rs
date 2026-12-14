@@ -58,17 +58,30 @@ impl MothConsumer {
     pub async fn reconnect(&mut self, config: &Config) -> anyhow::Result<()> {
         log::warn!("Reconnecting consumer to broker: {}", self.broker.redacted());
         let _ = self.moth.close().await;
-        
-        self.moth = MothFactory::new(&self.broker, true).await?;
-        
+
+        let mut fresh_moth = MothFactory::new(&self.broker, true).await?;
         let sub = &config.subscriptions[self.subscription_idx];
-        self.moth.set_consume_options(&sub.queue.name, config.moth_instance(), config.prefetch as u16, sub.queue.expire);
-        self.moth.set_message_count_in_flight_receive_max(
+        fresh_moth.set_consume_options(
+            &sub.queue.name,
+            config.moth_instance(),
+            config.prefetch as u16,
+            sub.queue.expire,
+        );
+        fresh_moth
+            .set_queue_options(sub.queue.declare, sub.queue.bind);
+        fresh_moth.set_message_count_in_flight_receive_max(
             sub.queue.message_count_in_flight_receive_max as u16,
         );
 
-        subscribe_all_bindings(&mut self.moth, sub).await?;
-        self.moth.start_consume().await?;
+        if let Err(error) = subscribe_all_bindings(&mut fresh_moth, sub).await {
+            let _ = fresh_moth.close().await;
+            return Err(error);
+        }
+        if let Err(error) = fresh_moth.start_consume().await {
+            let _ = fresh_moth.close().await;
+            return Err(error);
+        }
+        self.moth = fresh_moth;
         
         Ok(())
     }
@@ -227,6 +240,7 @@ impl SubscribeFlow {
         let moth: Box<dyn Moth> = match MothFactory::new(&broker, true).await {
             Ok(mut m) => {
                 m.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
+                m.set_queue_options(sub.queue.declare, sub.queue.bind);
                 m.set_message_count_in_flight_receive_max(
                     sub.queue.message_count_in_flight_receive_max as u16,
                 );
@@ -337,6 +351,7 @@ impl SubscribeFlow {
                                     if let Ok(mut fresh_moth) = MothFactory::new(&broker_clone, true).await {
                                         let sub = &config_clone.subscriptions[idx];
                                         fresh_moth.set_consume_options(&sub.queue.name, config_clone.moth_instance(), config_clone.prefetch as u16, sub.queue.expire);
+                                        fresh_moth.set_queue_options(sub.queue.declare, sub.queue.bind);
                                         fresh_moth.set_message_count_in_flight_receive_max(
                                             sub.queue.message_count_in_flight_receive_max as u16,
                                         );
@@ -357,6 +372,7 @@ impl SubscribeFlow {
                                     if let Ok(mut fresh_moth) = MothFactory::new(&broker_clone, true).await {
                                         let sub = &config_clone.subscriptions[idx];
                                         fresh_moth.set_consume_options(&sub.queue.name, config_clone.moth_instance(), config_clone.prefetch as u16, sub.queue.expire);
+                                        fresh_moth.set_queue_options(sub.queue.declare, sub.queue.bind);
                                         fresh_moth.set_message_count_in_flight_receive_max(
                                             sub.queue.message_count_in_flight_receive_max as u16,
                                         );
@@ -453,6 +469,9 @@ impl Flow for SubscribeFlow {
         let subscriptions_count = self.base.config.subscriptions.len();
         for idx in 0..subscriptions_count {
             let sub = &self.base.config.subscriptions[idx];
+            if !sub.queue.declare {
+                continue;
+            }
             let cred = sub.broker.as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
             
@@ -462,6 +481,7 @@ impl Flow for SubscribeFlow {
 
             let mut moth = MothFactory::new(&broker, true).await?;
             moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
+            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
             moth.set_message_count_in_flight_receive_max(
                 sub.queue.message_count_in_flight_receive_max as u16,
             );
@@ -475,6 +495,9 @@ impl Flow for SubscribeFlow {
         let subscriptions_count = self.base.config.subscriptions.len();
         for idx in 0..subscriptions_count {
             let sub = &self.base.config.subscriptions[idx];
+            if !sub.queue.bind {
+                continue;
+            }
             let cred = sub.broker.as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
             
@@ -484,6 +507,7 @@ impl Flow for SubscribeFlow {
 
             let mut moth = MothFactory::new(&broker, true).await?;
             moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
+            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
             moth.set_message_count_in_flight_receive_max(
                 sub.queue.message_count_in_flight_receive_max as u16,
             );

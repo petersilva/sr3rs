@@ -18,6 +18,10 @@ pub trait Moth: Send + Sync {
     /// size the corresponding application buffers.
     fn set_message_count_in_flight_receive_max(&mut self, _maximum: u16) {}
 
+    /// Configure whether subscription setup should declare and/or bind its
+    /// queue. Implementations assume the resource already exists when disabled.
+    fn set_queue_options(&mut self, _declare: bool, _bind: bool) {}
+
     /// Initialize consumer settings
     fn set_consume_options(&mut self, queue_name: &str, instance: Option<u32>, prefetch: u16, expire: Option<f64>);
 
