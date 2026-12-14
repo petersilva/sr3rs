@@ -4,7 +4,7 @@
 //
 
 use eframe::egui;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use serde::{Serialize, Deserialize};
 
 const SHOW_STORAGE_POSITION_KEY: &str = "__sr3rs_ui_show_storage";
@@ -295,6 +295,12 @@ pub struct MyApp {
     pub edges: Vec<Edge>,
     pub storage_nodes: Vec<StorageNode>,
     pub show_storage: bool,
+    pub selected_configs: HashSet<String>,
+    pub selected_storage: HashSet<String>,
+    pub selection_start: Option<egui::Pos2>,
+    pub selection_rect: Option<egui::Rect>,
+    pub group_drag_active: bool,
+    pub middle_pan_active: bool,
     pub zoom: f32,
     pub offset: egui::Vec2,
     pub open_editors: HashMap<String, OpenEditor>,
@@ -317,6 +323,12 @@ impl MyApp {
             edges: Vec::new(),
             storage_nodes: Vec::new(),
             show_storage: true,
+            selected_configs: HashSet::new(),
+            selected_storage: HashSet::new(),
+            selection_start: None,
+            selection_rect: None,
+            group_drag_active: false,
+            middle_pan_active: false,
             zoom: 1.0,
             offset: egui::Vec2::ZERO,
             open_editors: HashMap::new(),
@@ -336,6 +348,12 @@ impl MyApp {
             edges: Vec::new(),
             storage_nodes: Vec::new(),
             show_storage: true,
+            selected_configs: HashSet::new(),
+            selected_storage: HashSet::new(),
+            selection_start: None,
+            selection_rect: None,
+            group_drag_active: false,
+            middle_pan_active: false,
             zoom: 1.0,
             offset: egui::Vec2::ZERO,
             open_editors: HashMap::new(),
@@ -466,6 +484,11 @@ impl MyApp {
         self.nodes.clear();
         self.edges.clear();
         self.storage_nodes.clear();
+        self.selected_configs.clear();
+        self.selected_storage.clear();
+        self.selection_start = None;
+        self.selection_rect = None;
+        self.group_drag_active = false;
         self.show_storage = positions
             .get(SHOW_STORAGE_POSITION_KEY)
             .map(|&(value, _)| value > 0.5)
@@ -814,8 +837,18 @@ impl eframe::App for MyApp {
             }
         }
 
+        if ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary)) {
+            self.selected_configs.clear();
+            self.selected_storage.clear();
+            self.selection_start = None;
+            self.selection_rect = None;
+            self.group_drag_active = false;
+        }
+
         let mut save_layout = false;
         let mut edit_requested = None;
+        let mut group_drag_delta = None;
+        let mut group_drag_finished = false;
 
         egui::CentralPanel::default().show(ctx, |ui| {
             let edge_text_color = if ui.visuals().dark_mode {
@@ -835,11 +868,14 @@ impl eframe::App for MyApp {
                     .on_hover_text("Hide storage cylinders and their vectors; keep broker/post_broker vectors visible");
                 if show_storage_response.changed() {
                     save_layout = true;
+                    if !self.show_storage {
+                        self.selected_storage.clear();
+                    }
                 }
                 ui.label(if self.show_storage {
-                    "Scroll to zoom; drag to pan/move. Arrows show read/write direction."
+                    "Left-drag selects; drag selection to move; right-click clears; middle-drag pans."
                 } else {
-                    "Storage hidden; broker/post_broker vectors remain visible."
+                    "Storage hidden; broker vectors remain. Right-click clears; middle-drag pans."
                 });
                 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -850,11 +886,35 @@ impl eframe::App for MyApp {
 
             let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
 
-            // Handle panning
-            if response.dragged() {
-                self.offset += response.drag_delta();
+            // Left-dragging the background creates a selection rectangle.
+            if response.drag_started() {
+                self.selection_start = response.interact_pointer_pos();
+                self.selection_rect = None;
+                self.group_drag_active = false;
             }
-            if response.drag_stopped() {
+            if response.dragged() {
+                if let (Some(start), Some(pointer)) =
+                    (self.selection_start, response.interact_pointer_pos())
+                {
+                    self.selection_rect = Some(egui::Rect::from_two_pos(start, pointer));
+                }
+            }
+
+            let (middle_down, middle_released, pointer_delta) = ctx.input(|i| {
+                (
+                    i.pointer.button_down(egui::PointerButton::Middle),
+                    i.pointer.button_released(egui::PointerButton::Middle),
+                    i.pointer.delta(),
+                )
+            });
+            if response.hovered() && middle_down {
+                self.middle_pan_active = true;
+            }
+            if self.middle_pan_active && middle_down {
+                self.offset += pointer_delta;
+            }
+            if self.middle_pan_active && middle_released {
+                self.middle_pan_active = false;
                 save_layout = true;
             }
 
@@ -898,6 +958,8 @@ impl eframe::App for MyApp {
             }
 
             // Draw nodes
+            let mut config_rects = Vec::new();
+            let mut storage_rects = Vec::new();
             for node in &mut self.nodes {
                 let screen_pos = to_screen(node.pos);
                 
@@ -923,6 +985,8 @@ impl eframe::App for MyApp {
                 let rect_size = egui::vec2(text_width, text_height) + padding * 2.0;
                 let rect = egui::Rect::from_center_size(screen_pos, rect_size);
                 let rounding = 5.0 * self.zoom;
+                let config_key = node.info.file_path.clone();
+                config_rects.push((config_key.clone(), rect));
                 
                 let node_id = ui.id().with(&node.info.name);
                 let node_resp = ui.interact(rect, node_id, egui::Sense::click_and_drag());
@@ -977,11 +1041,22 @@ impl eframe::App for MyApp {
                     }
                 });
 
-                if node_resp.dragged() {                    node.pos += node_resp.drag_delta() / self.zoom;
+                if node_resp.drag_started() {
+                    self.group_drag_active = self.selected_configs.contains(&config_key);
+                }
+
+                if node_resp.dragged() {
+                    let delta = node_resp.drag_delta() / self.zoom;
+                    if self.group_drag_active {
+                        group_drag_delta.get_or_insert(delta);
+                    } else {
+                        node.pos += delta;
+                    }
                 }
                 
                 if node_resp.drag_stopped() {
                     save_layout = true;
+                    group_drag_finished |= self.group_drag_active;
                 }
                 
                 if node_resp.clicked() {
@@ -993,7 +1068,13 @@ impl eframe::App for MyApp {
                 }
 
                 painter.rect_filled(rect, rounding, node.color);
-                if node_resp.hovered() {
+                if self.selected_configs.contains(&config_key) {
+                    painter.rect_stroke(
+                        rect.expand(3.0 * self.zoom),
+                        rounding + 3.0 * self.zoom,
+                        egui::Stroke::new(3.0 * self.zoom, egui::Color32::from_rgb(255, 190, 40)),
+                    );
+                } else if node_resp.hovered() {
                     painter.rect_stroke(rect.expand(2.0 * self.zoom), rounding + 2.0 * self.zoom, egui::Stroke::new(2.0 * self.zoom, egui::Color32::WHITE));
                 } else {
                     painter.rect_stroke(rect, rounding, egui::Stroke::new(1.0 * self.zoom, egui::Color32::from_gray(100)));
@@ -1031,20 +1112,36 @@ impl eframe::App for MyApp {
                 let screen_pos = to_screen(storage.pos);
                 let size = egui::vec2(140.0 * self.zoom, 64.0 * self.zoom);
                 let rect = egui::Rect::from_center_size(screen_pos, size);
+                let storage_key = storage.path.clone();
+                storage_rects.push((storage_key.clone(), rect));
                 let response = ui.interact(
                     rect.expand(5.0 * self.zoom),
-                    ui.id().with(("storage", &storage.path)),
+                    ui.id().with(("storage", &storage_key)),
                     egui::Sense::click_and_drag(),
                 );
+                if response.drag_started() {
+                    self.group_drag_active = self.selected_storage.contains(&storage_key);
+                }
                 if response.dragged() {
-                    storage.pos += response.drag_delta() / self.zoom;
+                    let delta = response.drag_delta() / self.zoom;
+                    if self.group_drag_active {
+                        group_drag_delta.get_or_insert(delta);
+                    } else {
+                        storage.pos += delta;
+                    }
                 }
                 if response.drag_stopped() {
                     save_layout = true;
+                    group_drag_finished |= self.group_drag_active;
                 }
 
                 let body_color = egui::Color32::from_rgb(105, 155, 180);
-                let outline = egui::Stroke::new(1.5 * self.zoom, egui::Color32::from_rgb(55, 85, 105));
+                let is_selected = self.selected_storage.contains(&storage_key);
+                let outline = if is_selected {
+                    egui::Stroke::new(3.0 * self.zoom, egui::Color32::from_rgb(255, 190, 40))
+                } else {
+                    egui::Stroke::new(1.5 * self.zoom, egui::Color32::from_rgb(55, 85, 105))
+                };
                 let body = egui::Rect::from_min_max(
                     screen_pos + egui::vec2(-size.x / 2.0, -size.y * 0.28),
                     screen_pos + egui::vec2(size.x / 2.0, size.y * 0.28),
@@ -1128,6 +1225,41 @@ impl eframe::App for MyApp {
             }
             }
 
+            if response.drag_stopped() && self.selection_start.is_some() {
+                if let (Some(start), Some(pointer)) =
+                    (self.selection_start, response.interact_pointer_pos())
+                {
+                    self.selection_rect = Some(egui::Rect::from_two_pos(start, pointer));
+                }
+                if let Some(selection) = self.selection_rect {
+                    self.selected_configs = config_rects
+                        .iter()
+                        .filter(|(_, rect)| selection.contains(rect.center()))
+                        .map(|(key, _)| key.clone())
+                        .collect();
+                    self.selected_storage = storage_rects
+                        .iter()
+                        .filter(|(_, rect)| selection.contains(rect.center()))
+                        .map(|(key, _)| key.clone())
+                        .collect();
+                }
+                self.selection_start = None;
+                self.selection_rect = None;
+            }
+
+            if let Some(selection) = self.selection_rect {
+                painter.rect_filled(
+                    selection,
+                    0.0,
+                    egui::Color32::from_rgba_unmultiplied(55, 125, 220, 32),
+                );
+                painter.rect_stroke(
+                    selection,
+                    0.0,
+                    egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(55, 125, 220)),
+                );
+            }
+
             // Draw broker/post_broker edge labels and arrows regardless of the
             // storage visibility setting.
             for edge in &self.edges {
@@ -1185,6 +1317,23 @@ impl eframe::App for MyApp {
                 }
             }
         });
+
+        if let Some(delta) = group_drag_delta {
+            for node in &mut self.nodes {
+                if self.selected_configs.contains(&node.info.file_path) {
+                    node.pos += delta;
+                }
+            }
+            for storage in &mut self.storage_nodes {
+                if self.selected_storage.contains(&storage.path) {
+                    storage.pos += delta;
+                }
+            }
+        }
+        if group_drag_finished {
+            self.group_drag_active = false;
+            save_layout = true;
+        }
 
         if let Some((path, name, component)) = edit_requested {
             self.open_editor_for(path, name, component, ctx);
