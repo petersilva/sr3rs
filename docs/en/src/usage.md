@@ -25,3 +25,10 @@ Differences from the Python implementation:
  * cpost, and cpump do not call the c version, but are aliases for the built-in rust post.
    They are present so tests and legacy configurations work unchanged, but use of the components is deprecated.
 
+  * mqtt: new settings replace the (mosquitto broker specific, and therfore non-standard) max\_inflight\_messages setting
+    used in the python implementation.
+
+     * messageCountInFlightReceiveMax: used to specify the amount of messages to allow to be inflight without
+       stalling transits. If this number is too low, messages may be lost. Too high, waste of resources.
+       sr3rs will produce warnings when it is getting too full.
+       This MQTTv5 standard setting establishes the *receive_maximum* setting for consuming flows.

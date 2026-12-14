@@ -14,6 +14,10 @@ pub mod mqtt;
 
 #[async_trait]
 pub trait Moth: Send + Sync {
+    /// Set the maximum number of unacknowledged inbound MQTT messages and
+    /// size the corresponding application buffers.
+    fn set_message_count_in_flight_receive_max(&mut self, _maximum: u16) {}
+
     /// Initialize consumer settings
     fn set_consume_options(&mut self, queue_name: &str, instance: Option<u32>, prefetch: u16, expire: Option<f64>);
 

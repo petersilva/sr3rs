@@ -45,6 +45,10 @@ pub enum ConfigError {
     FileNotFound(String),
 }
 
+fn default_message_count_in_flight_receive_max() -> u32 {
+    20_000
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub appname: String,
@@ -73,6 +77,8 @@ pub struct Config {
     pub report_exchange: Option<String>,
     pub queue_name: String,
     pub prefetch: u32,
+    #[serde(default = "default_message_count_in_flight_receive_max")]
+    pub message_count_in_flight_receive_max: u32,
     pub cluster: Option<String>,
     pub hostname: Option<String>,
     pub source: Option<String>,
@@ -200,6 +206,7 @@ impl Default for Config {
             report_exchange: None,
             queue_name: "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}".to_string(),
             prefetch: 10,
+            message_count_in_flight_receive_max: default_message_count_in_flight_receive_max(),
             accel_threshold: 0,
             strip: None,
             expire: None,
@@ -738,6 +745,12 @@ impl Config {
                     }
                     Ok(())
                 }
+                "messageCountInFlightReceiveMax" => {
+                    if let Some(ref val) = v {
+                        self.message_count_in_flight_receive_max = parse_count(val);
+                    }
+                    Ok(())
+                }
                 "messageDebugDump" => {
                     let val_str = v.as_deref().unwrap_or("true");
                     self.message_debug_dump = is_true(val_str);
@@ -1222,6 +1235,8 @@ impl Config {
                             });
                         }
                         sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
+                        sub.queue.message_count_in_flight_receive_max =
+                            self.message_count_in_flight_receive_max;
                         found = true;
                         break;
                     }
@@ -1239,6 +1254,8 @@ impl Config {
                     topic,
                 );
                 new_sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
+                new_sub.queue.message_count_in_flight_receive_max =
+                    self.message_count_in_flight_receive_max;
                 self.subscriptions.push(new_sub);
             }
         }
@@ -1472,6 +1489,26 @@ impl Config {
     }
 
     pub fn finalize(&mut self) -> Result<(), ConfigError> {
+        if !(1..=u16::MAX as u32).contains(&self.message_count_in_flight_receive_max) {
+            return Err(ConfigError::Parse(format!(
+                "messageCountInFlightReceiveMax must be between 1 and {}, got {}",
+                u16::MAX,
+                self.message_count_in_flight_receive_max
+            )));
+        }
+        for sub in &self.subscriptions {
+            if !(1..=u16::MAX as u32)
+                .contains(&sub.queue.message_count_in_flight_receive_max)
+            {
+                return Err(ConfigError::Parse(format!(
+                    "messageCountInFlightReceiveMax for queue {} must be between 1 and {}, got {}",
+                    sub.queue.name,
+                    u16::MAX,
+                    sub.queue.message_count_in_flight_receive_max
+                )));
+            }
+        }
+
         if self.statehost {
             self.host_dir = hostname::get()
                 .ok()
@@ -1861,6 +1898,55 @@ mod tests {
         config.parse_string(content, "test.conf").unwrap();
         assert_eq!(config.exchange, "xpublic");
         assert_eq!(config.prefetch, 25);
+    }
+
+    #[test]
+    fn test_parse_message_count_in_flight_receive_max() {
+        let mut config = Config::default();
+        assert_eq!(config.message_count_in_flight_receive_max, 20_000);
+
+        config
+            .parse_string("messageCountInFlightReceiveMax 512", "test.conf")
+            .unwrap();
+        assert_eq!(config.message_count_in_flight_receive_max, 512);
+
+        config
+            .parse_string("messageCountInFlightReceiveMax 65536", "test.conf")
+            .unwrap();
+        assert!(config.finalize().is_err());
+    }
+
+    #[test]
+    fn test_receive_maximum_is_snapshotted_per_subscription() {
+        let mut config = Config::default();
+        config.component = "subscribe".to_string();
+        config
+            .parse_string(
+                "
+                broker mqtt://first@localhost/
+                messageCountInFlightReceiveMax 256
+                subtopic first.#
+                broker mqtt://second@localhost/
+                messageCountInFlightReceiveMax 512
+                subtopic second.#
+                ",
+                "test.conf",
+            )
+            .unwrap();
+
+        assert_eq!(config.subscriptions.len(), 2);
+        assert_eq!(
+            config.subscriptions[0]
+                .queue
+                .message_count_in_flight_receive_max,
+            256
+        );
+        assert_eq!(
+            config.subscriptions[1]
+                .queue
+                .message_count_in_flight_receive_max,
+            512
+        );
     }
 
     #[test]

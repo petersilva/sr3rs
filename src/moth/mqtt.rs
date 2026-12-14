@@ -9,6 +9,7 @@ use crate::broker::Broker;
 use crate::message::Message;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use rumqttc::v5::{AsyncClient, MqttOptions, Event, Incoming};
@@ -17,6 +18,27 @@ use rumqttc::v5::mqttbytes::QoS;
 
 static CONNECTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const PUBLISH_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const MQTT_DEFAULT_MESSAGE_COUNT_IN_FLIGHT_RECEIVE_MAX: u16 = 20_000;
+const MQTT_INBOUND_WARN_AT_PERCENT: usize = 60;
+const MQTT_INBOUND_ERROR_AT_PERCENT: usize = 80;
+const MQTT_INBOUND_WARN_RESET_PERCENT: usize = 50;
+const MQTT_BACKPRESSURE_WARN_AFTER: std::time::Duration =
+    std::time::Duration::from_millis(250);
+
+#[derive(Default)]
+struct MqttDiagnostics {
+    incoming_publish: AtomicU64,
+    incoming_queued: AtomicU64,
+    decoded: AtomicU64,
+    decode_failed: AtomicU64,
+    ack_requests: AtomicU64,
+    outgoing_puback: AtomicU64,
+    outgoing_publish: AtomicU64,
+    incoming_puback: AtomicU64,
+    publish_completed: AtomicU64,
+    publish_failed: AtomicU64,
+    eventloop_errors: AtomicU64,
+}
 
 pub struct Mqtt {
     broker: Broker,
@@ -26,7 +48,7 @@ pub struct Mqtt {
     publish_ack_request_tx: Mutex<
         Option<
             tokio::sync::mpsc::UnboundedSender<
-                tokio::sync::oneshot::Sender<(u16, PubAckReason)>,
+                tokio::sync::oneshot::Sender<std::result::Result<u16, String>>,
             >,
         >,
     >,
@@ -34,10 +56,11 @@ pub struct Mqtt {
     unacked: Arc<Mutex<HashMap<u16, Publish>>>,
     queue_name: Option<String>,
     instance: Option<u32>,
-    prefetch: u16,
+    message_count_in_flight_receive_max: u16,
     expire: Option<f64>,
     connection_id: String,
     closed: bool,
+    diagnostics: Arc<MqttDiagnostics>,
 }
 
 impl Mqtt {
@@ -55,6 +78,26 @@ impl Mqtt {
             .unwrap_or(u32::MAX)
     }
 
+    async fn request_ack(client: &AsyncClient, publish: &Publish, connection_id: &str) -> Result<()> {
+        let ack = client.ack(publish);
+        tokio::pin!(ack);
+
+        let result = tokio::select! {
+            result = &mut ack => result,
+            _ = tokio::time::sleep(MQTT_BACKPRESSURE_WARN_AFTER) => {
+                log::error!(
+                    "MOTH MQTT DELIVERY STALL: ACK for QoS 1 packet {} has been blocked for at least {:?} on connection {}. Consider increasing messageCountInFlightReceiveMax; this delivery remains unacknowledged and may be lost if its persistent session is reset or expires.",
+                    publish.pkid,
+                    MQTT_BACKPRESSURE_WARN_AFTER,
+                    connection_id
+                );
+                ack.await
+            }
+        };
+        result?;
+        Ok(())
+    }
+
     pub async fn new(broker: &Broker, is_subscriber: bool) -> Result<Self> {
         let conn_num = CONNECTION_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let connection_id = format!("conn_{}", conn_num);
@@ -69,10 +112,12 @@ impl Mqtt {
             unacked: Arc::new(Mutex::new(HashMap::new())),
             queue_name: None,
             instance: None,
-            prefetch: 10,
+            message_count_in_flight_receive_max:
+                MQTT_DEFAULT_MESSAGE_COUNT_IN_FLIGHT_RECEIVE_MAX,
             expire: None,
             connection_id,
             closed: false,
+            diagnostics: Arc::new(MqttDiagnostics::default()),
         })
     }
 
@@ -248,34 +293,142 @@ impl Mqtt {
         );
         options.set_manual_acks(true);
 
-        let cap = ((self.prefetch as usize) * 10).max(256);
+        let receive_maximum = self.message_count_in_flight_receive_max;
+        let cap = receive_maximum as usize;
+        if self.is_subscriber {
+            options.set_receive_maximum(Some(receive_maximum));
+            log::info!(
+                "MOTH MQTT in-flight receive limit: messageCountInFlightReceiveMax={} request_capacity={} inbound_capacity={}",
+                receive_maximum,
+                cap,
+                cap
+            );
+        } else {
+            log::info!(
+                "MOTH MQTT request capacity={} (messageCountInFlightReceiveMax={} is only advertised by subscribers)",
+                cap,
+                receive_maximum
+            );
+        }
         let (client, mut eventloop) = AsyncClient::new(options, cap);
         let (tx, rx) = tokio::sync::mpsc::channel(cap);
         let (publish_ack_request_tx, mut publish_ack_request_rx) =
             tokio::sync::mpsc::unbounded_channel::<
-                tokio::sync::oneshot::Sender<(u16, PubAckReason)>,
+                tokio::sync::oneshot::Sender<std::result::Result<u16, String>>,
             >();
+        let diagnostics = Arc::clone(&self.diagnostics);
+        let report_sender_progress = self.is_subscriber
+            && self
+                .queue_name
+                .as_deref()
+                .map(|queue| queue.contains(".sender."))
+                .unwrap_or(false);
+        let diagnostics_queue = self
+            .queue_name
+            .clone()
+            .unwrap_or_else(|| "<publisher>".to_string());
 
         let worker = tokio::spawn(async move {
             let mut pending_publish_acks = HashMap::new();
+            let mut inbound_high_watermark_level = 0u8;
             loop {
                 match eventloop.poll().await {
                     Ok(Event::Incoming(Incoming::Publish(publish))) => {
-                        if tx.send(publish).await.is_err() {
+                        let incoming = diagnostics
+                            .incoming_publish
+                            .fetch_add(1, Ordering::Relaxed)
+                            + 1;
+                        let inbound_used = cap.saturating_sub(tx.capacity());
+                        let warn_at =
+                            (cap * MQTT_INBOUND_WARN_AT_PERCENT + 99) / 100;
+                        let error_at =
+                            (cap * MQTT_INBOUND_ERROR_AT_PERCENT + 99) / 100;
+                        let reset_below = cap * MQTT_INBOUND_WARN_RESET_PERCENT / 100;
+                        if inbound_used >= error_at && inbound_high_watermark_level < 2 {
+                            let percent = inbound_used.saturating_mul(100) / cap;
+                            log::warn!(
+                                "MOTH MQTT DELIVERY BACKPRESSURE: queue={} inbound buffer is {}% full ({}/{} slots) at received={}. Consider increasing messageCountInFlightReceiveMax; sustained saturation may indicate the consumer cannot keep up.",
+                                diagnostics_queue,
+                                percent,
+                                inbound_used,
+                                cap,
+                                incoming
+                            );
+                            inbound_high_watermark_level = 2;
+                        } else if inbound_used >= warn_at && inbound_high_watermark_level < 1 {
+                            let percent = inbound_used.saturating_mul(100) / cap;
+                            log::warn!(
+                                "MOTH MQTT DELIVERY BACKPRESSURE: queue={} inbound buffer is {}% full ({}/{} slots) at received={}. Consider increasing messageCountInFlightReceiveMax.",
+                                diagnostics_queue,
+                                percent,
+                                inbound_used,
+                                cap,
+                                incoming
+                            );
+                            inbound_high_watermark_level = 1;
+                        } else if inbound_high_watermark_level > 0 && inbound_used < reset_below {
+                            inbound_high_watermark_level = 0;
+                        }
+                        let send = tx.send(publish);
+                        tokio::pin!(send);
+                        let send_result = tokio::select! {
+                            result = &mut send => result,
+                            _ = tokio::time::sleep(MQTT_BACKPRESSURE_WARN_AFTER) => {
+                                log::error!(
+                                    "MOTH MQTT DELIVERY STALL: inbound publish buffer for queue {} has been full for at least {:?} (received={}, queued={}, decoded={}, inbound_capacity={}). Reduce messageCountInFlightReceiveMax to throttle broker delivery, or increase it only if consumer throughput and memory allow; otherwise delivery can stall and messages may be lost if the persistent session is reset or expires.",
+                                    diagnostics_queue,
+                                    MQTT_BACKPRESSURE_WARN_AFTER,
+                                    incoming,
+                                    diagnostics.incoming_queued.load(Ordering::Relaxed),
+                                    diagnostics.decoded.load(Ordering::Relaxed),
+                                    cap
+                                );
+                                send.await
+                            }
+                        };
+                        if send_result.is_err() {
                             log::debug!("MOTH MQTT: publish receiver dropped, exiting background eventloop");
                             break;
                         }
+                        let queued = diagnostics
+                            .incoming_queued
+                            .fetch_add(1, Ordering::Relaxed)
+                            + 1;
+                        if report_sender_progress && incoming % 100 == 0 {
+                            log::debug!(
+                                "MOTH MQTT sender diagnostics: queue={} received={} queued={} decoded={} decode_failed={} ack_requests={} puback_sent={}",
+                                diagnostics_queue,
+                                incoming,
+                                queued,
+                                diagnostics.decoded.load(Ordering::Relaxed),
+                                diagnostics.decode_failed.load(Ordering::Relaxed),
+                                diagnostics.ack_requests.load(Ordering::Relaxed),
+                                diagnostics.outgoing_puback.load(Ordering::Relaxed)
+                            );
+                        }
                     }
                     Ok(Event::Incoming(Incoming::PubAck(puback))) => {
+                        diagnostics
+                            .incoming_puback
+                            .fetch_add(1, Ordering::Relaxed);
+                        let result = match puback.reason {
+                            PubAckReason::Success | PubAckReason::NoMatchingSubscribers => {
+                                Ok(puback.pkid)
+                            }
+                            reason => Err(format!("broker rejected PUBACK: {:?}", reason)),
+                        };
                         Self::route_publish_ack(
                             &mut pending_publish_acks,
                             puback.pkid,
-                            puback.reason,
+                            result,
                         );
                     }
                     Ok(Event::Outgoing(rumqttc::Outgoing::Publish(packet_id)))
                         if packet_id != 0 =>
                     {
+                        diagnostics
+                            .outgoing_publish
+                            .fetch_add(1, Ordering::Relaxed);
                         // rumqttc can emit this again when retransmitting an
                         // in-flight QoS 1 publish after a reconnect.
                         if pending_publish_acks.contains_key(&packet_id) {
@@ -289,16 +442,23 @@ impl Mqtt {
                             break;
                         }
                     }
+                    Ok(Event::Outgoing(rumqttc::Outgoing::PubAck(_))) => {
+                        diagnostics.outgoing_puback.fetch_add(1, Ordering::Relaxed);
+                    }
                     Ok(Event::Incoming(Incoming::Disconnect(_))) => {
                         log::warn!("MOTH MQTT: broker disconnected");
                         break;
                     }
                     Ok(_) => {}
                     Err(e) => {
-                        if let rumqttc::v5::ConnectionError::MqttState(
-                            rumqttc::v5::StateError::PubAckFail { reason },
-                        ) = &e
-                        {
+                        diagnostics.eventloop_errors.fetch_add(1, Ordering::Relaxed);
+                        let ack_failure = match &e {
+                            rumqttc::v5::ConnectionError::MqttState(
+                                rumqttc::v5::StateError::PubAckFail { reason },
+                            ) => Some(format!("broker rejected PUBACK: {:?}", reason)),
+                            _ => None,
+                        };
+                        if let Some(error) = ack_failure {
                             let packet_id = pending_publish_acks
                                 .iter()
                                 .find(|(_, waiter)| !waiter.is_closed())
@@ -307,7 +467,7 @@ impl Mqtt {
                                 Self::route_publish_ack(
                                     &mut pending_publish_acks,
                                     packet_id,
-                                    *reason,
+                                    Err(error),
                                 );
                             }
                         }
@@ -354,6 +514,7 @@ impl Mqtt {
         let msg_opt = crate::postformat::import_any(payload, &headers, &content_type, &options);
 
         if let Some(mut msg) = msg_opt {
+            self.diagnostics.decoded.fetch_add(1, Ordering::Relaxed);
             let pkid = publish.pkid;
             msg.ack_id = Some(format!("{}:{}", self.connection_id, pkid));
 
@@ -366,6 +527,9 @@ impl Mqtt {
 
             Ok(Some(msg))
         } else {
+            self.diagnostics
+                .decode_failed
+                .fetch_add(1, Ordering::Relaxed);
             log::error!("MOTH MQTT: failed to decode message on topic {}, acknowledging and dropping.", topic_str);
             if publish.qos != QoS::AtMostOnce {
                 if let Some(client) = &self.client {
@@ -379,13 +543,13 @@ impl Mqtt {
     fn route_publish_ack(
         pending: &mut HashMap<
             u16,
-            tokio::sync::oneshot::Sender<(u16, PubAckReason)>,
+            tokio::sync::oneshot::Sender<std::result::Result<u16, String>>,
         >,
         packet_id: u16,
-        reason: PubAckReason,
+        result: std::result::Result<u16, String>,
     ) {
         if let Some(waiter) = pending.remove(&packet_id) {
-            let _ = waiter.send((packet_id, reason));
+            let _ = waiter.send(result);
         } else {
             log::debug!(
                 "MOTH MQTT: received unmatched PUBACK for packet id {}",
@@ -395,40 +559,31 @@ impl Mqtt {
     }
 
     async fn wait_for_publish_ack(
-        receiver: tokio::sync::oneshot::Receiver<(u16, PubAckReason)>,
+        receiver: tokio::sync::oneshot::Receiver<std::result::Result<u16, String>>,
     ) -> Result<()> {
-        let (packet_id, reason) = tokio::time::timeout(PUBLISH_ACK_TIMEOUT, receiver)
+        let packet_id = tokio::time::timeout(PUBLISH_ACK_TIMEOUT, receiver)
             .await
             .context("timed out waiting for MQTT PUBACK")?
-            .context("MQTT eventloop stopped before PUBACK")?;
+            .context("MQTT eventloop stopped before PUBACK")?
+            .map_err(|error| anyhow::anyhow!(error))?;
 
-        match reason {
-            PubAckReason::Success => {
-                log::debug!("MOTH MQTT: broker PUBACK received for packet id {}", packet_id);
-                Ok(())
-            }
-            PubAckReason::NoMatchingSubscribers => {
-                log::warn!(
-                    "MOTH MQTT: broker PUBACK for packet id {} reports no matching subscribers",
-                    packet_id
-                );
-                Ok(())
-            }
-            reason => anyhow::bail!(
-                "MQTT broker rejected publish packet {} with PUBACK reason {:?}",
-                packet_id,
-                reason
-            ),
-        }
+        log::debug!(
+            "MOTH MQTT: broker PUBACK received for QoS 1 packet id {}",
+            packet_id
+        );
+        Ok(())
     }
 }
 
 #[async_trait]
 impl Moth for Mqtt {
-    fn set_consume_options(&mut self, queue_name: &str, instance: Option<u32>, prefetch: u16, expire: Option<f64>) {
+    fn set_message_count_in_flight_receive_max(&mut self, maximum: u16) {
+        self.message_count_in_flight_receive_max = maximum.max(1);
+    }
+
+    fn set_consume_options(&mut self, queue_name: &str, instance: Option<u32>, _prefetch: u16, expire: Option<f64>) {
         self.queue_name = Some(queue_name.to_string());
         self.instance = instance;
-        self.prefetch = prefetch;
         self.expire = expire;
     }
 
@@ -501,8 +656,13 @@ impl Moth for Mqtt {
                 let unacked = self.unacked.lock().await.remove(&pkid);
                 if let Some(publish) = unacked {
                     if let Some(client) = &self.client {
-                        if let Err(e) = client.ack(&publish).await {
-                            log::warn!("ACK: mqtt ack failed for pkid {}: {}", pkid, e);
+                        match Self::request_ack(client, &publish, &self.connection_id).await {
+                            Ok(()) => {
+                                self.diagnostics.ack_requests.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Err(e) => {
+                                log::warn!("ACK: mqtt ack failed for pkid {}: {}", pkid, e);
+                            }
                         }
                     }
                 }
@@ -511,7 +671,12 @@ impl Moth for Mqtt {
             let unacked = self.unacked.lock().await.remove(&pkid);
             if let Some(publish) = unacked {
                 if let Some(client) = &self.client {
-                    let _ = client.ack(&publish).await;
+                    if Self::request_ack(client, &publish, &self.connection_id)
+                        .await
+                        .is_ok()
+                    {
+                        self.diagnostics.ack_requests.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -555,14 +720,31 @@ impl Moth for Mqtt {
                 .send(ack_tx)
                 .map_err(|_| anyhow::anyhow!("MQTT publish acknowledgment worker stopped"))?;
 
-            client.publish_with_properties(
+            if let Err(e) = client
+                .publish_with_properties(
                 safe_topic,
                 QoS::AtLeastOnce,
                 false,
                 raw_body.into_bytes(),
                 props,
-            ).await?;
-            Self::wait_for_publish_ack(ack_rx).await?;
+                )
+                .await
+            {
+                self.diagnostics.publish_failed.fetch_add(1, Ordering::Relaxed);
+                return Err(e.into());
+            }
+
+            match Self::wait_for_publish_ack(ack_rx).await {
+                Ok(()) => {
+                    self.diagnostics
+                        .publish_completed
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                Err(e) => {
+                    self.diagnostics.publish_failed.fetch_add(1, Ordering::Relaxed);
+                    return Err(e);
+                }
+            }
 
             Ok(())
         } else {
@@ -600,7 +782,51 @@ impl Moth for Mqtt {
         self.client = None;
         *self.publish_rx.lock().await = None;
         *self.publish_ack_request_tx.lock().await = None;
+        let incoming_publish = self.diagnostics.incoming_publish.load(Ordering::Relaxed);
+        let incoming_queued = self.diagnostics.incoming_queued.load(Ordering::Relaxed);
+        let decoded = self.diagnostics.decoded.load(Ordering::Relaxed);
+        let decode_failed = self.diagnostics.decode_failed.load(Ordering::Relaxed);
+        let ack_requests = self.diagnostics.ack_requests.load(Ordering::Relaxed);
+        let outgoing_puback = self.diagnostics.outgoing_puback.load(Ordering::Relaxed);
+        let unacked = self.unacked.lock().await.len() as u64;
+        let waiting_to_enqueue = incoming_publish.saturating_sub(incoming_queued);
+        let buffered_undecoded =
+            incoming_queued.saturating_sub(decoded.saturating_add(decode_failed));
+        let ack_not_sent = ack_requests.saturating_sub(outgoing_puback);
+        if self.is_subscriber
+            && (waiting_to_enqueue > 0
+                || buffered_undecoded > 0
+                || unacked > 0
+                || ack_not_sent > 0)
+        {
+            log::error!(
+                "MOTH MQTT DELIVERY ALERT: closing subscriber connection={} with pending state: waiting_to_enqueue={} buffered_undecoded={} decoded_unacked={} ack_requests_not_sent={}. Increase messageCountInFlightReceiveMax, inbound-buffer capacity, and persistent-session recovery; pending QoS 1 deliveries may be lost if the session is reset or expires.",
+                self.connection_id,
+                waiting_to_enqueue,
+                buffered_undecoded,
+                unacked,
+                ack_not_sent
+            );
+        }
         self.unacked.lock().await.clear();
+        let client_id = Self::format_client_id(self.queue_name.as_deref(), self.instance);
+        log::debug!(
+            "MOTH MQTT diagnostics: connection={} role={} client_id='{}' incoming_publish={} incoming_queued={} decoded={} decode_failed={} ack_requests={} outgoing_puback={} outgoing_publish={} incoming_puback={} publish_completed={} publish_failed={} eventloop_errors={}",
+            self.connection_id,
+            if self.is_subscriber { "subscriber" } else { "publisher" },
+            if client_id.is_empty() { "<broker-assigned>" } else { &client_id },
+            self.diagnostics.incoming_publish.load(Ordering::Relaxed),
+            self.diagnostics.incoming_queued.load(Ordering::Relaxed),
+            self.diagnostics.decoded.load(Ordering::Relaxed),
+            self.diagnostics.decode_failed.load(Ordering::Relaxed),
+            self.diagnostics.ack_requests.load(Ordering::Relaxed),
+            self.diagnostics.outgoing_puback.load(Ordering::Relaxed),
+            self.diagnostics.outgoing_publish.load(Ordering::Relaxed),
+            self.diagnostics.incoming_puback.load(Ordering::Relaxed),
+            self.diagnostics.publish_completed.load(Ordering::Relaxed),
+            self.diagnostics.publish_failed.load(Ordering::Relaxed),
+            self.diagnostics.eventloop_errors.load(Ordering::Relaxed),
+        );
         Ok(())
     }
 
@@ -661,23 +887,20 @@ mod tests {
         let (ack_tx, mut ack_rx) = tokio::sync::oneshot::channel();
         pending.insert(42, ack_tx);
 
-        Mqtt::route_publish_ack(&mut pending, 41, PubAckReason::Success);
+        Mqtt::route_publish_ack(&mut pending, 41, Ok(41));
         assert!(matches!(
             ack_rx.try_recv(),
             Err(tokio::sync::oneshot::error::TryRecvError::Empty)
         ));
 
-        Mqtt::route_publish_ack(&mut pending, 42, PubAckReason::Success);
-        assert_eq!(
-            ack_rx.try_recv().unwrap(),
-            (42, PubAckReason::Success)
-        );
+        Mqtt::route_publish_ack(&mut pending, 42, Ok(42));
+        assert_eq!(ack_rx.try_recv().unwrap().unwrap(), 42);
     }
 
     #[tokio::test]
-    async fn test_wait_for_publish_ack_rejects_negative_puback() {
+    async fn test_wait_for_publish_ack_rejects_broker_error() {
         let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-        ack_tx.send((7, PubAckReason::NotAuthorized)).unwrap();
+        ack_tx.send(Err("PUBREC rejected: NotAuthorized".to_string())).unwrap();
 
         let error = Mqtt::wait_for_publish_ack(ack_rx).await.unwrap_err();
         assert!(error.to_string().contains("NotAuthorized"));
