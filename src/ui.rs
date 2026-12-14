@@ -280,14 +280,30 @@ impl IoBackend for WebBackend {
 use std::sync::Arc;
 
 pub struct OpenEditor {
+    pub window_key: String,
     pub file_path: String,
     pub content: String,
     pub node_name: String,
     pub node_component: String,
+    pub mode: ConfigWindowMode,
     pub log_lines: Vec<String>,
     pub last_log_fetch_time: f64,
     pub save_status: Option<String>,
     pub is_open: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigWindowMode {
+    Edit,
+    Show,
+}
+
+fn config_window_key(file_path: &str, mode: ConfigWindowMode) -> String {
+    let mode_key = match mode {
+        ConfigWindowMode::Edit => "edit",
+        ConfigWindowMode::Show => "show",
+    };
+    format!("{}::{}", file_path, mode_key)
 }
 
 pub struct MyApp {
@@ -309,7 +325,11 @@ pub struct MyApp {
     pub backend: Arc<dyn IoBackend + Send + Sync>,
     #[cfg(target_arch = "wasm32")]
     pub backend: Arc<dyn IoBackend>,
-    pub async_load_result: Arc<std::sync::Mutex<Option<Result<(String, String, String, String), String>>>>,
+    pub async_load_result: Arc<
+        std::sync::Mutex<
+            Option<Result<(String, String, String, String, ConfigWindowMode), String>>,
+        >,
+    >,
     pub async_save_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
     pub async_log_result: Arc<std::sync::Mutex<Option<Result<(String, Vec<String>), String>>>>,
     pub needs_refresh: bool,
@@ -430,45 +450,66 @@ impl MyApp {
         }
     }
 
-    fn open_editor_for(
+    fn open_config_window(
         &mut self,
         path: String,
         name: String,
         component: String,
+        mode: ConfigWindowMode,
         _ctx: &egui::Context,
     ) {
-        if let Some(editor) = self.open_editors.get_mut(&path) {
-            editor.is_open = true;
-            return;
+        let window_key = config_window_key(&path, mode);
+        if let Some(editor) = self.open_editors.get_mut(&window_key) {
+            if mode == ConfigWindowMode::Edit {
+                editor.is_open = true;
+                return;
+            }
         }
 
         let backend = self.backend.clone();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if let Ok(content) = pollster::block_on(backend.read_file(&path)) {
-                let editor = OpenEditor {
-                    file_path: path.clone(),
-                    content,
-                    node_name: name,
-                    node_component: component,
-                    log_lines: Vec::new(),
-                    last_log_fetch_time: -100.0,
-                    save_status: None,
-                    is_open: true,
-                };
-                self.open_editors.insert(path, editor);
+            let content_result = match mode {
+                ConfigWindowMode::Edit => pollster::block_on(backend.read_file(&path)),
+                ConfigWindowMode::Show => pollster::block_on(backend.execute_action("show", &path)),
+            };
+            match content_result {
+                Ok(content) => {
+                    let editor = OpenEditor {
+                        window_key: window_key.clone(),
+                        file_path: path.clone(),
+                        content,
+                        node_name: name,
+                        node_component: component,
+                        mode,
+                        log_lines: Vec::new(),
+                        last_log_fetch_time: -100.0,
+                        save_status: None,
+                        is_open: true,
+                    };
+                    self.open_editors.insert(window_key, editor);
+                }
+                Err(e) => {
+                    self.save_status = Some(format!("Failed to load configuration: {}", e));
+                }
             }
         }
 
         #[cfg(target_arch = "wasm32")]
         {
-            self.save_status = Some("Loading...".to_string());
+            self.save_status = Some(match mode {
+                ConfigWindowMode::Edit => "Loading configuration...".to_string(),
+                ConfigWindowMode::Show => "Resolving configuration...".to_string(),
+            });
             let loader = self.async_load_result.clone();
             let ctx_clone = _ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let res = backend.read_file(&path).await;
+                let res = match mode {
+                    ConfigWindowMode::Edit => backend.read_file(&path).await,
+                    ConfigWindowMode::Show => backend.execute_action("show", &path).await,
+                };
                 if let Ok(mut guard) = loader.lock() {
-                    *guard = Some(res.map(|content| (path, content, name, component)));
+                    *guard = Some(res.map(|content| (path, content, name, component, mode)));
                 }
                 ctx_clone.request_repaint();
             });
@@ -792,19 +833,24 @@ impl eframe::App for MyApp {
         };
         if let Some(res) = loaded {
             match res {
-                Ok((path, content, name, comp)) => {
+                Ok((path, content, name, comp, mode)) => {
+                    let window_key = config_window_key(&path, mode);
                     let editor = OpenEditor {
+                        window_key: window_key.clone(),
                         file_path: path.clone(),
                         content,
                         node_name: name,
                         node_component: comp,
+                        mode,
                         log_lines: Vec::new(),
                         last_log_fetch_time: -100.0,
                         save_status: None,
                         is_open: true,
                     };
-                    self.open_editors.insert(path.clone(), editor);
-                    self.fetch_logs_for(&path, ctx);
+                    self.open_editors.insert(window_key.clone(), editor);
+                    if mode == ConfigWindowMode::Show {
+                        self.fetch_logs_for(&window_key, ctx);
+                    }
                 }
                 Err(e) => {
                     self.save_status = Some(format!("Failed to read file: {}", e));
@@ -846,7 +892,7 @@ impl eframe::App for MyApp {
         }
 
         let mut save_layout = false;
-        let mut edit_requested = None;
+        let mut config_window_requested = None;
         let mut group_drag_delta = None;
         let mut group_drag_finished = false;
 
@@ -993,10 +1039,20 @@ impl eframe::App for MyApp {
 
                 node_resp.context_menu(|ui| {
                     if ui.button("Edit").clicked() {
-                        edit_requested = Some((
+                        config_window_requested = Some((
                             node.info.file_path.clone(),
                             node.info.name.clone(),
                             node.info.component.clone(),
+                            ConfigWindowMode::Edit,
+                        ));
+                        ui.close_menu();
+                    }
+                    if ui.button("Show").clicked() {
+                        config_window_requested = Some((
+                            node.info.file_path.clone(),
+                            node.info.name.clone(),
+                            node.info.component.clone(),
+                            ConfigWindowMode::Show,
                         ));
                         ui.close_menu();
                     }
@@ -1060,10 +1116,11 @@ impl eframe::App for MyApp {
                 }
                 
                 if node_resp.clicked() {
-                    edit_requested = Some((
+                    config_window_requested = Some((
                         node.info.file_path.clone(),
                         node.info.name.clone(),
                         node.info.component.clone(),
+                        ConfigWindowMode::Show,
                     ));
                 }
 
@@ -1335,8 +1392,8 @@ impl eframe::App for MyApp {
             save_layout = true;
         }
 
-        if let Some((path, name, component)) = edit_requested {
-            self.open_editor_for(path, name, component, ctx);
+        if let Some((path, name, component, mode)) = config_window_requested {
+            self.open_config_window(path, name, component, mode, ctx);
         }
 
         if save_layout {
@@ -1376,7 +1433,7 @@ impl eframe::App for MyApp {
         let mut any_running = false;
 
         for (path, editor) in &mut self.open_editors {
-            if !editor.is_open {
+            if !editor.is_open || editor.mode != ConfigWindowMode::Show {
                 continue;
             }
             let is_running = self.nodes.iter().any(|n| n.info.name == editor.node_name && (n.info.state == "run" || n.info.state == "wVip"));
@@ -1398,6 +1455,15 @@ impl eframe::App for MyApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
 
+        let open_show_paths: HashSet<String> = self
+            .open_editors
+            .values()
+            .filter(|editor| editor.is_open && editor.mode == ConfigWindowMode::Show)
+            .map(|editor| editor.file_path.clone())
+            .collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut show_refresh_requested = None;
+
         for (_path, editor) in &mut self.open_editors {
             if !editor.is_open {
                 continue;
@@ -1405,25 +1471,43 @@ impl eframe::App for MyApp {
             let is_running = self.nodes.iter().any(|n| n.info.name == editor.node_name && (n.info.state == "run" || n.info.state == "wVip"));
 
             let mut is_open = editor.is_open;
-            egui::Window::new(format!("Editing: {}", editor.node_name))
-                .id(egui::Id::new(&editor.file_path))
+            let title = match editor.mode {
+                ConfigWindowMode::Edit => format!("Editing: {}", editor.node_name),
+                ConfigWindowMode::Show => format!("Resolved configuration: {}", editor.node_name),
+            };
+            egui::Window::new(title)
+                .id(egui::Id::new(&editor.window_key))
                 .open(&mut is_open)
                 .constrain(false)
                 .resizable(true)
-                .default_size([700.0, 550.0])
+                .default_size(if editor.mode == ConfigWindowMode::Edit {
+                    [700.0, 700.0]
+                } else {
+                    [700.0, 550.0]
+                })
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() {
+                        if editor.mode == ConfigWindowMode::Edit && ui.button("Save").clicked() {
                             let path_str = editor.file_path.clone();
                             let content_str = editor.content.clone();
                             let backend = self.backend.clone();
                             
                             #[cfg(not(target_arch = "wasm32"))]
                             {
-                                if let Err(e) = pollster::block_on(backend.write_file(&path_str, &content_str)) {
-                                    editor.save_status = Some(format!("Error saving: {}", e));
-                                } else {
-                                    editor.save_status = Some("Saved successfully!".to_string());
+                                match pollster::block_on(backend.write_file(&path_str, &content_str)) {
+                                    Err(e) => {
+                                        editor.save_status = Some(format!("Error saving: {}", e));
+                                    }
+                                    Ok(()) => {
+                                        editor.save_status = Some("Saved successfully!".to_string());
+                                        if open_show_paths.contains(&path_str) {
+                                            show_refresh_requested = Some((
+                                                path_str.clone(),
+                                                editor.node_name.clone(),
+                                                editor.node_component.clone(),
+                                            ));
+                                        }
+                                    }
                                 }
                             }
                             
@@ -1431,9 +1515,28 @@ impl eframe::App for MyApp {
                             {
                                 editor.save_status = Some("Saving...".to_string());
                                 let saver = self.async_save_result.clone();
+                                let loader = self.async_load_result.clone();
                                 let ctx_clone = ctx.clone();
+                                let refresh_show = open_show_paths.contains(&path_str);
+                                let show_path = path_str.clone();
+                                let show_name = editor.node_name.clone();
+                                let show_component = editor.node_component.clone();
                                 wasm_bindgen_futures::spawn_local(async move {
                                     let res = backend.write_file(&path_str, &content_str).await;
+                                    if refresh_show && res.is_ok() {
+                                        let show_res = backend.execute_action("show", &show_path).await;
+                                        if let Ok(mut guard) = loader.lock() {
+                                            *guard = Some(show_res.map(|content| {
+                                                (
+                                                    show_path,
+                                                    content,
+                                                    show_name,
+                                                    show_component,
+                                                    ConfigWindowMode::Show,
+                                                )
+                                            }));
+                                        }
+                                    }
                                     if let Ok(mut guard) = saver.lock() {
                                         *guard = Some(res.map(|_| "Saved successfully!".to_string()));
                                     }
@@ -1454,57 +1557,73 @@ impl eframe::App for MyApp {
                     let total_height = ui.available_height();
                     let pane_height = ((total_height - 60.0) / 2.0).max(120.0);
 
-                    // Top Pane: Configuration File
-                    ui.label(egui::RichText::new("Configuration File:").strong());
+                    let editable = editor.mode == ConfigWindowMode::Edit;
+                    let pane_title = if editable {
+                        "Configuration File:"
+                    } else {
+                        "Resolved Configuration:"
+                    };
+                    ui.label(egui::RichText::new(pane_title).strong());
                     egui::ScrollArea::vertical()
-                        .id_source(format!("config_editor_scroll_{}", editor.file_path))
-                        .max_height(pane_height)
+                        .id_source(format!("config_editor_scroll_{}", editor.window_key))
+                        .max_height(if editable { total_height } else { pane_height })
                         .show(ui, |ui| {
                             ui.add(
                                 egui::TextEdit::multiline(&mut editor.content)
                                     .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY),
+                                    .desired_width(f32::INFINITY)
+                                    .interactive(editable),
                             );
                         });
 
-                    ui.separator();
+                    if editor.mode == ConfigWindowMode::Show {
+                        ui.separator();
 
-                    // Bottom Pane: Log Tail (-f)
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Log Output (tail -f):").strong());
-                        if is_running {
-                            ui.label(egui::RichText::new("● Running").color(egui::Color32::GREEN));
-                        } else {
-                            ui.label(egui::RichText::new("Stopped").color(egui::Color32::GRAY));
-                        }
-                        if ui.button("Refresh Log").clicked() {
-                            editor.last_log_fetch_time = -100.0;
-                        }
-                    });
-
-                    egui::ScrollArea::vertical()
-                        .id_source(format!("log_tail_scroll_{}", editor.file_path))
-                        .stick_to_bottom(true)
-                        .max_height(pane_height)
-                        .show(ui, |ui| {
-                            if editor.log_lines.is_empty() {
-                                ui.label(egui::RichText::new("(No log content)").italics().color(egui::Color32::GRAY));
+                        // The resolved view keeps the live log in its lower pane.
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Log Output (tail -f):").strong());
+                            if is_running {
+                                ui.label(egui::RichText::new("● Running").color(egui::Color32::GREEN));
                             } else {
-                                let mut log_str = editor.log_lines.join("\n");
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut log_str)
-                                        .font(egui::TextStyle::Monospace)
-                                        .desired_width(f32::INFINITY)
-                                        .interactive(false),
-                                );
+                                ui.label(egui::RichText::new("Stopped").color(egui::Color32::GRAY));
+                            }
+                            if ui.button("Refresh Log").clicked() {
+                                editor.last_log_fetch_time = -100.0;
                             }
                         });
+
+                        egui::ScrollArea::vertical()
+                            .id_source(format!("log_tail_scroll_{}", editor.window_key))
+                            .stick_to_bottom(true)
+                            .max_height(pane_height)
+                            .show(ui, |ui| {
+                                if editor.log_lines.is_empty() {
+                                    ui.label(egui::RichText::new("(No log content)").italics().color(egui::Color32::GRAY));
+                                } else {
+                                    let mut log_str = editor.log_lines.join("\n");
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut log_str)
+                                            .font(egui::TextStyle::Monospace)
+                                            .desired_width(f32::INFINITY)
+                                            .interactive(false),
+                                    );
+                                }
+                            });
+                    }
                 });
 
             editor.is_open = is_open;
         }
 
         self.open_editors.retain(|_, ed| ed.is_open);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((path, name, component)) = show_refresh_requested {
+            let show_key = config_window_key(&path, ConfigWindowMode::Show);
+            if self.open_editors.get(&show_key).map(|editor| editor.is_open).unwrap_or(false) {
+                self.open_config_window(path, name, component, ConfigWindowMode::Show, ctx);
+            }
+        }
         
         if self.needs_refresh {
             self.needs_refresh = false;
@@ -1750,10 +1869,12 @@ mod tests {
         let mut app = MyApp::new(backend);
 
         let ed1 = OpenEditor {
+            window_key: config_window_key("/tmp/n1.conf", ConfigWindowMode::Edit),
             file_path: "/tmp/n1.conf".to_string(),
             content: "key1 = val1".to_string(),
             node_name: "n1".to_string(),
             node_component: "subscribe".to_string(),
+            mode: ConfigWindowMode::Edit,
             log_lines: Vec::new(),
             last_log_fetch_time: -100.0,
             save_status: None,
@@ -1761,22 +1882,54 @@ mod tests {
         };
 
         let ed2 = OpenEditor {
+            window_key: config_window_key("/tmp/n2.conf", ConfigWindowMode::Edit),
             file_path: "/tmp/n2.conf".to_string(),
             content: "key2 = val2".to_string(),
             node_name: "n2".to_string(),
             node_component: "sender".to_string(),
+            mode: ConfigWindowMode::Edit,
             log_lines: Vec::new(),
             last_log_fetch_time: -100.0,
             save_status: None,
             is_open: true,
         };
 
-        app.open_editors.insert(ed1.file_path.clone(), ed1);
-        app.open_editors.insert(ed2.file_path.clone(), ed2);
+        app.open_editors.insert(ed1.window_key.clone(), ed1);
+        app.open_editors.insert(ed2.window_key.clone(), ed2);
 
         assert_eq!(app.open_editors.len(), 2);
-        assert!(app.open_editors.get("/tmp/n1.conf").unwrap().is_open);
-        assert!(app.open_editors.get("/tmp/n2.conf").unwrap().is_open);
+        assert!(app.open_editors.get(&config_window_key("/tmp/n1.conf", ConfigWindowMode::Edit)).unwrap().is_open);
+        assert!(app.open_editors.get(&config_window_key("/tmp/n2.conf", ConfigWindowMode::Edit)).unwrap().is_open);
+    }
+
+    #[test]
+    fn show_action_opens_a_read_only_resolved_config_window() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        app.open_config_window(
+            "/tmp/show.conf".to_string(),
+            "show_config".to_string(),
+            "subscribe".to_string(),
+            ConfigWindowMode::Show,
+            &egui::Context::default(),
+        );
+        app.open_config_window(
+            "/tmp/show.conf".to_string(),
+            "show_config".to_string(),
+            "subscribe".to_string(),
+            ConfigWindowMode::Edit,
+            &egui::Context::default(),
+        );
+
+        let show_key = config_window_key("/tmp/show.conf", ConfigWindowMode::Show);
+        let edit_key = config_window_key("/tmp/show.conf", ConfigWindowMode::Edit);
+        let show_window = app.open_editors.get(&show_key).unwrap();
+        let edit_window = app.open_editors.get(&edit_key).unwrap();
+        assert_eq!(show_window.mode, ConfigWindowMode::Show);
+        assert_eq!(show_window.content, "ok");
+        assert!(show_window.is_open);
+        assert_eq!(edit_window.mode, ConfigWindowMode::Edit);
+        assert_eq!(edit_window.content, "test content");
+        assert_eq!(app.open_editors.len(), 2);
     }
 
     #[test]
@@ -1802,21 +1955,24 @@ mod tests {
         let mut app = MyApp::new(Arc::new(LogBackend));
         let file_path = "/tmp/test.conf".to_string();
         let ed = OpenEditor {
+            window_key: config_window_key(&file_path, ConfigWindowMode::Edit),
             file_path: file_path.clone(),
             content: "test".to_string(),
             node_name: "test_node".to_string(),
             node_component: "subscribe".to_string(),
+            mode: ConfigWindowMode::Edit,
             log_lines: Vec::new(),
             last_log_fetch_time: -100.0,
             save_status: None,
             is_open: true,
         };
-        app.open_editors.insert(file_path.clone(), ed);
+        let window_key = ed.window_key.clone();
+        app.open_editors.insert(window_key.clone(), ed);
 
         let ctx = egui::Context::default();
-        app.fetch_logs_for(&file_path, &ctx);
+        app.fetch_logs_for(&window_key, &ctx);
 
-        let ed_updated = app.open_editors.get(&file_path).unwrap();
+        let ed_updated = app.open_editors.get(&window_key).unwrap();
         // Max log lines is 200, so older lines 1..100 expired
         assert_eq!(ed_updated.log_lines.len(), 200);
         assert_eq!(ed_updated.log_lines.first().unwrap(), "log line 101");
