@@ -18,6 +18,12 @@ pub struct ConfigInfo {
     pub exchange: String,
     pub post_exchanges: Vec<String>,
     pub file_path: String,
+    #[serde(default)]
+    pub broker_id: Option<String>,
+    #[serde(default)]
+    pub post_broker_id: Option<String>,
+    #[serde(default)]
+    pub post_base_url: Option<String>,
     /// Local output directory configured with `directory`.
     #[serde(default)]
     pub directory: Option<String>,
@@ -58,6 +64,7 @@ pub struct StorageNode {
 pub struct StorageLink {
     pub config_idx: usize,
     pub protocol: String,
+    pub inferred: bool,
 }
 
 fn default_file_protocol() -> String {
@@ -95,6 +102,9 @@ impl IoBackend for NativeBackend {
                     exchange: config.resolve_exchange(),
                     post_exchanges: config.resolve_post_exchanges(),
                     file_path: config_file.clone(),
+                    broker_id: config.broker.as_ref().map(broker_identity),
+                    post_broker_id: config.post_broker.as_ref().map(broker_identity),
+                    post_base_url: config.post_base_url.clone(),
                     directory: config.directory_configured
                         .then(|| normalize_storage_path(&config.directory.to_string_lossy())),
                     paths: config.path.iter()
@@ -586,6 +596,7 @@ impl MyApp {
                     i,
                     false,
                     &self.nodes[i].info.write_protocol,
+                    false,
                     self.nodes[i].pos,
                 );
             }
@@ -599,6 +610,7 @@ impl MyApp {
                     i,
                     true,
                     &self.nodes[i].info.read_protocol,
+                    false,
                     self.nodes[i].pos,
                 );
             }
@@ -615,6 +627,7 @@ impl MyApp {
                     i,
                     true,
                     "file:",
+                    false,
                     self.nodes[i].pos,
                 );
             }
@@ -634,6 +647,42 @@ impl MyApp {
                 }
             }
         }
+
+        let mut inferred_reads = Vec::new();
+        for edge in &self.edges {
+            let source = &self.nodes[edge.start_idx].info;
+            let target = &self.nodes[edge.end_idx].info;
+            if source.post_broker_id.is_none() || source.post_broker_id != target.broker_id {
+                continue;
+            }
+
+            let protocol = source
+                .post_base_url
+                .as_deref()
+                .map(post_base_url_prefix_label)
+                .unwrap_or_else(|| source.write_protocol.clone());
+            for (storage_idx, storage) in self.storage_nodes.iter().enumerate() {
+                let source_uses_storage = storage
+                    .writers
+                    .iter()
+                    .chain(storage.readers.iter())
+                    .any(|link| link.config_idx == edge.start_idx);
+                if source_uses_storage {
+                    inferred_reads.push((storage_idx, edge.end_idx, protocol.clone()));
+                }
+            }
+        }
+
+        for (storage_idx, target_idx, protocol) in inferred_reads {
+            let readers = &mut self.storage_nodes[storage_idx].readers;
+            if !readers.iter().any(|link| link.config_idx == target_idx) {
+                readers.push(StorageLink {
+                    config_idx: target_idx,
+                    protocol,
+                    inferred: true,
+                });
+            }
+        }
     }
 }
 
@@ -645,6 +694,7 @@ fn add_storage_reference(
     config_idx: usize,
     reads: bool,
     protocol: &str,
+    inferred: bool,
     config_pos: egui::Pos2,
 ) {
     let storage_idx = if let Some(&idx) = path_to_storage.get(path) {
@@ -676,6 +726,7 @@ fn add_storage_reference(
         configs.push(StorageLink {
             config_idx,
             protocol: protocol.to_string(),
+            inferred,
         });
     }
 }
@@ -753,15 +804,95 @@ fn storage_protocol_label(setting: Option<(&str, &str)>) -> String {
     }
 }
 
-fn draw_storage_link(painter: &egui::Painter, start: egui::Pos2, end: egui::Pos2, zoom: f32) {
+fn post_base_url_prefix_label(value: &str) -> String {
+    if value.starts_with("file:") {
+        return "file:".to_string();
+    }
+
+    if let Ok(url) = url::Url::parse(value) {
+        if let Some(host) = url.host_str() {
+            let host = if host.contains(':') && !host.starts_with('[') {
+                format!("[{}]", host)
+            } else {
+                host.to_string()
+            };
+            let user = if url.username().is_empty() {
+                String::new()
+            } else {
+                format!("{}@", url.username())
+            };
+            let authority = url
+                .port()
+                .map(|port| format!("{}:{}", host, port))
+                .unwrap_or(host);
+            return format!("{}://{}{} ...", url.scheme(), user, authority);
+        }
+        return "file:".to_string();
+    }
+
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return "file:".to_string();
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let (userinfo, host) = authority.rsplit_once('@').unwrap_or(("", authority));
+    if host.is_empty() {
+        return "file:".to_string();
+    }
+    let user = userinfo.split(':').next().unwrap_or(userinfo);
+    let user = if user.is_empty() {
+        String::new()
+    } else {
+        format!("{}@", user)
+    };
+    format!("{}://{}{} ...", scheme, user, host)
+}
+
+fn broker_identity(broker: &crate::broker::Broker) -> String {
+    let scheme = broker.url.scheme().to_ascii_lowercase();
+    let host = broker
+        .url
+        .host_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let port = broker
+        .url
+        .port_or_known_default()
+        .map(|port| port.to_string())
+        .unwrap_or_default();
+    format!("{}://{}:{}/{}", scheme, host, port, broker.vhost)
+}
+
+fn draw_storage_link(
+    painter: &egui::Painter,
+    start: egui::Pos2,
+    end: egui::Pos2,
+    zoom: f32,
+    dotted: bool,
+    color: egui::Color32,
+) {
     let delta = end - start;
     if delta.length_sq() <= f32::EPSILON {
         return;
     }
 
     let direction = delta.normalized();
-    let color = egui::Color32::BLACK;
-    painter.line_segment([start, end], egui::Stroke::new(3.0 * zoom, color));
+    let stroke = egui::Stroke::new(3.0 * zoom, color);
+    if dotted {
+        let length = delta.length();
+        let dash_length = 4.0 * zoom;
+        let gap_length = 4.0 * zoom;
+        let mut distance = 0.0;
+        while distance < length {
+            let dash_end = (distance + dash_length).min(length);
+            painter.line_segment(
+                [start + direction * distance, start + direction * dash_end],
+                stroke,
+            );
+            distance += dash_length + gap_length;
+        }
+    } else {
+        painter.line_segment([start, end], stroke);
+    }
 
     let tip = start + delta * 0.78;
     let base = tip - direction * (13.0 * zoom);
@@ -771,6 +902,16 @@ fn draw_storage_link(painter: &egui::Painter, start: egui::Pos2, end: egui::Pos2
         color,
         egui::Stroke::NONE,
     ));
+}
+
+fn storage_link_color(link: &StorageLink) -> egui::Color32 {
+    if link.inferred
+        && (link.protocol.starts_with("http://") || link.protocol.starts_with("https://"))
+    {
+        egui::Color32::from_rgb(45, 115, 220)
+    } else {
+        egui::Color32::BLACK
+    }
 }
 
 fn place_edge_label(
@@ -994,11 +1135,25 @@ impl eframe::App for MyApp {
                     let storage_pos = to_screen(storage.pos);
                     for link in &storage.writers {
                         let config_pos = to_screen(self.nodes[link.config_idx].pos);
-                        draw_storage_link(&painter, config_pos, storage_pos, self.zoom);
+                        draw_storage_link(
+                            &painter,
+                            config_pos,
+                            storage_pos,
+                            self.zoom,
+                            link.inferred,
+                            storage_link_color(link),
+                        );
                     }
                     for link in &storage.readers {
                         let config_pos = to_screen(self.nodes[link.config_idx].pos);
-                        draw_storage_link(&painter, storage_pos, config_pos, self.zoom);
+                        draw_storage_link(
+                            &painter,
+                            storage_pos,
+                            config_pos,
+                            self.zoom,
+                            link.inferred,
+                            storage_link_color(link),
+                        );
                     }
                 }
             }
@@ -1663,6 +1818,9 @@ mod tests {
                     exchange: "ex_test".to_string(),
                     post_exchanges: vec!["ex_post".to_string()],
                     file_path: "/tmp/test.conf".to_string(),
+                    broker_id: None,
+                    post_broker_id: None,
+                    post_base_url: None,
                     directory: Some("/tmp/data".to_string()),
                     paths: Vec::new(),
                     post_base_dir: None,
@@ -1704,6 +1862,9 @@ mod tests {
             exchange: "ex1".to_string(),
             post_exchanges: vec!["ex2".to_string()],
             file_path: "/tmp/n1.conf".to_string(),
+            broker_id: None,
+            post_broker_id: None,
+            post_base_url: None,
             directory: Some("/tmp/data".to_string()),
             paths: Vec::new(),
             post_base_dir: None,
@@ -1729,6 +1890,9 @@ mod tests {
             exchange: String::new(),
             post_exchanges: Vec::new(),
             file_path: format!("/tmp/{}.conf", name),
+            broker_id: None,
+            post_broker_id: None,
+            post_base_url: None,
             directory: directory.map(str::to_string),
             paths: paths.into_iter().map(str::to_string).collect(),
             post_base_dir: None,
@@ -1756,6 +1920,106 @@ mod tests {
     }
 
     #[test]
+    fn matching_broker_flow_infers_dotted_storage_read_vector() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let source = ConfigInfo {
+            name: "writer".to_string(),
+            component: "post".to_string(),
+            exchange: String::new(),
+            post_exchanges: vec!["shared_exchange".to_string()],
+            file_path: "/tmp/writer.conf".to_string(),
+            broker_id: None,
+            post_broker_id: Some("amqp://broker:5672/vhost".to_string()),
+            post_base_url: Some("https://cdn.example/data/".to_string()),
+            directory: Some("/tmp/shared-data".to_string()),
+            paths: Vec::new(),
+            post_base_dir: None,
+            read_protocol: "file:".to_string(),
+            write_protocol: "file:".to_string(),
+            subtopics: Vec::new(),
+            state: "stop".to_string(),
+        };
+        let reader = ConfigInfo {
+            name: "reader".to_string(),
+            component: "subscribe".to_string(),
+            exchange: "shared_exchange".to_string(),
+            post_exchanges: Vec::new(),
+            file_path: "/tmp/reader.conf".to_string(),
+            broker_id: Some("amqp://broker:5672/vhost".to_string()),
+            post_broker_id: None,
+            post_base_url: None,
+            directory: None,
+            paths: Vec::new(),
+            post_base_dir: None,
+            read_protocol: "file:".to_string(),
+            write_protocol: "file:".to_string(),
+            subtopics: Vec::new(),
+            state: "stop".to_string(),
+        };
+
+        app.build_graph(vec![source, reader], HashMap::new());
+
+        let storage = &app.storage_nodes[0];
+        assert_eq!(storage.writers.len(), 1);
+        assert_eq!(storage.readers.len(), 1);
+        assert_eq!(storage.readers[0].config_idx, 1);
+        assert_eq!(
+            storage.readers[0].protocol,
+            "https://cdn.example ..."
+        );
+        assert!(storage.readers[0].inferred);
+    }
+
+    #[test]
+    fn cpost_read_storage_is_inferred_for_matching_broker_consumer() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let source = ConfigInfo {
+            name: "cpost_writer".to_string(),
+            component: "cpost".to_string(),
+            exchange: String::new(),
+            post_exchanges: vec!["cpost_exchange".to_string()],
+            file_path: "/tmp/cpost_writer.conf".to_string(),
+            broker_id: None,
+            post_broker_id: Some("amqp://broker:5672/vhost".to_string()),
+            post_base_url: Some("http://localhost:8090/published/".to_string()),
+            directory: None,
+            paths: Vec::new(),
+            post_base_dir: Some("/tmp/cpost-input".to_string()),
+            read_protocol: "file:".to_string(),
+            write_protocol: "file:".to_string(),
+            subtopics: Vec::new(),
+            state: "stop".to_string(),
+        };
+        let consumer = ConfigInfo {
+            name: "consumer".to_string(),
+            component: "subscribe".to_string(),
+            exchange: "cpost_exchange".to_string(),
+            post_exchanges: Vec::new(),
+            file_path: "/tmp/consumer.conf".to_string(),
+            broker_id: Some("amqp://broker:5672/vhost".to_string()),
+            post_broker_id: None,
+            post_base_url: None,
+            directory: None,
+            paths: Vec::new(),
+            post_base_dir: None,
+            read_protocol: "file:".to_string(),
+            write_protocol: "file:".to_string(),
+            subtopics: Vec::new(),
+            state: "stop".to_string(),
+        };
+
+        app.build_graph(vec![source, consumer], HashMap::new());
+
+        let storage = &app.storage_nodes[0];
+        assert_eq!(storage.readers.len(), 2);
+        assert_eq!(storage.readers[0].config_idx, 0);
+        assert!(!storage.readers[0].inferred);
+        assert_eq!(storage.readers[1].config_idx, 1);
+        assert!(storage.readers[1].inferred);
+        assert_eq!(storage.readers[1].protocol, "http://localhost:8090 ...");
+    }
+
+    #[test]
     fn explicit_post_base_dir_is_a_read_only_storage_for_post_family() {
         let mut app = MyApp::new(Arc::new(DummyBackend));
         let config = |name: &str, component: &str| ConfigInfo {
@@ -1764,6 +2028,9 @@ mod tests {
             exchange: String::new(),
             post_exchanges: Vec::new(),
             file_path: format!("/tmp/{}.conf", name),
+            broker_id: None,
+            post_broker_id: None,
+            post_base_url: None,
             directory: None,
             paths: Vec::new(),
             post_base_dir: Some("/tmp/shared-input".to_string()),
@@ -1795,6 +2062,9 @@ mod tests {
                 exchange: String::new(),
                 post_exchanges: Vec::new(),
                 file_path: "/tmp/default_dir.conf".to_string(),
+                broker_id: None,
+                post_broker_id: None,
+                post_base_url: None,
                 directory: None,
                 paths: Vec::new(),
                 post_base_dir: None,
@@ -1860,6 +2130,31 @@ mod tests {
         assert_eq!(
             storage_protocol_label(Some(("sendTo", "sftp://alice:secret@example.com/out"))),
             "sendTo sftp://alice@example.com/out"
+        );
+        assert_eq!(
+            post_base_url_prefix_label("https://files.example:8443/data/"),
+            "https://files.example:8443 ..."
+        );
+        assert_eq!(post_base_url_prefix_label("file:///data"), "file:");
+        assert_eq!(
+            post_base_url_prefix_label("sftp://peter:secret@localhost/data/"),
+            "sftp://peter@localhost ..."
+        );
+        assert_eq!(
+            storage_link_color(&StorageLink {
+                config_idx: 0,
+                protocol: "http://localhost ...".to_string(),
+                inferred: true,
+            }),
+            egui::Color32::from_rgb(45, 115, 220)
+        );
+        assert_eq!(
+            storage_link_color(&StorageLink {
+                config_idx: 0,
+                protocol: "sftp://localhost ...".to_string(),
+                inferred: true,
+            }),
+            egui::Color32::BLACK
         );
     }
 
