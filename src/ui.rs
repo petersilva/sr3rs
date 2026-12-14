@@ -228,7 +228,9 @@ pub struct SshBackend {
     // lifecycle/status commands share the remote server's normal state.
     remote_config_dir: Option<String>,
     storage_namespace: String,
-    positions_path: std::path::PathBuf,
+    legacy_positions_path: std::path::PathBuf,
+    view_state_path: std::path::PathBuf,
+    shared_layout_snapshot: std::sync::Mutex<HashMap<String, (f32, f32)>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -237,6 +239,47 @@ struct RawStorageDirectives {
     directory: Option<String>,
     paths: Vec<String>,
     post_base_dir: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_local_view_state_key(key: &str) -> bool {
+    matches!(
+        key,
+        SHOW_STORAGE_POSITION_KEY | GRAPH_VIEW_OFFSET_KEY | GRAPH_VIEW_ZOOM_KEY
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn split_remote_positions(
+    positions: HashMap<String, (f32, f32)>,
+) -> (
+    HashMap<String, (f32, f32)>,
+    HashMap<String, (f32, f32)>,
+) {
+    let mut shared_layout = HashMap::new();
+    let mut local_view = HashMap::new();
+    for (key, value) in positions {
+        if is_local_view_state_key(&key) {
+            local_view.insert(key, value);
+        } else {
+            shared_layout.insert(key, value);
+        }
+    }
+    (shared_layout, local_view)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn changed_layout_positions(
+    current: &HashMap<String, (f32, f32)>,
+    previous: &HashMap<String, (f32, f32)>,
+) -> HashMap<String, (f32, f32)> {
+    current
+        .iter()
+        .filter(|(key, value)| {
+            !is_local_view_state_key(key) && previous.get(*key) != Some(*value)
+        })
+        .map(|(key, value)| (key.clone(), *value))
+        .collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -287,16 +330,20 @@ impl SshBackend {
         );
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         config_dir.hash(&mut hasher);
-        let positions_path = crate::config::paths::get_local_user_config_dir()
-            .join("ui")
-            .join(format!("remote_{:016x}_node_positions.json", hasher.finish()));
+        let local_ui_dir = crate::config::paths::get_local_user_config_dir().join("ui");
+        let remote_key = format!("{:016x}", hasher.finish());
+        let legacy_positions_path =
+            local_ui_dir.join(format!("remote_{}_node_positions.json", remote_key));
+        let view_state_path = local_ui_dir.join(format!("remote_{}_view_state.json", remote_key));
 
         Ok(Self {
             destination,
             port: url.port(),
             remote_config_dir,
             storage_namespace,
-            positions_path,
+            legacy_positions_path,
+            view_state_path,
+            shared_layout_snapshot: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -369,6 +416,48 @@ impl SshBackend {
                 stderr
             })
         }
+    }
+
+    fn remote_positions_paths(&self) -> (String, String) {
+        if let Some(config_dir) = &self.remote_config_dir {
+            let ui_dir = format!("{}/ui", config_dir.trim_end_matches('/'));
+            (
+                shell_quote(&ui_dir),
+                shell_quote(&format!("{}/node_positions.json", ui_dir)),
+            )
+        } else {
+            let ui_dir = "\"${XDG_CONFIG_HOME:-$HOME/.config}/sr3rs/ui\"".to_string();
+            let positions = "\"${XDG_CONFIG_HOME:-$HOME/.config}/sr3rs/ui/node_positions.json\""
+                .to_string();
+            (ui_dir, positions)
+        }
+    }
+
+    fn load_remote_positions(&self) -> Result<HashMap<String, (f32, f32)>, String> {
+        let (_, positions_path) = self.remote_positions_paths();
+        let command = format!(
+            "if [ -f {} ]; then cat -- {}; fi",
+            positions_path, positions_path
+        );
+        let data = self.run_remote(&command, None)?;
+        if data.trim().is_empty() {
+            Ok(HashMap::new())
+        } else {
+            serde_json::from_str(&data).map_err(|error| error.to_string())
+        }
+    }
+
+    fn save_remote_positions(
+        &self,
+        positions: &HashMap<String, (f32, f32)>,
+    ) -> Result<(), String> {
+        let (ui_dir, positions_path) = self.remote_positions_paths();
+        let command = format!(
+            "mkdir -p {} && cat > {}",
+            ui_dir, positions_path
+        );
+        let data = serde_json::to_string_pretty(positions).map_err(|error| error.to_string())?;
+        self.run_remote(&command, Some(data.as_bytes())).map(|_| ())
     }
 
     fn load_remote_configs(&self) -> Result<Vec<ConfigInfo>, String> {
@@ -535,20 +624,87 @@ impl IoBackend for SshBackend {
     }
 
     async fn load_positions(&self) -> HashMap<String, (f32, f32)> {
-        std::fs::read_to_string(&self.positions_path)
+        let legacy_positions: HashMap<String, (f32, f32)> =
+            std::fs::read_to_string(&self.legacy_positions_path)
             .ok()
             .and_then(|data| serde_json::from_str(&data).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let mut layout_positions = match self.load_remote_positions() {
+            Ok(positions) => positions
+                .into_iter()
+                .filter(|(key, _)| !is_local_view_state_key(key))
+                .collect(),
+            Err(error) => {
+                eprintln!("Failed to load remote node positions: {}", error);
+                HashMap::new()
+            }
+        };
+        if layout_positions.is_empty() {
+            layout_positions.extend(
+                legacy_positions
+                    .iter()
+                    .filter(|(key, _)| !is_local_view_state_key(key))
+                    .map(|(key, value)| (key.clone(), *value)),
+            );
+            if !layout_positions.is_empty() {
+                if let Err(error) = self.save_remote_positions(&layout_positions) {
+                    eprintln!("Failed to migrate node positions to remote host: {}", error);
+                }
+            }
+        }
+        if let Ok(mut snapshot) = self.shared_layout_snapshot.lock() {
+            *snapshot = layout_positions.clone();
+        }
+
+        let mut view_state: HashMap<String, (f32, f32)> = std::fs::read_to_string(
+            &self.view_state_path,
+        )
+        .ok()
+        .and_then(|data| serde_json::from_str(&data).ok())
+        .unwrap_or_default();
+        if view_state.is_empty() {
+            view_state.extend(
+                legacy_positions
+                    .into_iter()
+                    .filter(|(key, _)| is_local_view_state_key(key)),
+            );
+            if !view_state.is_empty() {
+                if let Some(parent) = self.view_state_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Ok(data) = serde_json::to_string_pretty(&view_state) {
+                    let _ = std::fs::write(&self.view_state_path, data);
+                }
+            }
+        }
+        layout_positions.extend(view_state);
+        layout_positions
     }
 
     async fn save_positions(&self, positions: HashMap<String, (f32, f32)>) -> Result<(), String> {
+        let (layout_positions, view_state) = split_remote_positions(positions);
+        let snapshot = self
+            .shared_layout_snapshot
+            .lock()
+            .map_err(|error| error.to_string())?
+            .clone();
+        let changed_layout = changed_layout_positions(&layout_positions, &snapshot);
+        if !changed_layout.is_empty() {
+            let mut merged_remote = self.load_remote_positions()?;
+            merged_remote.extend(changed_layout);
+            self.save_remote_positions(&merged_remote)?;
+            *self
+                .shared_layout_snapshot
+                .lock()
+                .map_err(|error| error.to_string())? = merged_remote;
+        }
         let directory = self
-            .positions_path
+            .view_state_path
             .parent()
-            .ok_or_else(|| "Invalid local UI positions path".to_string())?;
+            .ok_or_else(|| "Invalid local UI view-state path".to_string())?;
         std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-        let data = serde_json::to_string_pretty(&positions).map_err(|error| error.to_string())?;
-        std::fs::write(&self.positions_path, data).map_err(|error| error.to_string())
+        let data = serde_json::to_string_pretty(&view_state).map_err(|error| error.to_string())?;
+        std::fs::write(&self.view_state_path, data).map_err(|error| error.to_string())
     }
 
     async fn execute_action(&self, action: &str, target: &str) -> Result<String, String> {
@@ -2651,6 +2807,45 @@ mod tests {
             "ssh://peter:secret@example.test/home/peter/.config/sr3rs"
         )
         .is_err());
+    }
+
+    #[test]
+    fn remote_positions_split_shared_layout_from_local_view_state() {
+        let mut positions = HashMap::new();
+        positions.insert("config-name".to_string(), (10.0, 20.0));
+        positions.insert("storage:/data".to_string(), (30.0, 40.0));
+        positions.insert(SHOW_STORAGE_POSITION_KEY.to_string(), (0.0, 0.0));
+        positions.insert(GRAPH_VIEW_OFFSET_KEY.to_string(), (100.0, -50.0));
+        positions.insert(GRAPH_VIEW_ZOOM_KEY.to_string(), (1.5, 0.0));
+
+        let (shared_layout, local_view) = split_remote_positions(positions);
+
+        assert_eq!(shared_layout.len(), 2);
+        assert!(shared_layout.contains_key("config-name"));
+        assert!(shared_layout.contains_key("storage:/data"));
+        assert_eq!(local_view.len(), 3);
+        assert!(local_view.contains_key(SHOW_STORAGE_POSITION_KEY));
+        assert!(local_view.contains_key(GRAPH_VIEW_OFFSET_KEY));
+        assert!(local_view.contains_key(GRAPH_VIEW_ZOOM_KEY));
+    }
+
+    #[test]
+    fn remote_view_changes_do_not_mark_shared_layout_as_changed() {
+        let mut baseline = HashMap::new();
+        baseline.insert("config-one".to_string(), (10.0, 20.0));
+        baseline.insert("storage-one".to_string(), (30.0, 40.0));
+        let mut current = baseline.clone();
+        current.insert(SHOW_STORAGE_POSITION_KEY.to_string(), (0.0, 0.0));
+        current.insert(GRAPH_VIEW_OFFSET_KEY.to_string(), (100.0, 50.0));
+        current.insert(GRAPH_VIEW_ZOOM_KEY.to_string(), (1.5, 0.0));
+
+        assert!(changed_layout_positions(&current, &baseline).is_empty());
+
+        current.insert("config-one".to_string(), (11.0, 20.0));
+        assert_eq!(
+            changed_layout_positions(&current, &baseline),
+            HashMap::from([("config-one".to_string(), (11.0, 20.0))])
+        );
     }
 
     #[test]
