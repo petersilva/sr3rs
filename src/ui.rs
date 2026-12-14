@@ -10,6 +10,8 @@ use serde::{Serialize, Deserialize};
 const SHOW_STORAGE_POSITION_KEY: &str = "__sr3rs_ui_show_storage";
 const GRAPH_VIEW_OFFSET_KEY: &str = "__sr3rs_ui_graph_view_offset";
 const GRAPH_VIEW_ZOOM_KEY: &str = "__sr3rs_ui_graph_view_zoom";
+const HIERARCHICAL_LAYOUT_VERSION_KEY: &str = "__sr3rs_ui_hierarchical_layout_version";
+const HIERARCHICAL_LAYOUT_VERSION: f32 = 3.0;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ConfigInfo {
@@ -909,6 +911,7 @@ pub struct MyApp {
     pub selection_rect: Option<egui::Rect>,
     pub group_drag_active: bool,
     pub middle_pan_active: bool,
+    pub layout_needs_save: bool,
     pub zoom: f32,
     pub offset: egui::Vec2,
     pub open_editors: HashMap<String, OpenEditor>,
@@ -941,6 +944,7 @@ impl MyApp {
             selection_rect: None,
             group_drag_active: false,
             middle_pan_active: false,
+            layout_needs_save: false,
             zoom: 1.0,
             offset: egui::Vec2::ZERO,
             open_editors: HashMap::new(),
@@ -966,6 +970,7 @@ impl MyApp {
             selection_rect: None,
             group_drag_active: false,
             middle_pan_active: false,
+            layout_needs_save: false,
             zoom: 1.0,
             offset: egui::Vec2::ZERO,
             open_editors: HashMap::new(),
@@ -1156,11 +1161,10 @@ impl MyApp {
 
             exchange_to_nodes.entry(info.exchange.clone()).or_default().push(i);
 
-            let pos = if let Some(&(x, y)) = positions.get(&info.name) {
-                egui::pos2(x, y)
-            } else {
-                egui::pos2(100.0 + (i as f32 * 150.0) % 800.0, 100.0 + (i as f32 * 150.0 / 800.0).floor() * 150.0)
-            };
+            let pos = positions
+                .get(&info.name)
+                .map(|&(x, y)| egui::pos2(x, y))
+                .unwrap_or(egui::Pos2::ZERO);
 
             self.nodes.push(Node {
                 info,
@@ -1179,7 +1183,6 @@ impl MyApp {
                     false,
                     &self.nodes[i].info.write_protocol,
                     false,
-                    self.nodes[i].pos,
                 );
             }
             for path in &self.nodes[i].info.paths {
@@ -1193,7 +1196,6 @@ impl MyApp {
                     true,
                     &self.nodes[i].info.read_protocol,
                     false,
-                    self.nodes[i].pos,
                 );
             }
             if should_read_post_base_dir(
@@ -1210,7 +1212,6 @@ impl MyApp {
                     true,
                     "file:",
                     false,
-                    self.nodes[i].pos,
                 );
             }
         }
@@ -1265,6 +1266,20 @@ impl MyApp {
                 });
             }
         }
+
+        let layout_version = positions
+            .get(HIERARCHICAL_LAYOUT_VERSION_KEY)
+            .map(|&(version, _)| version)
+            .unwrap_or_default();
+        let force_hierarchical = layout_version < HIERARCHICAL_LAYOUT_VERSION;
+        let layout_changed = apply_hierarchical_layout(
+            &mut self.nodes,
+            &mut self.storage_nodes,
+            &self.edges,
+            &positions,
+            force_hierarchical,
+        );
+        self.layout_needs_save = force_hierarchical || layout_changed;
     }
 }
 
@@ -1277,7 +1292,6 @@ fn add_storage_reference(
     reads: bool,
     protocol: &str,
     inferred: bool,
-    config_pos: egui::Pos2,
 ) {
     let storage_idx = if let Some(&idx) = path_to_storage.get(path) {
         idx
@@ -1286,7 +1300,7 @@ fn add_storage_reference(
         let storage_pos = positions
             .get(&format!("storage:{}", path))
             .map(|&(x, y)| egui::pos2(x, y))
-            .unwrap_or(config_pos + egui::vec2(180.0, 90.0 + idx as f32 * 75.0));
+            .unwrap_or(egui::Pos2::ZERO);
         storage_nodes.push(StorageNode {
             path: path.to_string(),
             pos: storage_pos,
@@ -1311,6 +1325,315 @@ fn add_storage_reference(
             inferred,
         });
     }
+}
+
+fn estimated_config_node_size(info: &ConfigInfo) -> egui::Vec2 {
+    let name_width = info.name.chars().count() as f32 * 14.0;
+    let component_width = info.component.chars().count() as f32 * 10.0;
+    egui::vec2(name_width.max(component_width) + 30.0, 55.0)
+}
+
+fn apply_hierarchical_layout(
+    nodes: &mut [Node],
+    storage_nodes: &mut [StorageNode],
+    edges: &[Edge],
+    positions: &HashMap<String, (f32, f32)>,
+    force: bool,
+) -> bool {
+    let node_count = nodes.len();
+    let vertex_count = node_count + storage_nodes.len();
+    if vertex_count == 0 {
+        return false;
+    }
+
+    let mut directed_edges = Vec::new();
+    for edge in edges {
+        directed_edges.push((edge.start_idx, edge.end_idx));
+    }
+    for (storage_offset, storage) in storage_nodes.iter().enumerate() {
+        let storage_idx = node_count + storage_offset;
+        directed_edges.extend(
+            storage
+                .writers
+                .iter()
+                .map(|link| (link.config_idx, storage_idx)),
+        );
+        directed_edges.extend(
+            storage
+                .readers
+                .iter()
+                .map(|link| (storage_idx, link.config_idx)),
+        );
+    }
+    let ranks = hierarchical_ranks(vertex_count, &directed_edges);
+    let layers = hierarchical_layer_order(vertex_count, &ranks, &directed_edges);
+
+    let sizes: Vec<egui::Vec2> = nodes
+        .iter()
+        .map(|node| estimated_config_node_size(&node.info))
+        .chain(std::iter::repeat(egui::vec2(140.0, 64.0)).take(storage_nodes.len()))
+        .collect();
+    let layer_count = ranks.iter().copied().max().unwrap_or(0) + 1;
+    let mut layer_heights = vec![0.0_f32; layer_count];
+    for (idx, rank) in ranks.iter().enumerate() {
+        layer_heights[*rank] = layer_heights[*rank].max(sizes[idx].y);
+    }
+    let mut layer_tops = vec![100.0_f32; layer_count];
+    for rank in 1..layer_count {
+        layer_tops[rank] = layer_tops[rank - 1] + layer_heights[rank - 1] + 90.0;
+    }
+
+    let mut ideal_positions = vec![egui::Pos2::ZERO; vertex_count];
+    for rank in 0..layer_count {
+        let mut x = 100.0;
+        let y = layer_tops[rank] + layer_heights[rank] / 2.0;
+        for &idx in &layers[rank] {
+            ideal_positions[idx] = egui::pos2(x + sizes[idx].x / 2.0, y);
+            x += sizes[idx].x + 60.0;
+        }
+    }
+
+    let saved: Vec<bool> = nodes
+        .iter()
+        .map(|node| positions.contains_key(&node.info.name))
+        .chain(storage_nodes.iter().map(|storage| {
+            positions.contains_key(&format!("storage:{}", storage.path))
+        }))
+        .collect();
+
+    let mut occupied: Vec<egui::Rect> = (0..vertex_count)
+        .filter(|&idx| saved[idx] && !force)
+        .map(|idx| egui::Rect::from_center_size(current_vertex_position(idx, nodes, storage_nodes), sizes[idx]))
+        .collect();
+
+    let mut changed = false;
+    for rank in 0..layer_count {
+        let mut x_shift = 0.0;
+        for idx in 0..vertex_count {
+            if ranks[idx] != rank || (saved[idx] && !force) {
+                continue;
+            }
+            let mut center = ideal_positions[idx] + egui::vec2(x_shift, 0.0);
+            let mut bounds = egui::Rect::from_center_size(center, sizes[idx]);
+            while occupied.iter().any(|rect| rect.intersects(bounds)) {
+                let shift = sizes[idx].x + 60.0;
+                x_shift += shift;
+                center.x += shift;
+                bounds = egui::Rect::from_center_size(center, sizes[idx]);
+            }
+            set_vertex_position(idx, center, nodes, storage_nodes);
+            occupied.push(bounds);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn hierarchical_layer_order(
+    vertex_count: usize,
+    ranks: &[usize],
+    edges: &[(usize, usize)],
+) -> Vec<Vec<usize>> {
+    let layer_count = ranks.iter().copied().max().unwrap_or(0) + 1;
+    let mut layers = vec![Vec::new(); layer_count];
+    for (node, &rank) in ranks.iter().enumerate() {
+        layers[rank].push(node);
+    }
+    if layer_count < 2 {
+        return layers;
+    }
+
+    let mut position_in_layer = vec![0usize; vertex_count];
+    for layer in &layers {
+        for (position, &node) in layer.iter().enumerate() {
+            position_in_layer[node] = position;
+        }
+    }
+    for _ in 0..8 {
+        for layer_idx in 1..layer_count {
+            reorder_layer_by_barycenter(
+                &mut layers[layer_idx],
+                &mut position_in_layer,
+                ranks,
+                edges,
+                true,
+            );
+        }
+        if layer_count > 1 {
+            for layer_idx in (0..layer_count - 1).rev() {
+                reorder_layer_by_barycenter(
+                    &mut layers[layer_idx],
+                    &mut position_in_layer,
+                    ranks,
+                    edges,
+                    false,
+                );
+            }
+        }
+    }
+    layers
+}
+
+fn reorder_layer_by_barycenter(
+    layer: &mut [usize],
+    position_in_layer: &mut [usize],
+    ranks: &[usize],
+    edges: &[(usize, usize)],
+    use_predecessors: bool,
+) {
+    let Some(&layer_rank) = layer.first().and_then(|&node| ranks.get(node)) else {
+        return;
+    };
+    let mut order_keys = vec![None; ranks.len()];
+    for &node in layer.iter() {
+        let mut neighbors = Vec::new();
+        for &(from, to) in edges {
+            let neighbor = if use_predecessors && to == node && ranks[from] < layer_rank {
+                Some(from)
+            } else if !use_predecessors && from == node && ranks[to] > layer_rank {
+                Some(to)
+            } else {
+                None
+            };
+            if let Some(neighbor) = neighbor {
+                neighbors.push(position_in_layer[neighbor] as f32);
+            }
+        }
+        if !neighbors.is_empty() {
+            order_keys[node] = Some(neighbors.iter().sum::<f32>() / neighbors.len() as f32);
+        }
+    }
+
+    layer.sort_by(|left, right| match (order_keys[*left], order_keys[*right]) {
+        (Some(left), Some(right)) => left.partial_cmp(&right).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
+    for (position, &node) in layer.iter().enumerate() {
+        position_in_layer[node] = position;
+    }
+}
+
+fn current_vertex_position(
+    index: usize,
+    nodes: &[Node],
+    storage_nodes: &[StorageNode],
+) -> egui::Pos2 {
+    if index < nodes.len() {
+        nodes[index].pos
+    } else {
+        storage_nodes[index - nodes.len()].pos
+    }
+}
+
+fn set_vertex_position(
+    index: usize,
+    position: egui::Pos2,
+    nodes: &mut [Node],
+    storage_nodes: &mut [StorageNode],
+) {
+    if index < nodes.len() {
+        nodes[index].pos = position;
+    } else {
+        storage_nodes[index - nodes.len()].pos = position;
+    }
+}
+
+fn hierarchical_ranks(vertex_count: usize, edges: &[(usize, usize)]) -> Vec<usize> {
+    use std::collections::VecDeque;
+
+    let mut outgoing = vec![Vec::new(); vertex_count];
+    let mut incoming = vec![Vec::new(); vertex_count];
+    for &(from, to) in edges {
+        if from < vertex_count && to < vertex_count {
+            outgoing[from].push(to);
+            incoming[to].push(from);
+        }
+    }
+
+    let mut visited = vec![false; vertex_count];
+    let mut finish_order = Vec::with_capacity(vertex_count);
+    for start in 0..vertex_count {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut stack = vec![(start, 0usize)];
+        while !stack.is_empty() {
+            let last = stack.len() - 1;
+            let node = stack[last].0;
+            let next_edge = stack[last].1;
+            if next_edge < outgoing[node].len() {
+                let next = outgoing[node][next_edge];
+                stack[last].1 += 1;
+                if !visited[next] {
+                    visited[next] = true;
+                    stack.push((next, 0));
+                }
+            } else {
+                finish_order.push(node);
+                stack.pop();
+            }
+        }
+    }
+
+    let mut component = vec![usize::MAX; vertex_count];
+    let mut component_count = 0;
+    for &start in finish_order.iter().rev() {
+        if component[start] != usize::MAX {
+            continue;
+        }
+        component[start] = component_count;
+        let mut stack = vec![start];
+        while let Some(node) = stack.pop() {
+            for &previous in &incoming[node] {
+                if component[previous] == usize::MAX {
+                    component[previous] = component_count;
+                    stack.push(previous);
+                }
+            }
+        }
+        component_count += 1;
+    }
+
+    let mut component_edges = vec![HashSet::new(); component_count];
+    let mut indegree = vec![0usize; component_count];
+    for &(from, to) in edges {
+        if from >= vertex_count || to >= vertex_count {
+            continue;
+        }
+        let source_component = component[from];
+        let target_component = component[to];
+        if source_component != target_component
+            && component_edges[source_component].insert(target_component)
+        {
+            indegree[target_component] += 1;
+        }
+    }
+
+    let mut queue = VecDeque::new();
+    for (idx, &degree) in indegree.iter().enumerate() {
+        if degree == 0 {
+            queue.push_back(idx);
+        }
+    }
+    let mut component_ranks = vec![0usize; component_count];
+    while let Some(source) = queue.pop_front() {
+        for &target in &component_edges[source] {
+            component_ranks[target] =
+                component_ranks[target].max(component_ranks[source] + 1);
+            indegree[target] -= 1;
+            if indegree[target] == 0 {
+                queue.push_back(target);
+            }
+        }
+    }
+
+    component
+        .into_iter()
+        .map(|component| component_ranks[component])
+        .collect()
 }
 
 fn should_read_post_base_dir(component: &str, is_configured: bool) -> bool {
@@ -1638,7 +1961,7 @@ impl eframe::App for MyApp {
             self.group_drag_active = false;
         }
 
-        let mut save_layout = false;
+        let mut save_layout = std::mem::take(&mut self.layout_needs_save);
         let mut config_window_requested = None;
         let mut group_drag_delta = None;
         let mut group_drag_finished = false;
@@ -1655,6 +1978,16 @@ impl eframe::App for MyApp {
                 if ui.button("Reset View").clicked() {
                     self.zoom = 1.0;
                     self.offset = egui::Vec2::ZERO;
+                    save_layout = true;
+                }
+                if ui.button("Auto Layout").clicked() {
+                    apply_hierarchical_layout(
+                        &mut self.nodes,
+                        &mut self.storage_nodes,
+                        &self.edges,
+                        &HashMap::new(),
+                        true,
+                    );
                     save_layout = true;
                 }
                 let show_storage_response = ui.checkbox(&mut self.show_storage, "Show Storage")
@@ -2176,6 +2509,10 @@ impl eframe::App for MyApp {
                 (self.offset.x, self.offset.y),
             );
             positions.insert(GRAPH_VIEW_ZOOM_KEY.to_string(), (self.zoom, 0.0));
+            positions.insert(
+                HIERARCHICAL_LAYOUT_VERSION_KEY.to_string(),
+                (HIERARCHICAL_LAYOUT_VERSION, 0.0),
+            );
             let _backend = self.backend.clone();
             
             #[cfg(not(target_arch = "wasm32"))]
@@ -2483,10 +2820,92 @@ mod tests {
         }];
         let mut positions = HashMap::new();
         positions.insert("n1".to_string(), (50.0, 50.0));
+        positions.insert(
+            HIERARCHICAL_LAYOUT_VERSION_KEY.to_string(),
+            (HIERARCHICAL_LAYOUT_VERSION, 0.0),
+        );
 
         app.build_graph(configs, positions);
         assert_eq!(app.nodes.len(), 1);
         assert_eq!(app.nodes[0].pos, egui::pos2(50.0, 50.0));
+    }
+
+    #[test]
+    fn initial_auto_layout_keeps_configs_and_storage_from_overlapping() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let configs = (0..12)
+            .map(|index| ConfigInfo {
+                name: format!("long_configuration_name_{}", index),
+                component: "subscribe".to_string(),
+                exchange: String::new(),
+                post_exchanges: Vec::new(),
+                file_path: format!("/tmp/config_{}.conf", index),
+                broker_id: None,
+                post_broker_id: None,
+                post_base_url: None,
+                directory: Some(format!("/tmp/data/{}", index)),
+                paths: Vec::new(),
+                post_base_dir: None,
+                read_protocol: "file:".to_string(),
+                write_protocol: "file:".to_string(),
+                subtopics: Vec::new(),
+                state: "stop".to_string(),
+            })
+            .collect();
+
+        app.build_graph(configs, HashMap::new());
+
+        let node_rects: Vec<_> = app
+            .nodes
+            .iter()
+            .map(|node| {
+                egui::Rect::from_center_size(node.pos, estimated_config_node_size(&node.info))
+            })
+            .collect();
+        for i in 0..node_rects.len() {
+            for j in i + 1..node_rects.len() {
+                assert!(
+                    !node_rects[i].intersects(node_rects[j]),
+                    "config nodes {} and {} overlap at {:?} and {:?}",
+                    i,
+                    j,
+                    node_rects[i],
+                    node_rects[j]
+                );
+            }
+        }
+
+        let storage_rects: Vec<_> = app
+            .storage_nodes
+            .iter()
+            .map(|storage| {
+                egui::Rect::from_center_size(storage.pos, egui::vec2(140.0, 64.0))
+            })
+            .collect();
+        for node_rect in &node_rects {
+            assert!(storage_rects.iter().all(|rect| !rect.intersects(*node_rect)));
+        }
+        for i in 0..storage_rects.len() {
+            for j in i + 1..storage_rects.len() {
+                assert!(!storage_rects[i].intersects(storage_rects[j]));
+            }
+        }
+
+    }
+
+    #[test]
+    fn hierarchical_layout_places_downstream_components_below_sources() {
+        assert_eq!(hierarchical_ranks(4, &[(0, 1), (1, 2), (2, 0), (2, 3)]), vec![0, 0, 0, 1]);
+        assert_eq!(hierarchical_ranks(3, &[(0, 1), (1, 2)]), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn barycenter_ordering_reduces_crossings_between_layers() {
+        let ranks = vec![0, 0, 1, 1];
+        let edges = vec![(0, 3), (1, 2)];
+        let layers = hierarchical_layer_order(4, &ranks, &edges);
+
+        assert_eq!(layers, vec![vec![0, 1], vec![3, 2]]);
     }
 
     #[test]
