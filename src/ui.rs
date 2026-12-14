@@ -1074,12 +1074,12 @@ impl eframe::App for MyApp {
             let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
 
             // Left-dragging the background creates a selection rectangle.
-            if response.drag_started() {
+            if response.drag_started_by(egui::PointerButton::Primary) {
                 self.selection_start = response.interact_pointer_pos();
                 self.selection_rect = None;
                 self.group_drag_active = false;
             }
-            if response.dragged() {
+            if response.dragged_by(egui::PointerButton::Primary) {
                 if let (Some(start), Some(pointer)) =
                     (self.selection_start, response.interact_pointer_pos())
                 {
@@ -1437,7 +1437,9 @@ impl eframe::App for MyApp {
             }
             }
 
-            if response.drag_stopped() && self.selection_start.is_some() {
+            if response.drag_stopped_by(egui::PointerButton::Primary)
+                && self.selection_start.is_some()
+            {
                 if let (Some(start), Some(pointer)) =
                     (self.selection_start, response.interact_pointer_pos())
                 {
