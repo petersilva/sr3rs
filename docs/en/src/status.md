@@ -35,7 +35,6 @@ So this was developed initially mostly with Google Gemini,
 
 ## ToDo
 
- * does not do groups (matching $1,$2 in accept statements) 
  * time interval display format?  sec+usec isn't doing it for me.
  * audits.
    * log rotation?
@@ -43,10 +42,7 @@ So this was developed initially mostly with Google Gemini,
      I think it works just well enough to pass the flow tests, but not really correct.
  * tls\_rigour?
  * see if we can add the shim library.
- * extend gui to work with ssh accessible configs.
  * find out if rmdir events work.
- * mqtt support in progress. 
-    * pass the multi-static. have not tried all tests with mqtt.
  * GUI
     * graphical config methog via right-clicks?
     * right-click Menu over background: New flow, New Connection, New Exchange
@@ -147,6 +143,8 @@ Elements already addressed in the current implementation.
  * GUI add storage cylinders with vectors.
  * GUI add external brokers as circles. 
  * GUI add ssh remote configuration management.
+ * regex groups (matching $1,$2 in accept statements) 
+ * mqtt support done, all tests now pass
  * github actions to run flow tests with both amqp and mqtt.
  * confirmed that amqp connections broken are recovered.
  * confirmed disk retry works (basically.)

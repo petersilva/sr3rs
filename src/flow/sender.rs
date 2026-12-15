@@ -493,6 +493,11 @@ impl Flow for SenderFlow {
                 } else {
                     format!("{}/{}", remote_dir.to_string_lossy().trim_end_matches('/'), remote_file_name.trim_start_matches('/'))
                 };
+                let mirror = m
+                    .delete_on_post
+                    .get("_mirror")
+                    .map(|s| s == "true")
+                    .unwrap_or(config.mirror);
 
                 let resolve_remote_source = |src_name: &str| -> String {
                     if Path::new(src_name).components().count() == 1 {
@@ -512,7 +517,22 @@ impl Flow for SenderFlow {
                 };
 
                 // 1. Directory creation
-                if m.file_operation.contains_key("directory") && !m.file_operation.contains_key("remove") {
+                if m.file_operation.contains_key("directory")
+                    && !m.file_operation.contains_key("remove")
+                {
+                    if !mirror {
+                        crate::info!(
+                            "WORK: skipping remote directory {} because mirror is off",
+                            remote_full_path
+                        );
+                        m.set_report(
+                            202,
+                            format!("skipping mkdir {} (mirror off)", remote_full_path),
+                        );
+                        worklist.rejected.push(m);
+                        continue;
+                    }
+
                     crate::info!("WORK: remote directory creation requested for {}", remote_full_path);
                     match transfer.mkdir(&remote_full_path).await {
                         Ok(_) => {
@@ -769,6 +789,51 @@ mod tests {
 
         assert_eq!(wl.ok.len(), 3, "All file operation messages should succeed without needing local file");
         assert_eq!(wl.failed.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_sender_skips_directory_event_when_mirror_is_off() {
+        let temp = tempfile::tempdir().unwrap();
+        let remote_directory = temp.path().join("remote").join("new-directory");
+
+        let mut config = Config::default();
+        config.component = "sender".to_string();
+        config.download = true;
+        config.mirror = false;
+        config.send_to = Some(format!("file://{}", temp.path().display()));
+
+        let sender = SenderFlow {
+            base: crate::flow::BaseFlow::new(config).unwrap(),
+            consumers: Vec::new(),
+            publishers: Vec::new(),
+            declaration_moths: Vec::new(),
+        };
+
+        let mut msg = Message::new("file://example.com", "new-directory");
+        msg.file_operation
+            .insert("directory".to_string(), "".to_string());
+        msg.delete_on_post
+            .insert("_mirror".to_string(), "false".to_string());
+        msg.delete_on_post.insert(
+            "new_dir".to_string(),
+            remote_directory.to_string_lossy().to_string(),
+        );
+        msg.delete_on_post
+            .insert("new_file".to_string(), String::new());
+
+        let mut wl = Worklist::new();
+        wl.incoming.push(msg);
+
+        sender.work(&mut wl).await.unwrap();
+
+        assert!(wl.ok.is_empty(), "a skipped mkdir must not be forwarded");
+        assert!(wl.failed.is_empty());
+        assert_eq!(wl.rejected.len(), 1);
+        assert_eq!(wl.rejected[0].report.as_ref().unwrap().code, 202);
+        assert!(
+            !remote_directory.exists(),
+            "mirror=off must not create the remote directory"
+        );
     }
 
     #[tokio::test]
