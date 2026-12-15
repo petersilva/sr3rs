@@ -116,6 +116,12 @@ pub trait IoBackend {
     async fn load_positions(&self) -> HashMap<String, (f32, f32)>;
     async fn save_positions(&self, positions: HashMap<String, (f32, f32)>) -> Result<(), String>;
     async fn execute_action(&self, action: &str, target: &str) -> Result<String, String>;
+
+    fn log_file_path(&self, component: &str, name: &str, instance: u32) -> String {
+        crate::config::paths::get_log_filename(None, component, Some(name), instance)
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
 fn config_info_from_config(
@@ -286,6 +292,182 @@ impl IoBackend for NativeBackend {
         } else {
             Err(String::from_utf8_lossy(&output.stderr).into_owned())
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Sr3Backend {
+    config_dir: std::path::PathBuf,
+    config_home: std::path::PathBuf,
+    app_name: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Sr3Backend {
+    pub fn new(config_dir: std::path::PathBuf) -> Self {
+        let app_name = config_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("sr3")
+            .to_string();
+        let config_home = config_dir
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| config_dir.clone());
+        Self {
+            config_dir,
+            config_home,
+            app_name,
+        }
+    }
+
+    fn cache_dir(&self) -> std::path::PathBuf {
+        let cache_home = std::env::var_os("XDG_CACHE_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .map(|home| home.join(".cache"))
+            })
+            .unwrap_or_else(|| std::path::PathBuf::from(".cache"));
+        cache_home.join(&self.app_name)
+    }
+
+    fn command(&self) -> std::process::Command {
+        let mut command = std::process::Command::new("sr3");
+        command
+            .env("XDG_CONFIG_HOME", &self.config_home)
+            .env("SR_DEV_APPNAME", &self.app_name);
+        command
+    }
+
+    fn run_sr3(&self, args: &[&str]) -> Result<String, String> {
+        let output = self
+            .command()
+            .args(args)
+            .output()
+            .map_err(|error| format!("Failed to run Python sr3: {}", error))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            Err(if stderr.is_empty() {
+                format!("sr3 exited with {}", output.status)
+            } else {
+                stderr
+            })
+        }
+    }
+
+    fn python_states(&self) -> Result<HashMap<String, String>, String> {
+        let output = self.run_sr3(&["dump"])?;
+        parse_python_dump_states(&output)
+    }
+
+    fn selector_for_path(&self, target: &str) -> String {
+        let path = std::path::Path::new(target);
+        if path.is_absolute() || path.extension().is_some() {
+            if let (Some(component), Some(name)) = (
+                path.parent()
+                    .and_then(std::path::Path::file_name)
+                    .and_then(|value| value.to_str()),
+                path.file_stem().and_then(|value| value.to_str()),
+            ) {
+                return format!("{}/{}", component, name);
+            }
+        }
+        target.to_string()
+    }
+
+    fn resolve_log_path(&self, path: &str) -> std::path::PathBuf {
+        let requested = std::path::Path::new(path);
+        let is_log = requested
+            .components()
+            .any(|component| component.as_os_str() == "log");
+        if is_log {
+            if let Some(filename) = requested.file_name() {
+                return self.cache_dir().join("log").join(filename);
+            }
+        }
+        requested.to_path_buf()
+    }
+
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[async_trait::async_trait]
+impl IoBackend for Sr3Backend {
+    async fn load_configs(&self) -> Vec<ConfigInfo> {
+        let states = match self.python_states() {
+            Ok(states) => states,
+            Err(error) => {
+                eprintln!("Failed to load Python sr3 status: {}", error);
+                HashMap::new()
+            }
+        };
+        let config_files = crate::utils::resolve_patterns(vec![], "subscribe");
+        let mut results = Vec::new();
+        for config_file in config_files {
+            let component = crate::utils::detect_component(&config_file);
+            let mut config = crate::Config::new();
+            config.apply_component_defaults(&component);
+            if config.load(&config_file).is_ok() && config.finalize().is_ok() {
+                let name = config.configname.as_deref().unwrap_or("unknown");
+                let state = states
+                    .get(&format!("{}/{}", component, name))
+                    .cloned()
+                    .unwrap_or_else(|| "unknown".to_string());
+                results.push(config_info_from_config(
+                    &config,
+                    &config_file,
+                    &component,
+                    state,
+                    None,
+                ));
+            }
+        }
+        results
+    }
+
+    async fn read_file(&self, path: &str) -> Result<String, String> {
+        std::fs::read_to_string(self.resolve_log_path(path)).map_err(|error| error.to_string())
+    }
+
+    async fn write_file(&self, path: &str, content: &str) -> Result<(), String> {
+        std::fs::write(path, content).map_err(|error| error.to_string())
+    }
+
+    async fn load_positions(&self) -> HashMap<String, (f32, f32)> {
+        let path = self.config_dir.join("ui").join("node_positions.json");
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|data| serde_json::from_str(&data).ok())
+            .unwrap_or_default()
+    }
+
+    async fn save_positions(
+        &self,
+        positions: HashMap<String, (f32, f32)>,
+    ) -> Result<(), String> {
+        let directory = self.config_dir.join("ui");
+        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        let data = serde_json::to_string_pretty(&positions).map_err(|error| error.to_string())?;
+        std::fs::write(directory.join("node_positions.json"), data)
+            .map_err(|error| error.to_string())
+    }
+
+    async fn execute_action(&self, action: &str, target: &str) -> Result<String, String> {
+        let selector = self.selector_for_path(target);
+        self.run_sr3(&[action, &selector])
+    }
+
+    fn log_file_path(&self, component: &str, name: &str, instance: u32) -> String {
+        self.cache_dir()
+            .join("log")
+            .join(format!("{}_{}_{:02}.log", component, name, instance))
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -844,6 +1026,37 @@ fn parse_status_output(output: &str) -> HashMap<String, String> {
     states
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_python_dump_states(output: &str) -> Result<HashMap<String, String>, String> {
+    let processes_key = output
+        .find("\"Processes\"")
+        .ok_or_else(|| "Python sr3 dump has no Processes section".to_string())?;
+    let json_start = output[..processes_key]
+        .rfind('{')
+        .ok_or_else(|| "Python sr3 dump has no JSON object start".to_string())?;
+    let mut deserializer = serde_json::Deserializer::from_str(&output[json_start..]);
+    let dump = serde_json::Value::deserialize(&mut deserializer)
+        .map_err(|error| format!("Failed to parse Python sr3 dump: {}", error))?;
+    let configs = dump
+        .get("Configs")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "Python sr3 dump has no Configs object".to_string())?;
+
+    let mut states = HashMap::new();
+    for (component, component_configs) in configs {
+        let Some(component_configs) = component_configs.as_object() else {
+            continue;
+        };
+        for (name, config) in component_configs {
+            let Some(state) = config.get("status").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            states.insert(format!("{}/{}", component, name), state.to_string());
+        }
+    }
+    Ok(states)
+}
+
 pub struct WebBackend {
     pub base_url: String,
 }
@@ -1096,8 +1309,7 @@ impl MyApp {
         let comp = editor.node_component.clone();
         let path_key = file_path.to_string();
 
-        let log_path = crate::config::paths::get_log_filename(None, &comp, Some(&name), 1);
-        let path_str = log_path.to_string_lossy().to_string();
+        let path_str = self.backend.log_file_path(&comp, &name, 1);
         let backend = self.backend.clone();
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -1291,12 +1503,16 @@ impl MyApp {
                 egui::Color32::from_rgb(200, 100, 100) // Red
             } else {
                 match info.state.as_str() {
-                    "run" => egui::Color32::from_rgb(100, 200, 100), // Green
-                    "stop" => egui::Color32::from_rgb(100, 100, 200), // Blue
+                    "run" | "running" | "standby" => egui::Color32::from_rgb(100, 200, 100), // Green
+                    "stop" | "stopped" | "disabled" => {
+                        egui::Color32::from_rgb(100, 100, 200)
+                    } // Blue
                     "new" => egui::Color32::LIGHT_GRAY,              // Grey
-                    "part" => egui::Color32::from_rgb(200, 200, 100), // Yellow/Gold
-                    "crashed" => egui::Color32::from_rgb(200, 100, 100), // Red
-                    "wVip" => egui::Color32::from_rgb(150, 255, 150), // Light Green
+                    "part" | "partial" => egui::Color32::from_rgb(200, 200, 100), // Yellow/Gold
+                    "crashed" | "down" | "hung" | "missing" => {
+                        egui::Color32::from_rgb(200, 100, 100)
+                    } // Red
+                    "wVip" | "waitVip" => egui::Color32::from_rgb(150, 255, 150), // Light Green
                     _ => egui::Color32::LIGHT_GRAY,
                 }
             };
@@ -3120,7 +3336,11 @@ impl eframe::App for MyApp {
                 continue;
             }
             let is_running = self.nodes.iter().any(|n| {
-                n.info.name == editor.node_name && (n.info.state == "run" || n.info.state == "wVip")
+                n.info.name == editor.node_name
+                    && matches!(
+                        n.info.state.as_str(),
+                        "run" | "running" | "standby" | "wVip" | "waitVip"
+                    )
             });
             if is_running {
                 any_running = true;
@@ -4321,6 +4541,50 @@ mod tests {
         assert_eq!(resolved.len(), 2);
         assert_eq!(resolved[0].0, "/remote/configs/subscribe/one.conf");
         assert_eq!(resolved[1].0, "/remote/configs/post/two.conf");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn python_dump_status_parser_reads_component_config_states() {
+        let output = concat!(
+            "startup note\n",
+            "{\n",
+            "\"Processes\": {},\n",
+            "\"Configs\": {\n",
+            "  \"subscribe\": {\n",
+            "    \"active\": {\"status\": \"running\", \"instances\": 1},\n",
+            "    \"disabled_flow\": {\"status\": \"disabled\", \"instances\": 0}\n",
+            "  }\n",
+            "},\n",
+            "\"States\": {},\n",
+            "\"Bindings\": {},\n",
+            "\"broker summaries\": {},\n",
+            "\"Missing instances\": []\n",
+            "}\n"
+        );
+
+        let states = parse_python_dump_states(output).unwrap();
+
+        assert_eq!(states.get("subscribe/active").map(String::as_str), Some("running"));
+        assert_eq!(
+            states.get("subscribe/disabled_flow").map(String::as_str),
+            Some("disabled")
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn python_backend_log_path_uses_sr3_cache_tree() {
+        let backend = Sr3Backend::new(std::path::PathBuf::from("/home/test/.config/sr3"));
+        let expected = backend
+            .cache_dir()
+            .join("log")
+            .join("subscribe_rabbitmq_f31_01.log");
+
+        assert_eq!(
+            std::path::PathBuf::from(backend.log_file_path("subscribe", "rabbitmq_f31", 1)),
+            expected
+        );
     }
 
     #[test]

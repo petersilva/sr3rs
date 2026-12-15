@@ -90,12 +90,23 @@ when it isn't in the normal place (eg. ~/sr_config/ddsr ) so there is a  *config
 
 
 ```
-When using with a non-standard configDir, only editing function remains available.
+With the default `sr3rs` backend, a non-standard configDir supports editing only.
 Note that the configuration tree for the python and rust implementations are the same, so the
-GUI can be used to browse python configuration trees as well. 
+GUI can be used to browse python configuration trees as well.
 
 In the GUI, one can move the nodes around, and the state file is stored under the configDir,
 so a persistent arrangement of the boxes is kept. 
+
+To manage a Python `sr3` installation instead of `sr3rs`, launch the native UI directly with:
+
+```
+   % sr3rs_ui --sr3
+```
+
+This uses `~/.config/sr3` by default, requires the Python `sr3` command on `PATH`, and uses it
+for status, resolved-config display, and lifecycle actions. A custom local config tree can be
+selected with `--configDir`. The `--sr3` switch is currently available on `sr3rs_ui`; the
+`sr3rs view` wrapper does not forward it.
 
 
 
