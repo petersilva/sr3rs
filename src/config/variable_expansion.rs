@@ -50,6 +50,39 @@ pub fn expand_variables(text: &str, vars: &HashMap<String, String>) -> String {
     result.to_string()
 }
 
+/// Expand positional `${N}` variables from a regex match.
+///
+/// By default, `${0}` is the full match and `${1}` is the first capture.
+/// Sundew compatibility mode shifts the indices so `${0}` is the first
+/// capture. Missing or unmatched groups remain untouched.
+pub fn expand_regex_groups(
+    text: &str,
+    groups: &[Option<String>],
+    sundew_compat_first_group_is_zero: bool,
+) -> String {
+    VAR_RE
+        .replace_all(text, |caps: &Captures| {
+            let var = &caps["var"];
+            let Ok(index) = var.parse::<usize>() else {
+                return caps[0].to_string();
+            };
+            let index = if sundew_compat_first_group_is_zero {
+                let Some(index) = index.checked_add(1) else {
+                    return caps[0].to_string();
+                };
+                index
+            } else {
+                index
+            };
+            groups
+                .get(index)
+                .and_then(Option::as_deref)
+                .map(str::to_string)
+                .unwrap_or_else(|| caps[0].to_string())
+        })
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,5 +118,33 @@ mod tests {
         let expanded = expand_variables(input, &vars);
         assert_eq!(expanded, "val=env_value");
         std::env::remove_var("TEST_VAR");
+    }
+
+    #[test]
+    fn test_regex_group_expansion_default_numbering() {
+        let groups = vec![
+            Some("whole/path/file.txt".to_string()),
+            Some("path".to_string()),
+            Some("file".to_string()),
+            Some("txt".to_string()),
+        ];
+        assert_eq!(
+            expand_regex_groups("${0}/${1}/${2}", &groups, false),
+            "whole/path/file.txt/path/file"
+        );
+    }
+
+    #[test]
+    fn test_regex_group_expansion_sundew_numbering() {
+        let groups = vec![
+            Some("whole/path/file.txt".to_string()),
+            Some("path".to_string()),
+            Some("file".to_string()),
+            Some("txt".to_string()),
+        ];
+        assert_eq!(
+            expand_regex_groups("${0}/${1}/${2}", &groups, true),
+            "path/file/txt"
+        );
     }
 }

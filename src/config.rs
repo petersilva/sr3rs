@@ -732,6 +732,12 @@ impl Config {
                     }
                     Ok(())
                 }
+                "baseDir" | "base_dir" => {
+                    if let Some(ref val) = v {
+                        self.base_dir = Some(PathBuf::from(val));
+                    }
+                    Ok(())
+                }
                 "path" => {
                     if let Some(ref val) = v {
                         self.path.push(PathBuf::from(val));

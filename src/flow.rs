@@ -170,7 +170,15 @@ pub trait Flow: Send + Sync {
     /// Each message gets the _mirror boolean setting, as well as the _dest_dir which is the base directory
     /// to from which relative path trees would start.
 
-    fn message_adjust_filter(&self, msg: &mut Message ) {
+    fn message_adjust_filter(&self, msg: &mut Message) {
+        self.message_adjust_filter_with_groups(msg, None);
+    }
+
+    fn message_adjust_filter_with_groups(
+        &self,
+        msg: &mut Message,
+        captures: Option<&[Option<String>]>,
+    ) {
         let mirror = msg.delete_on_post.get("_mirror").map(|s| s == "true").unwrap_or(false);
         let raw_dest_dir = msg.delete_on_post.get("_dest_dir").cloned().unwrap_or_else(|| ".".to_string());
         let config = self.config();
@@ -180,11 +188,26 @@ pub trait Flow: Send + Sync {
         for (k, v) in &msg.fields {
             vars.insert(k.clone(), v.clone());
         }
+        if let Some(source) = msg.fields.get("source") {
+            vars.insert("SOURCE".to_string(), source.clone());
+        }
 
         // Fundamental problem here... if expanding raw_dest_dir... should give the root of the tree.
         // if relPath was from / ... so instead of destdir.. it could be something wildly different.
         // 
-        let dest_dir = crate::config::variable_expansion::expand_variables(&raw_dest_dir, &vars);
+        let mut dest_dir = crate::config::variable_expansion::expand_variables(&raw_dest_dir, &vars);
+        if let Some(groups) = captures {
+            let sundew_compat = config
+                .options
+                .get("sundew_compat_regex_first_match_is_zero")
+                .map(|value| crate::config::is_true(value))
+                .unwrap_or(false);
+            dest_dir = crate::config::variable_expansion::expand_regex_groups(
+                &dest_dir,
+                groups,
+                sundew_compat,
+            );
+        }
         let mut rel_path = msg.rel_path.clone();
 
         if let Some(strip_val) = msg.delete_on_post.get("_strip").cloned() {
@@ -285,6 +308,9 @@ pub trait Flow: Send + Sync {
         let mut rejected_count = 0;
 
         for m in worklist.incoming.drain(..) {
+            let mut m = m;
+            derive_source(config, &mut m);
+
             // No baseUrl means there is no URL to match or download from, and
             // no relPath means no file to transfer -- `message_adjust_filter`
             // would derive an empty `new_file` and `work()` would aim the
@@ -312,21 +338,27 @@ pub trait Flow: Send + Sync {
             let mut matched_filter = None;
 
             for mask in &config.masks {
-                if mask.matches(&url_to_match) {
-                    matched_filter = Some(mask.clone());
+                if let Some(groups) = mask.capture_groups(&url_to_match) {
+                    // Python deliberately does not retain a match object for
+                    // the catch-all mask; only explicit masks provide captures.
+                    let groups = (mask.pattern != ".*").then_some(groups);
+                    matched_filter = Some((mask.clone(), groups));
                     break;
                 }
             }
 
-            if let Some(mask) = matched_filter {
+            if let Some((mask, captures)) = matched_filter {
                 let mut msg = m;
                 if mask.accepting {
-                    msg.delete_on_post.insert("_dest_dir".to_string(), mask.directory.to_string_lossy().to_string());
+                    msg.delete_on_post.insert(
+                        "_dest_dir".to_string(),
+                        mask.directory.to_string_lossy().to_string(),
+                    );
                     msg.delete_on_post.insert("_mirror".to_string(), mask.mirror.to_string());
                     if let Some(strip_val) = mask.strip.clone().or_else(|| config.strip.clone()) {
                         msg.delete_on_post.insert("_strip".to_string(), strip_val);
                     }
-                    filtered_incoming.push(msg);
+                    filtered_incoming.push((msg, captures));
                 } else {
                     msg.set_report(404, format!("reject mask {}", mask.pattern));
                     worklist.rejected.push(msg);
@@ -351,7 +383,7 @@ pub trait Flow: Send + Sync {
                 if let Some(strip_val) = config.strip.clone() {
                     msg.delete_on_post.insert("_strip".to_string(), strip_val);
                 }
-                filtered_incoming.push(msg);
+                filtered_incoming.push((msg, None));
             } else {
                 let mut msg = m;
                 msg.set_report(404, format!("unmatched pattern {}", url_to_match));
@@ -368,8 +400,8 @@ pub trait Flow: Send + Sync {
 
         let mut final_incoming = Vec::with_capacity(filtered_incoming.len());
 
-        for mut msg in filtered_incoming { // this loop is updateFieldsAccepted from python...
-            self.message_adjust_filter(&mut msg);
+        for (mut msg, captures) in filtered_incoming { // this loop is updateFieldsAccepted from python...
+            self.message_adjust_filter_with_groups(&mut msg, captures.as_deref());
             crate::debug!("updatedFields for Accepted message : {:?} ", msg);
             final_incoming.push(msg);
         }
@@ -1294,6 +1326,49 @@ impl Flow for BaseFlow {
     async fn connect_queues(&mut self) -> anyhow::Result<()> { Ok(()) }
 }
 
+/// Match Python's MOTH `deriveSource`: use an explicitly configured source,
+/// or derive one from an exchange when `sourceFromExchange` is enabled.
+fn derive_source(config: &Config, msg: &mut Message) {
+    if let Some(source) = &config.source {
+        msg.fields.insert("source".to_string(), source.clone());
+        return;
+    }
+
+    let source_from_exchange = config
+        .options
+        .get("sourceFromExchange")
+        .or_else(|| config.options.get("source_from_exchange"))
+        .map(|value| crate::config::is_true(value))
+        .unwrap_or(false);
+    let source_from_message = config
+        .options
+        .get("sourceFromMessage")
+        .or_else(|| config.options.get("source_from_message"))
+        .map(|value| crate::config::is_true(value))
+        .unwrap_or(false);
+
+    if source_from_message && msg.fields.contains_key("source") {
+        return;
+    }
+
+    let source = if source_from_exchange {
+        msg.fields
+            .get("exchange")
+            .and_then(|exchange| exchange.strip_prefix("xs_"))
+            .map(|source| source.split('_').next().unwrap_or_default())
+            .filter(|source| !source.is_empty())
+            .map(str::to_string)
+    } else {
+        None
+    };
+
+    if let Some(source) = source {
+        msg.fields.insert("source".to_string(), source);
+    } else {
+        msg.fields.remove("source");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1331,6 +1406,77 @@ mod tests {
         assert_eq!(wl.incoming.len(), 1);
         assert_eq!(wl.incoming[0].rel_path, "accept_me.txt");
         assert_eq!(wl.rejected.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_mirror_off_expands_source_from_exchange() {
+        let mut config = Config::default();
+        config.directory = PathBuf::from("/tmp/sr3rs-mirror-off/${SOURCE}");
+        config.mirror = false;
+        config
+            .options
+            .insert("sourceFromExchange".to_string(), "on".to_string());
+
+        let flow = BaseFlow::new(config).unwrap();
+        let mut msg = Message::new("http://host/", "deep/source/tree/file.txt");
+        msg.fields
+            .insert("exchange".to_string(), "xs_tsource_lala".to_string());
+        let mut wl = Worklist::new();
+        wl.incoming.push(msg);
+
+        flow.filter(&mut wl).await.unwrap();
+
+        assert_eq!(wl.incoming.len(), 1);
+        assert_eq!(
+            wl.incoming[0].fields.get("source").map(String::as_str),
+            Some("tsource")
+        );
+        assert_eq!(
+            wl.incoming[0].delete_on_post.get("new_dir").map(String::as_str),
+            Some("/tmp/sr3rs-mirror-off/tsource")
+        );
+        assert_eq!(
+            wl.incoming[0].delete_on_post.get("new_file").map(String::as_str),
+            Some("file.txt")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_mask_capture_groups_expand_with_sundew_compatibility() {
+        let mut config = Config::default();
+        config.accept_unmatched = false;
+        config.options.insert(
+            "sundew_compat_regex_first_match_is_zero".to_string(),
+            "on".to_string(),
+        );
+        config.masks.push(
+            crate::filter::Filter::new(
+                r".*/WXO-DD/meteocode/(atl|ont|pnr|pyr|que)/.*/TRANSMIT\.FP([A-Z][A-Z]).*([0-2][0-9][0-6][0-9]Z).*",
+                true,
+                PathBuf::from("/tmp/meteocode/${2}/${0}/${1}"),
+                false,
+            )
+            .unwrap(),
+        );
+
+        let flow = BaseFlow::new(config).unwrap();
+        let mut wl = Worklist::new();
+        wl.incoming.push(Message::new(
+            "https://hpfx.collab.science.gc.ca/",
+            "20231127/WXO-DD/meteocode/que/cmml/TRANSMIT.FPCN71.11.27.1000Z.xml",
+        ));
+
+        flow.filter(&mut wl).await.unwrap();
+
+        assert_eq!(wl.incoming.len(), 1);
+        assert_eq!(
+            wl.incoming[0].delete_on_post.get("new_dir").map(String::as_str),
+            Some("/tmp/meteocode/1000Z/que/CN")
+        );
+        assert_eq!(
+            wl.incoming[0].delete_on_post.get("new_file").map(String::as_str),
+            Some("TRANSMIT.FPCN71.11.27.1000Z.xml")
+        );
     }
 
     /// Python matches accept/reject masks against the URL only.  sr3rs also

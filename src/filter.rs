@@ -60,7 +60,23 @@ impl Filter {
     /// exactly what the user wrote.  `find` returns the leftmost match, so
     /// `start() == 0` means a match begins at the beginning.
     pub fn matches(&self, text: &str) -> bool {
-        self.regex.find(text).is_some_and(|m| m.start() == 0)
+        self.capture_groups(text).is_some()
+    }
+
+    /// Return the capture groups for a match anchored at the start of `text`.
+    /// Group zero is the entire matched text, matching Python's `re.Match`.
+    pub fn capture_groups(&self, text: &str) -> Option<Vec<Option<String>>> {
+        let captures = self.regex.captures(text)?;
+        if captures.get(0)?.start() != 0 {
+            return None;
+        }
+
+        Some(
+            captures
+                .iter()
+                .map(|capture| capture.map(|value| value.as_str().to_string()))
+                .collect(),
+        )
     }
 }
 

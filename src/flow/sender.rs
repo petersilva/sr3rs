@@ -600,18 +600,26 @@ impl Flow for SenderFlow {
                     }
                 }
 
-                // 6. Regular file put upload (local file required)
-                let local_file = if !config.directory.as_os_str().is_empty() {
-                    let dir_str = config.directory.to_string_lossy().into_owned();
-                    let rel_path = m.rel_path.trim_start_matches('/');
-                    
-                    if dir_str == "." {
-                        std::path::Path::new("/").join(rel_path)
-                    } else {
-                        config.directory.join(rel_path)
+                // 6. Regular file put upload (local file required). `directory`
+                // describes the remote destination layout; source files come
+                // from baseDir, as in Python's Sender.send(). Without baseDir,
+                // Python treats relPath as rooted at `/`.
+                let rel_path = m.rel_path.trim_start_matches('/');
+                let local_file = if let Some(base_dir) = &config.base_dir {
+                    let mut vars = config.options.clone();
+                    for (key, value) in &m.fields {
+                        vars.insert(key.clone(), value.clone());
                     }
+                    if let Some(source) = m.fields.get("source") {
+                        vars.insert("SOURCE".to_string(), source.clone());
+                    }
+                    let base_dir = crate::config::variable_expansion::expand_variables(
+                        &base_dir.to_string_lossy(),
+                        &vars,
+                    );
+                    std::path::PathBuf::from(base_dir).join(rel_path)
                 } else {
-                    std::path::Path::new("/").join(m.rel_path.trim_start_matches('/'))
+                    std::path::Path::new("/").join(rel_path)
                 };
 
                 if !local_file.exists() && !std::fs::symlink_metadata(&local_file).is_ok() {
@@ -761,6 +769,51 @@ mod tests {
 
         assert_eq!(wl.ok.len(), 3, "All file operation messages should succeed without needing local file");
         assert_eq!(wl.failed.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_sender_reads_local_file_from_base_dir_not_destination_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let local_base = temp.path().join("input");
+        let local_file = local_base.join("nested/input.txt");
+        std::fs::create_dir_all(local_file.parent().unwrap()).unwrap();
+        std::fs::write(&local_file, "sender input").unwrap();
+
+        let remote_base = temp.path().join("remote");
+        let remote_dir = remote_base.join("published");
+        let expected_remote_file = remote_dir.join("input.txt");
+
+        let mut config = Config::default();
+        config.component = "sender".to_string();
+        config.download = true;
+        config.base_dir = Some(local_base);
+        // This is the remote output layout, not where the local source lives.
+        config.directory = temp.path().join("not-the-input");
+        config.send_to = Some(format!("file://{}", remote_base.display()));
+
+        let sender = SenderFlow {
+            base: crate::flow::BaseFlow::new(config).unwrap(),
+            consumers: Vec::new(),
+            publishers: Vec::new(),
+            declaration_moths: Vec::new(),
+        };
+
+        let mut msg = Message::new("http://source/", "nested/input.txt");
+        msg.delete_on_post
+            .insert("new_dir".to_string(), remote_dir.to_string_lossy().to_string());
+        msg.delete_on_post
+            .insert("new_file".to_string(), "input.txt".to_string());
+        let mut wl = Worklist::new();
+        wl.incoming.push(msg);
+
+        sender.work(&mut wl).await.unwrap();
+
+        assert_eq!(wl.ok.len(), 1);
+        assert!(wl.failed.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(expected_remote_file).unwrap(),
+            "sender input"
+        );
     }
 
     #[tokio::test]

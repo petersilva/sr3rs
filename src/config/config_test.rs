@@ -9,6 +9,16 @@ use regex::Regex;
 use std::path::PathBuf;
 
 fn try_pattern(config: &Config, message: Option<&Message>, pattern: &str, good_re: &str) -> bool {
+    try_pattern_with_groups(config, message, pattern, None, good_re)
+}
+
+fn try_pattern_with_groups(
+    config: &Config,
+    message: Option<&Message>,
+    pattern: &str,
+    groups: Option<&[Option<String>]>,
+    good_re: &str,
+) -> bool {
     let mut vars = config.options.clone();
     vars.insert("APPNAME".to_string(), config.appname.clone());
     vars.insert("COMPONENT".to_string(), config.component.clone());
@@ -36,17 +46,37 @@ fn try_pattern(config: &Config, message: Option<&Message>, pattern: &str, good_r
         }
     }
 
+    vars.insert("BD".to_string(), config.directory.to_string_lossy().to_string());
+    vars.insert("DR".to_string(), config.directory.to_string_lossy().to_string());
+
     if let Some(pbd) = &config.post_base_dir {
         vars.insert("PBD".to_string(), pbd.to_string_lossy().to_string());
         vars.insert("PDR".to_string(), pbd.to_string_lossy().to_string());
     }
-    
-    vars.insert("BD".to_string(), config.directory.to_string_lossy().to_string());
-    vars.insert("DR".to_string(), config.directory.to_string_lossy().to_string());
 
-    let expanded = variable_expansion::expand_variables(pattern, &vars);
+    let mut expanded = variable_expansion::expand_variables(pattern, &vars);
+    if let Some(groups) = groups {
+        let sundew_compat = config
+            .options
+            .get("sundew_compat_regex_first_match_is_zero")
+            .map(|value| is_true(value))
+            .unwrap_or(false);
+        expanded = variable_expansion::expand_regex_groups(&expanded, groups, sundew_compat);
+    }
     let re = Regex::new(good_re).unwrap();
-    re.is_match(&expanded)
+    re.find(&expanded).is_some_and(|matched| matched.start() == 0)
+}
+
+fn regex_groups(pattern: &str, text: &str) -> Vec<Option<String>> {
+    let captures = Regex::new(pattern)
+        .unwrap()
+        .captures(text)
+        .expect("test input should match its capture regex");
+    assert_eq!(captures.get(0).unwrap().start(), 0);
+    captures
+        .iter()
+        .map(|capture| capture.map(|value| value.as_str().to_string()))
+        .collect()
 }
 
 #[test]
@@ -70,6 +100,142 @@ fn test_variable_expansion() {
     assert!(try_pattern(&config, Some(&message), "${PBD}/${BUPL}/${%Y%m%d}/", r"^/data/whereIamGoingTo/smorgasbord/[0-9]{8}/$"));
 
     assert!(try_pattern(&config, Some(&message), "a_path/${DONT_TOUCH_THIS}something/else", r"^a_path/\$\{DONT_TOUCH_THIS\}something/else$"));
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "a_path/${1DONT_TOUCH_THIS}something/else",
+        r"^a_path/\$\{1DONT_TOUCH_THIS\}something/else$"
+    ));
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "/apps/sarra/public_data/20231214/SSC-DATAINTERCHANGE/MSC-BULLETINS/${T1}${T2}/${CCCC}/17",
+        r"^/apps/sarra/public_data/20231214/SSC-DATAINTERCHANGE/MSC-BULLETINS/\$\{T1\}\$\{T2\}/\$\{CCCC\}/17$"
+    ));
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "a_path/${1DONT_TOUCH_THIS}some/${%H}/thing/${STILL_DONT_CHANGE_ME}/${%Y}/hello",
+        r"^a_path/\$\{1DONT_TOUCH_THIS\}some/[0-2][0-9]/thing/\$\{STILL_DONT_CHANGE_ME\}/[0-9]{4}/hello$"
+    ));
+
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "${PBD}/${%Y%m%d}/${SOURCE}/AIRNOW/CSV/BCMOE/${%H}/",
+        &format!(
+            r"^/data/whereIamGoingTo/[0-9]{{8}}/{}/AIRNOW/CSV/BCMOE/[0-2][0-9]/$",
+            source
+        )
+    ));
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "/pub/DATASETS/NOAA/G02158/unmasked/${%Y}/${%m}_${%b}",
+        r"^/pub/DATASETS/NOAA/G02158/unmasked/[0-9]{4}/[0-9]{2}_[A-Z][a-z]{2}$"
+    ));
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "${PBD}/${%Y}/${SOURCE}/AIRNOW/CSV/BCMOE/${%H}/",
+        &format!(
+            r"^/data/whereIamGoingTo/[0-9]{{4}}/{}/AIRNOW/CSV/BCMOE/[0-2][0-9]/$",
+            source
+        )
+    ));
+
+    // `${0}` is the full regex match by default, but maps to the first group
+    // when the legacy Sundew compatibility setting is enabled.
+    config.post_base_dir = Some(PathBuf::from("/apps/sarra/public_data"));
+    let input_path =
+        "sftp://sarra@server//var/opt/CampbellSci/LoggerNet/data/WQL/WQL_final_storage_1.dat";
+    let captures = regex_groups(r".*.data.(.*)/.*", input_path);
+    config.options.insert(
+        "sundew_compat_regex_first_match_is_zero".to_string(),
+        "on".to_string(),
+    );
+    assert!(try_pattern_with_groups(
+        &config,
+        Some(&message),
+        "${PBD}/${YYYYMMDD}/${SOURCE}/loggernet/${0}/",
+        Some(&captures),
+        r"^/apps/sarra/public_data/[0-9]{8}/WhereDataComesFrom/loggernet/WQL/$"
+    ));
+
+    // Python leaves an out-of-range group reference unchanged.
+    config.options.insert(
+        "sundew_compat_regex_first_match_is_zero".to_string(),
+        "off".to_string(),
+    );
+    let captures = regex_groups(r".*.data.(.*)/.*_([0-9])\.", input_path);
+    assert!(try_pattern_with_groups(
+        &config,
+        Some(&message),
+        "${PBD}/${YYYYMMDD}/${SOURCE}/loggernet/${1}${4}",
+        Some(&captures),
+        r"^/apps/sarra/public_data/[0-9]{8}/WhereDataComesFrom/loggernet/WQL\$\{4\}$"
+    ));
+
+    let input_path =
+        "https://hpfx.collab.science.gc.ca/20231127/WXO-DD/meteocode/que/cmml/TRANSMIT.FPCN71.11.27.1000Z.xml";
+    let accept_regex =
+        r".*/WXO-DD/meteocode/(atl|ont|pnr|pyr|que)/.*/TRANSMIT\.FP([A-Z][A-Z]).*([0-2][0-9][0-6][0-9]Z).*";
+    let captures = regex_groups(accept_regex, input_path);
+
+    config.options.insert(
+        "sundew_compat_regex_first_match_is_zero".to_string(),
+        "on".to_string(),
+    );
+    assert!(try_pattern_with_groups(
+        &config,
+        Some(&message),
+        "/tmp/meteocode/${2}/${0}/${1}",
+        Some(&captures),
+        r"^/tmp/meteocode/1000Z/que/CN$"
+    ));
+
+    config.options.insert(
+        "sundew_compat_regex_first_match_is_zero".to_string(),
+        "off".to_string(),
+    );
+    assert!(try_pattern_with_groups(
+        &config,
+        Some(&message),
+        "/tmp/meteocode/${3}/${1}/${2}",
+        Some(&captures),
+        r"^/tmp/meteocode/1000Z/que/CN$"
+    ));
+
+    config.options.insert(
+        "sundew_compat_regex_first_match_is_zero".to_string(),
+        "on".to_string(),
+    );
+    assert!(try_pattern(
+        &config,
+        None,
+        "${PBD}/${%Y%m%d}",
+        r"^/apps/sarra/public_data/[0-9]{8}$"
+    ));
+}
+
+#[test]
+fn test_base_dir_option_parsing() {
+    let mut config = Config::default();
+    config
+        .parse_string("baseDir /tmp/sr3rs-sender-input", "sender.conf")
+        .unwrap();
+    assert_eq!(
+        config.base_dir,
+        Some(PathBuf::from("/tmp/sr3rs-sender-input"))
+    );
+
+    config
+        .parse_string("base_dir /tmp/sr3rs-sender-input-alias", "sender.conf")
+        .unwrap();
+    assert_eq!(
+        config.base_dir,
+        Some(PathBuf::from("/tmp/sr3rs-sender-input-alias"))
+    );
 }
 
 #[test]
