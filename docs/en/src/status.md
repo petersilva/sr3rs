@@ -4,7 +4,7 @@
 Tracking what is going on in the project.
 
 Got to this point by running flow tests:
- * static, flakey, restart, dynamic, multi\_static now all pass.
+ * static, no\_mirror, flakey, restart, dynamic, multi\_static now all pass.
  * ubuntu 24.04 and 26.04
  * on mqtt and amqp 0.91
 
@@ -38,6 +38,10 @@ So this was developed initially mostly with Google Gemini,
  * time interval display format?  sec+usec isn't doing it for me.
  * audits.
    * log rotation?
+ * re-factor. I talked it over with Grok, and I think the sender needs re-factoring.
+   It re-implements subscription client, differently, from the rest of the subscribers.
+   afaict, there is no reason for that, and it contradicts the python design, where sender
+   is a child class from subscribe and uses the consumer/subscriber code untouched.
  * processing of link & rename arguments does not feel right. need review and test suite.
      I think it works just well enough to pass the flow tests, but not really correct.
  * tls\_rigour?
@@ -46,7 +50,7 @@ So this was developed initially mostly with Google Gemini,
  * GUI
     * graphical config methog via right-clicks?
     * right-click Menu over background: New flow, New Connection, New Exchange
-     *
+ * GUI: manage sr3 (python configuration) also.
 
 ## Testing Method
 
