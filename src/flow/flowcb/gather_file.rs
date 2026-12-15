@@ -639,18 +639,10 @@ impl FlowCB for GatherFilePlugin {
               for path in self.input_paths() {
                   if path.exists() {
                       let base_dir = self.longest_base_dir(&path);
-                      if path.is_dir() {
-                          messages.extend(self.walk(&path, &base_dir));
-                      } else {
-                          match self.make_message(&path, &base_dir) {
-                              Ok(msg) => messages.push(msg),
-                              Err(e) => crate::warn!(
-                                  "GatherFile: could not process input path {}: {}",
-                                  path.display(),
-                                  e
-                              ),
-                          }
-                      }
+                      // `walk` also handles a single-file path and queues it
+                      // in `pending_paths` when a check such as fileAgeMin
+                      // temporarily prevents message creation.
+                      messages.extend(self.walk(&path, &base_dir));
                   } else {
                       crate::warn!("GatherFile: input path does not exist: {}", path.display());
                   }
@@ -1009,6 +1001,27 @@ mod tests {
                 "configured-two/two.txt",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn test_initial_scan_queues_too_young_single_file_input() {
+        let temp = tempdir().unwrap();
+        let input_file = temp.path().join("input/young.txt");
+        fs::create_dir_all(input_file.parent().unwrap()).unwrap();
+        fs::write(&input_file, "young").unwrap();
+
+        let mut config = Config::default();
+        config.post_paths = vec![input_file.clone()];
+        config.directory = temp.path().join("output");
+        config.file_age_min = std::time::Duration::from_secs(60);
+
+        let mut plugin = GatherFilePlugin::new(&config);
+        let mut worklist = Worklist::new();
+        plugin.gather(&mut worklist).await.unwrap();
+
+        assert!(worklist.incoming.is_empty());
+        assert_eq!(plugin.pending_paths, vec![input_file]);
+        assert!(plugin.has_pending_retries());
     }
 
     #[tokio::test]
