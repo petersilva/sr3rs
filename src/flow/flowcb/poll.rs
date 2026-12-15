@@ -29,6 +29,21 @@ impl PollPlugin {
         }
     }
 
+    fn remote_paths_to_poll(config: &Config, poll_url_path: &str) -> Vec<PathBuf> {
+        if !config.path.is_empty() {
+            return config.path.clone();
+        }
+
+        if !poll_url_path.is_empty() && poll_url_path != "/" {
+            return vec![PathBuf::from(poll_url_path)];
+        }
+
+        // `directory` is the local output destination, not a remote input
+        // root. In particular, never turn an empty path list and `pollUrl /`
+        // into a recursive scan of the SFTP account's home directory.
+        Vec::new()
+    }
+
     async fn poll_directory_sftp(
         &self,
         sftp: &SftpTransfer,
@@ -168,16 +183,16 @@ impl FlowCB for PollPlugin {
                     "sftp://localhost/".to_string()
                 };
 
-                let path_str = parsed_url.path();
-                let remote_path = if !path_str.is_empty() && path_str != "/" {
-                    PathBuf::from(path_str)
-                } else if !self.config.directory.as_os_str().is_empty() {
-                    self.config.directory.clone()
-                } else {
-                    PathBuf::from("/")
-                };
-                
-                self.poll_directory_sftp(&sftp, &base_url, &remote_path, worklist).await?;
+                let remote_paths = Self::remote_paths_to_poll(&self.config, parsed_url.path());
+                if remote_paths.is_empty() {
+                    crate::warn!(
+                        "POLL SFTP: no remote paths configured for {} (set `path`; `directory` is the local output)",
+                        redact_url(&poll_url_str)
+                    );
+                }
+                for remote_path in remote_paths {
+                    self.poll_directory_sftp(&sftp, &base_url, &remote_path, worklist).await?;
+                }
             }
             scheme => {
                 crate::warn!("POLL: Polling scheme '{}' for {} is not natively implemented yet.", scheme, redact_url(&poll_url_str));
@@ -197,6 +212,34 @@ mod tests {
         let config = Config::default();
         let plugin = PollPlugin::new(&config);
         assert_eq!(plugin.name, "poll");
+    }
+
+    #[test]
+    fn test_poll_uses_configured_remote_paths_not_output_directory() {
+        let mut config = Config::default();
+        config.directory = PathBuf::from("/tmp/local-output");
+        config.path = vec![
+            PathBuf::from("/remote/one"),
+            PathBuf::from("/remote/two"),
+        ];
+
+        assert_eq!(
+            PollPlugin::remote_paths_to_poll(&config, "/"),
+            vec![
+                PathBuf::from("/remote/one"),
+                PathBuf::from("/remote/two"),
+            ]
+        );
+
+        config.path.clear();
+        assert!(
+            PollPlugin::remote_paths_to_poll(&config, "/").is_empty(),
+            "an SFTP root URL must not fall back to the local output directory or remote home"
+        );
+        assert_eq!(
+            PollPlugin::remote_paths_to_poll(&config, "/remote/base"),
+            vec![PathBuf::from("/remote/base")]
+        );
     }
 
     #[test]

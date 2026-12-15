@@ -58,6 +58,24 @@ impl GatherFilePlugin {
         plugin
     }
 
+    /// Roots to scan/watch for input files. `path` is an input option, while
+    /// `directory` is the output location. Keep the directory fallback for
+    /// existing configs that use it as their gather root.
+    fn input_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for path in self.config.post_paths.iter().chain(&self.config.path) {
+            if !paths.contains(path) {
+                paths.push(path.clone());
+            }
+        }
+
+        if paths.is_empty() && self.config.directory != Path::new(".") {
+            paths.push(self.config.directory.clone());
+        }
+
+        paths
+    }
+
     fn get_state_path(&self) -> Option<PathBuf> {
         let configname = self.config.configname.as_deref().unwrap_or("default");
         let dir = crate::config::paths::get_user_cache_dir(self.config.host_dir.as_deref())
@@ -141,6 +159,11 @@ impl GatherFilePlugin {
         let mut longest = PathBuf::from("/");
         let mut candidates = Vec::new();
         for p in &self.config.post_paths {
+            if p.is_dir() {
+                candidates.push(p.clone());
+            }
+        }
+        for p in &self.config.path {
             if p.is_dir() {
                 candidates.push(p.clone());
             }
@@ -345,8 +368,8 @@ impl GatherFilePlugin {
             return Ok(());
         }
 
-        // If sleep <= 0 or directory is not explicitly set (defaulting to "."), don't start a watcher.
-        if self.config.sleep.is_zero() || self.config.directory.as_os_str().is_empty() || self.config.directory == Path::new(".") {
+        let input_paths = self.input_paths();
+        if self.config.sleep.is_zero() || input_paths.is_empty() {
             return Ok(());
         }
 
@@ -500,16 +523,22 @@ impl GatherFilePlugin {
             }
         }, notify::Config::default())?;
 
-        let watch_dir = self.config.directory.clone();
         let mode = if self.config.recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
-        
-        if watch_dir.exists() {
-            watcher.watch(&watch_dir, mode)?;
-            crate::info!("GatherFile: kernel-level watcher active on {}", watch_dir.display());
+
+        let mut watched_any = false;
+        for path in input_paths {
+            if path.exists() {
+                watcher.watch(&path, mode)?;
+                crate::info!("GatherFile: kernel-level watcher active on {}", path.display());
+                watched_any = true;
+            } else {
+                crate::warn!("GatherFile: input path {} does not exist, cannot watch it.", path.display());
+            }
+        }
+
+        if watched_any {
             self.watcher = Some(watcher);
             self.rx = Some(rx);
-        } else {
-            crate::warn!("GatherFile: directory {} does not exist, cannot start watcher.", watch_dir.display());
         }
 
         Ok(())
@@ -533,9 +562,12 @@ impl FlowCB for GatherFilePlugin {
         self.initial_scan_done = false;
         self.load_inode_map();
 
-        let watch_dir = self.config.directory.clone();
-        if !self.config.sleep.is_zero() && self.config.post_paths.is_empty() && watch_dir.exists() && watch_dir != Path::new(".") {
-            self.walk_priming(&watch_dir, &watch_dir);
+        if !self.config.sleep.is_zero() {
+            for path in self.input_paths() {
+                if path.is_dir() {
+                    self.walk_priming(&path, &path);
+                }
+            }
         }
 
         if !self.config.sleep.is_zero() {
@@ -604,28 +636,25 @@ impl FlowCB for GatherFilePlugin {
         if !self.initial_scan_done {
              let mut messages = Vec::new();
              
-             if !self.config.post_paths.is_empty() {
-                 let post_paths = self.config.post_paths.clone();
-                 for path_str in &post_paths {
-                     let p = Path::new(path_str);
-                     if p.exists() {
-                        let base_dir = self.longest_base_dir(p);
-                        let mut walked = self.walk(p, &base_dir);
-                        messages.append(&mut walked);
-                     } else {
-                        crate::warn!("GatherFile: CLI path does not exist: {}", path_str.to_str().unwrap() );
-                     }
-                 }
-             } else if !self.config.directory.as_os_str().is_empty() && self.config.directory != Path::new(".") {
-                 let watch_dir = self.config.directory.clone();
-                 if watch_dir.exists() {
-                     // Same base as every other call site: `walk` derives `rel_path`
-                     // by stripping `base_dir`, so passing `watch_dir` here made the
-                     // initial scan produce a different spelling than the watcher.
-                     let base_dir = self.longest_base_dir(&watch_dir);
-                     messages = self.walk(&watch_dir, &base_dir);
-                 }
-             }
+              for path in self.input_paths() {
+                  if path.exists() {
+                      let base_dir = self.longest_base_dir(&path);
+                      if path.is_dir() {
+                          messages.extend(self.walk(&path, &base_dir));
+                      } else {
+                          match self.make_message(&path, &base_dir) {
+                              Ok(msg) => messages.push(msg),
+                              Err(e) => crate::warn!(
+                                  "GatherFile: could not process input path {}: {}",
+                                  path.display(),
+                                  e
+                              ),
+                          }
+                      }
+                  } else {
+                      crate::warn!("GatherFile: input path does not exist: {}", path.display());
+                  }
+              }
 
              if self.config.sleep > std::time::Duration::ZERO && !self.config.post_on_start && self.config.post_paths.is_empty() {
                  crate::info!("GatherFile: initial scan done, ignoring {} existing files in daemon mode (post_on_start is False)", messages.len());
@@ -924,6 +953,61 @@ mod tests {
             scanned, via_longest_base_dir,
             "initial scan gave rel_path {:?}, longest_base_dir gave {:?}",
             scanned, via_longest_base_dir
+        );
+    }
+
+    #[tokio::test]
+    async fn test_configured_path_roots_are_scanned_separately_from_directory() {
+        let temp = tempdir().unwrap();
+        let base_dir = temp.path();
+        let path_one = base_dir.join("configured-one");
+        let path_two = base_dir.join("configured-two");
+        let cli_path = base_dir.join("cli-path");
+        let output_dir = base_dir.join("output");
+
+        fs::create_dir_all(&path_one).unwrap();
+        fs::create_dir_all(&path_two).unwrap();
+        fs::create_dir_all(&cli_path).unwrap();
+        fs::create_dir_all(&output_dir).unwrap();
+        fs::write(path_one.join("one.txt"), "one").unwrap();
+        fs::write(path_two.join("two.txt"), "two").unwrap();
+        fs::write(cli_path.join("cli.txt"), "cli").unwrap();
+        fs::write(output_dir.join("must-not-be-posted.txt"), "output").unwrap();
+
+        let mut config = Config::default();
+        config.component = "watch".to_string();
+        config.path = vec![path_one.clone(), path_two.clone()];
+        config.post_paths = vec![cli_path.clone()];
+        config.directory = output_dir.clone();
+        config.post_base_dir = Some(base_dir.to_path_buf());
+        config.sleep = std::time::Duration::from_secs(60);
+        config.post_on_start = true;
+
+        let mut plugin = GatherFilePlugin::new(&config);
+        assert_eq!(
+            plugin.input_paths(),
+            vec![cli_path.clone(), path_one, path_two]
+        );
+        plugin.setup_watcher().unwrap();
+        assert!(plugin.watcher.is_some(), "all configured input roots should be watchable");
+
+        let mut worklist = Worklist::new();
+        plugin.gather(&mut worklist).await.unwrap();
+
+        let mut file_paths: Vec<String> = worklist
+            .incoming
+            .iter()
+            .filter(|message| !message.file_operation.contains_key("directory"))
+            .map(|message| message.rel_path.clone())
+            .collect();
+        file_paths.sort();
+        assert_eq!(
+            file_paths,
+            vec![
+                "cli-path/cli.txt",
+                "configured-one/one.txt",
+                "configured-two/two.txt",
+            ]
         );
     }
 

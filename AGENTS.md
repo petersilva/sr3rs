@@ -32,6 +32,23 @@ the Python plugin wrapper against newer interpreters.
 Most modules are `#[cfg(not(target_arch = "wasm32"))]`. Only `message`, `postformat`, `identity`,
 `filemetadata`, and `ui` build for wasm.
 
+## GUI-only change boundary
+
+When a request is for GUI/UI work, assume it is presentation-only unless the user explicitly
+authorizes runtime behavior changes.
+
+- Keep GUI changes in `src/ui.rs`, `src/bin/sr3rs_ui.rs`, `src/bin/sr3rs_webui.rs`, UI-specific tests,
+  and UI-only dependencies/documentation as needed.
+- Treat config parsing/defaults/finalization and flow, message, broker, transfer, and CLI behavior as
+  read-only during GUI work. In particular, do not change the runtime meaning of config options such
+  as `path` or `directory` just to expose them in the UI.
+- Build UI-facing, read-only snapshots/adapters from the runtime model instead of reshaping the
+  runtime model to suit the UI.
+- If a UI feature appears to require a change outside that boundary, stop and explain the dependency;
+  ask the user for approval before editing core behavior.
+- Before finishing, inspect the changed-file list and confirm the diff stayed within the approved UI
+  scope. Do not silently include unrelated runtime changes.
+
 ## Conventions
 
 - Config option names stay camelCase to remain compatible with Python; Rust identifiers are snake_case.
