@@ -47,6 +47,10 @@ So this was developed initially mostly with Google Gemini,
  * find out if rmdir events work.
  * mqtt support in progress. 
     * pass the multi-static. have not tried all tests with mqtt.
+ * GUI
+    * graphical config methog via right-clicks?
+    * right-click Menu over background: New flow, New Connection, New Exchange
+     *
 
 ## Testing Method
 
@@ -136,6 +140,13 @@ will override the presence of the rust implementation and run sr3
 
 Elements already addressed in the current implementation.
 
+ * GUI add show button to see resolved configuration.
+ * GUI auto layout with barycenter method for much prettier start point.
+ * GUI group selection.
+ * GUI add exchanges as rhomboids.
+ * GUI add storage cylinders with vectors.
+ * GUI add external brokers as circles. 
+ * GUI add ssh remote configuration management.
  * github actions to run flow tests with both amqp and mqtt.
  * confirmed that amqp connections broken are recovered.
  * confirmed disk retry works (basically.)

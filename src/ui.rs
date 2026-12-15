@@ -11,7 +11,7 @@ const SHOW_STORAGE_POSITION_KEY: &str = "__sr3rs_ui_show_storage";
 const GRAPH_VIEW_OFFSET_KEY: &str = "__sr3rs_ui_graph_view_offset";
 const GRAPH_VIEW_ZOOM_KEY: &str = "__sr3rs_ui_graph_view_zoom";
 const HIERARCHICAL_LAYOUT_VERSION_KEY: &str = "__sr3rs_ui_hierarchical_layout_version";
-const HIERARCHICAL_LAYOUT_VERSION: f32 = 4.0;
+const HIERARCHICAL_LAYOUT_VERSION: f32 = 5.0;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ConfigInfo {
@@ -26,6 +26,12 @@ pub struct ConfigInfo {
     pub broker_id: Option<String>,
     #[serde(default)]
     pub post_broker_id: Option<String>,
+    /// Hosts configured as the admin and/or feeder broker for this configuration.
+    #[serde(default)]
+    pub reference_broker_hosts: Vec<String>,
+    /// The resolved `topicPrefix` used by the configuration's `broker`.
+    #[serde(default)]
+    pub broker_topic_prefix: String,
     #[serde(default)]
     pub post_base_url: Option<String>,
     /// Local output directory configured with `directory`.
@@ -70,10 +76,17 @@ pub struct Edge {
 pub enum GraphEndpoint {
     Config(usize),
     Exchange(usize),
+    Broker(usize),
 }
 
 pub struct ExchangeNode {
     pub name: String,
+    pub pos: egui::Pos2,
+    pub external_broker: bool,
+}
+
+pub struct BrokerNode {
+    pub host: String,
     pub pos: egui::Pos2,
 }
 
@@ -160,6 +173,14 @@ fn config_info_from_config(
         file_path: config_file.to_string(),
         broker_id: config.broker.as_ref().map(broker_identity),
         post_broker_id: config.post_broker.as_ref().map(broker_identity),
+        reference_broker_hosts: config
+            .admin
+            .iter()
+            .chain(config.feeder.iter())
+            .filter_map(|broker| broker.url.host_str())
+            .map(str::to_ascii_lowercase)
+            .collect(),
+        broker_topic_prefix: config.topic_prefix.join("."),
         post_base_url: config.post_base_url.clone(),
         directory: config
             .directory_configured
@@ -973,11 +994,13 @@ fn config_window_key(file_path: &str, mode: ConfigWindowMode) -> String {
 pub struct MyApp {
     pub nodes: Vec<Node>,
     pub exchange_nodes: Vec<ExchangeNode>,
+    pub broker_nodes: Vec<BrokerNode>,
     pub edges: Vec<Edge>,
     pub storage_nodes: Vec<StorageNode>,
     pub show_storage: bool,
     pub selected_configs: HashSet<String>,
     pub selected_exchanges: HashSet<String>,
+    pub selected_brokers: HashSet<String>,
     pub selected_storage: HashSet<String>,
     pub selection_start: Option<egui::Pos2>,
     pub selection_rect: Option<egui::Rect>,
@@ -1008,11 +1031,13 @@ impl MyApp {
         Self {
             nodes: Vec::new(),
             exchange_nodes: Vec::new(),
+            broker_nodes: Vec::new(),
             edges: Vec::new(),
             storage_nodes: Vec::new(),
             show_storage: true,
             selected_configs: HashSet::new(),
             selected_exchanges: HashSet::new(),
+            selected_brokers: HashSet::new(),
             selected_storage: HashSet::new(),
             selection_start: None,
             selection_rect: None,
@@ -1036,11 +1061,13 @@ impl MyApp {
         Self {
             nodes: Vec::new(),
             exchange_nodes: Vec::new(),
+            broker_nodes: Vec::new(),
             edges: Vec::new(),
             storage_nodes: Vec::new(),
             show_storage: true,
             selected_configs: HashSet::new(),
             selected_exchanges: HashSet::new(),
+            selected_brokers: HashSet::new(),
             selected_storage: HashSet::new(),
             selection_start: None,
             selection_rect: None,
@@ -1204,10 +1231,12 @@ impl MyApp {
     ) {
         self.nodes.clear();
         self.exchange_nodes.clear();
+        self.broker_nodes.clear();
         self.edges.clear();
         self.storage_nodes.clear();
         self.selected_configs.clear();
         self.selected_exchanges.clear();
+        self.selected_brokers.clear();
         self.selected_storage.clear();
         self.selection_start = None;
         self.selection_rect = None;
@@ -1227,6 +1256,8 @@ impl MyApp {
             }
         }
         let mut exchange_to_idx: HashMap<String, usize> = HashMap::new();
+        let mut broker_to_idx: HashMap<String, usize> = HashMap::new();
+        let mut external_broker_edges: HashSet<(usize, usize, String, bool)> = HashSet::new();
         let mut path_to_storage: HashMap<String, usize> = HashMap::new();
 
         for info in &config_infos {
@@ -1248,6 +1279,7 @@ impl MyApp {
                     self.exchange_nodes.push(ExchangeNode {
                         name: exchange.clone(),
                         pos,
+                        external_broker: false,
                     });
                     exchange_to_idx.insert(exchange.clone(), idx);
                 }
@@ -1341,6 +1373,80 @@ impl MyApp {
                     });
                 }
             }
+            for (broker_id, outgoing, exchange_links) in [
+                (
+                    node.info.broker_id.as_deref(),
+                    false,
+                    &node.info.subscription_links,
+                ),
+                (
+                    node.info.post_broker_id.as_deref(),
+                    true,
+                    &node.info.publisher_links,
+                ),
+            ] {
+                let Some(host) = broker_id.and_then(broker_host_identity) else {
+                    continue;
+                };
+                if node.info.reference_broker_hosts.is_empty()
+                    || node
+                        .info
+                        .reference_broker_hosts
+                        .iter()
+                        .any(|reference_host| reference_host.eq_ignore_ascii_case(&host))
+                {
+                    continue;
+                }
+
+                let broker_idx = *broker_to_idx.entry(host.clone()).or_insert_with(|| {
+                    let idx = self.broker_nodes.len();
+                    let pos = positions
+                        .get(&format!("broker:{}", host))
+                        .map(|&(x, y)| egui::pos2(x, y))
+                        .unwrap_or(egui::Pos2::ZERO);
+                    self.broker_nodes.push(BrokerNode {
+                        host: host.clone(),
+                        pos,
+                    });
+                    idx
+                });
+                for exchange_link in exchange_links {
+                    let Some(&exchange_idx) = exchange_to_idx.get(&exchange_link.exchange) else {
+                        continue;
+                    };
+                    let label = if outgoing {
+                        exchange_link.topic.clone()
+                    } else {
+                        node.info.broker_topic_prefix.clone()
+                    };
+                    if !external_broker_edges.insert((
+                        broker_idx,
+                        exchange_idx,
+                        label.clone(),
+                        outgoing,
+                    )) {
+                        continue;
+                    }
+                    self.exchange_nodes[exchange_idx].external_broker = true;
+                    let (start, end) = if outgoing {
+                        (
+                            GraphEndpoint::Exchange(exchange_idx),
+                            GraphEndpoint::Broker(broker_idx),
+                        )
+                    } else {
+                        (
+                            GraphEndpoint::Broker(broker_idx),
+                            GraphEndpoint::Exchange(exchange_idx),
+                        )
+                    };
+                    self.edges.push(Edge {
+                        start,
+                        end,
+                        exchange: exchange_link.exchange.clone(),
+                        label,
+                    });
+                }
+            }
         }
 
         infer_broker_storage_reads(&self.nodes, &self.edges, &mut self.storage_nodes);
@@ -1377,6 +1483,7 @@ impl MyApp {
         let layout_changed = apply_hierarchical_layout(
             &mut self.nodes,
             &mut self.exchange_nodes,
+            &mut self.broker_nodes,
             &mut self.storage_nodes,
             &self.edges,
             &positions,
@@ -1548,9 +1655,15 @@ fn estimated_exchange_node_size(name: &str) -> egui::Vec2 {
     egui::vec2((name.chars().count() as f32 * 7.0 + 28.0).max(68.0), 50.0)
 }
 
+fn estimated_broker_node_size(host: &str) -> egui::Vec2 {
+    let diameter = (host.chars().count() as f32 * 6.0 + 24.0).clamp(72.0, 124.0);
+    egui::vec2(diameter, diameter)
+}
+
 fn apply_hierarchical_layout(
     nodes: &mut [Node],
     exchange_nodes: &mut [ExchangeNode],
+    broker_nodes: &mut [BrokerNode],
     storage_nodes: &mut [StorageNode],
     edges: &[Edge],
     positions: &HashMap<String, (f32, f32)>,
@@ -1558,7 +1671,8 @@ fn apply_hierarchical_layout(
 ) -> bool {
     let node_count = nodes.len();
     let exchange_offset = node_count;
-    let storage_offset = node_count + exchange_nodes.len();
+    let broker_offset = exchange_offset + exchange_nodes.len();
+    let storage_offset = broker_offset + broker_nodes.len();
     let vertex_count = storage_offset + storage_nodes.len();
     if vertex_count == 0 {
         return false;
@@ -1567,8 +1681,8 @@ fn apply_hierarchical_layout(
     let mut directed_edges = Vec::new();
     for edge in edges {
         directed_edges.push((
-            graph_endpoint_index(edge.start, exchange_offset),
-            graph_endpoint_index(edge.end, exchange_offset),
+            graph_endpoint_index(edge.start, exchange_offset, broker_offset),
+            graph_endpoint_index(edge.end, exchange_offset, broker_offset),
         ));
     }
     for (storage_idx_offset, storage) in storage_nodes.iter().enumerate() {
@@ -1596,6 +1710,11 @@ fn apply_hierarchical_layout(
             exchange_nodes
                 .iter()
                 .map(|exchange| estimated_exchange_node_size(&exchange.name)),
+        )
+        .chain(
+            broker_nodes
+                .iter()
+                .map(|broker| estimated_broker_node_size(&broker.host)),
         )
         .chain(std::iter::repeat(egui::vec2(140.0, 64.0)).take(storage_nodes.len()))
         .collect();
@@ -1628,6 +1747,11 @@ fn apply_hierarchical_layout(
                 .map(|exchange| positions.contains_key(&format!("exchange:{}", exchange.name))),
         )
         .chain(
+            broker_nodes
+                .iter()
+                .map(|broker| positions.contains_key(&format!("broker:{}", broker.host))),
+        )
+        .chain(
             storage_nodes
                 .iter()
                 .map(|storage| positions.contains_key(&format!("storage:{}", storage.path))),
@@ -1638,7 +1762,7 @@ fn apply_hierarchical_layout(
         .filter(|&idx| saved[idx] && !force)
         .map(|idx| {
             egui::Rect::from_center_size(
-                current_vertex_position(idx, nodes, exchange_nodes, storage_nodes),
+                current_vertex_position(idx, nodes, exchange_nodes, broker_nodes, storage_nodes),
                 sizes[idx],
             )
         })
@@ -1659,7 +1783,14 @@ fn apply_hierarchical_layout(
                 center.x += shift;
                 bounds = egui::Rect::from_center_size(center, sizes[idx]);
             }
-            set_vertex_position(idx, center, nodes, exchange_nodes, storage_nodes);
+            set_vertex_position(
+                idx,
+                center,
+                nodes,
+                exchange_nodes,
+                broker_nodes,
+                storage_nodes,
+            );
             occupied.push(bounds);
             changed = true;
         }
@@ -1761,14 +1892,17 @@ fn current_vertex_position(
     index: usize,
     nodes: &[Node],
     exchange_nodes: &[ExchangeNode],
+    broker_nodes: &[BrokerNode],
     storage_nodes: &[StorageNode],
 ) -> egui::Pos2 {
     if index < nodes.len() {
         nodes[index].pos
     } else if index < nodes.len() + exchange_nodes.len() {
         exchange_nodes[index - nodes.len()].pos
+    } else if index < nodes.len() + exchange_nodes.len() + broker_nodes.len() {
+        broker_nodes[index - nodes.len() - exchange_nodes.len()].pos
     } else {
-        storage_nodes[index - nodes.len() - exchange_nodes.len()].pos
+        storage_nodes[index - nodes.len() - exchange_nodes.len() - broker_nodes.len()].pos
     }
 }
 
@@ -1777,21 +1911,30 @@ fn set_vertex_position(
     position: egui::Pos2,
     nodes: &mut [Node],
     exchange_nodes: &mut [ExchangeNode],
+    broker_nodes: &mut [BrokerNode],
     storage_nodes: &mut [StorageNode],
 ) {
     if index < nodes.len() {
         nodes[index].pos = position;
     } else if index < nodes.len() + exchange_nodes.len() {
         exchange_nodes[index - nodes.len()].pos = position;
+    } else if index < nodes.len() + exchange_nodes.len() + broker_nodes.len() {
+        broker_nodes[index - nodes.len() - exchange_nodes.len()].pos = position;
     } else {
-        storage_nodes[index - nodes.len() - exchange_nodes.len()].pos = position;
+        storage_nodes[index - nodes.len() - exchange_nodes.len() - broker_nodes.len()].pos =
+            position;
     }
 }
 
-fn graph_endpoint_index(endpoint: GraphEndpoint, exchange_offset: usize) -> usize {
+fn graph_endpoint_index(
+    endpoint: GraphEndpoint,
+    exchange_offset: usize,
+    broker_offset: usize,
+) -> usize {
     match endpoint {
         GraphEndpoint::Config(index) => index,
         GraphEndpoint::Exchange(index) => exchange_offset + index,
+        GraphEndpoint::Broker(index) => broker_offset + index,
     }
 }
 
@@ -1799,10 +1942,12 @@ fn graph_endpoint_position(
     endpoint: GraphEndpoint,
     nodes: &[Node],
     exchange_nodes: &[ExchangeNode],
+    broker_nodes: &[BrokerNode],
 ) -> egui::Pos2 {
     match endpoint {
         GraphEndpoint::Config(index) => nodes[index].pos,
         GraphEndpoint::Exchange(index) => exchange_nodes[index].pos,
+        GraphEndpoint::Broker(index) => broker_nodes[index].pos,
     }
 }
 
@@ -2048,12 +2193,28 @@ fn broker_identity(broker: &crate::broker::Broker) -> String {
         .host_str()
         .unwrap_or_default()
         .to_ascii_lowercase();
+    let host = if host.contains(':') {
+        format!("[{}]", host)
+    } else {
+        host
+    };
     let port = broker
         .url
         .port_or_known_default()
         .map(|port| port.to_string())
         .unwrap_or_default();
     format!("{}://{}:{}/{}", scheme, host, port, broker.vhost)
+}
+
+fn broker_host_identity(identity: &str) -> Option<String> {
+    url::Url::parse(identity)
+        .ok()?
+        .host_str()
+        .map(str::to_ascii_lowercase)
+}
+
+fn external_broker_color() -> egui::Color32 {
+    egui::Color32::from_rgb(170, 205, 215)
 }
 
 fn draw_storage_link(
@@ -2218,6 +2379,7 @@ impl eframe::App for MyApp {
         if ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary)) {
             self.selected_configs.clear();
             self.selected_exchanges.clear();
+            self.selected_brokers.clear();
             self.selected_storage.clear();
             self.selection_start = None;
             self.selection_rect = None;
@@ -2247,6 +2409,7 @@ impl eframe::App for MyApp {
                     apply_hierarchical_layout(
                         &mut self.nodes,
                         &mut self.exchange_nodes,
+                        &mut self.broker_nodes,
                         &mut self.storage_nodes,
                         &self.edges,
                         &HashMap::new(),
@@ -2328,11 +2491,13 @@ impl eframe::App for MyApp {
                     edge.start,
                     &self.nodes,
                     &self.exchange_nodes,
+                    &self.broker_nodes,
                 ));
                 let end = to_screen(graph_endpoint_position(
                     edge.end,
                     &self.nodes,
                     &self.exchange_nodes,
+                    &self.broker_nodes,
                 ));
                 painter.line_segment(
                     [start, end],
@@ -2384,6 +2549,7 @@ impl eframe::App for MyApp {
             // Draw nodes
             let mut config_rects = Vec::new();
             let mut exchange_rects = Vec::new();
+            let mut broker_rects = Vec::new();
             let mut storage_rects = Vec::new();
             for node in &mut self.nodes {
                 let screen_pos = to_screen(node.pos);
@@ -2583,12 +2749,18 @@ impl eframe::App for MyApp {
                     egui::Stroke::new(3.0 * self.zoom, egui::Color32::from_rgb(255, 190, 40))
                 } else if response.hovered() {
                     egui::Stroke::new(2.0 * self.zoom, egui::Color32::WHITE)
+                } else if exchange.external_broker {
+                    egui::Stroke::new(1.5 * self.zoom, egui::Color32::from_rgb(50, 90, 110))
                 } else {
                     egui::Stroke::new(1.5 * self.zoom, egui::Color32::from_rgb(115, 95, 155))
                 };
                 painter.add(egui::Shape::convex_polygon(
                     points,
-                    egui::Color32::from_rgb(190, 165, 225),
+                    if exchange.external_broker {
+                        external_broker_color()
+                    } else {
+                        egui::Color32::from_rgb(190, 165, 225)
+                    },
                     outline,
                 ));
                 painter.text(
@@ -2601,6 +2773,58 @@ impl eframe::App for MyApp {
                 if response.hovered() {
                     egui::show_tooltip(ctx, response.id.with("exchange_name"), |ui| {
                         ui.label(format!("Exchange: {}", exchange.name));
+                    });
+                }
+            }
+
+            for broker in &mut self.broker_nodes {
+                let screen_pos = to_screen(broker.pos);
+                let size = estimated_broker_node_size(&broker.host) * self.zoom;
+                let rect = egui::Rect::from_center_size(screen_pos, size);
+                broker_rects.push((broker.host.clone(), rect));
+                let response = ui.interact(
+                    rect,
+                    ui.id().with(("broker", &broker.host)),
+                    egui::Sense::click_and_drag(),
+                );
+                if response.drag_started() {
+                    self.group_drag_active = self.selected_brokers.contains(&broker.host);
+                }
+                if response.dragged() {
+                    let delta = response.drag_delta() / self.zoom;
+                    if self.group_drag_active {
+                        group_drag_delta.get_or_insert(delta);
+                    } else {
+                        broker.pos += delta;
+                    }
+                }
+                if response.drag_stopped() {
+                    save_layout = true;
+                    group_drag_finished |= self.group_drag_active;
+                }
+
+                let is_selected = self.selected_brokers.contains(&broker.host);
+                let outline = if is_selected {
+                    egui::Stroke::new(3.0 * self.zoom, egui::Color32::from_rgb(255, 190, 40))
+                } else if response.hovered() {
+                    egui::Stroke::new(2.0 * self.zoom, egui::Color32::WHITE)
+                } else {
+                    egui::Stroke::new(1.5 * self.zoom, egui::Color32::from_rgb(50, 90, 110))
+                };
+                let radius = size.x / 2.0;
+                painter.circle_filled(screen_pos, radius, external_broker_color());
+                painter.circle_stroke(screen_pos, radius, outline);
+                painter.text(
+                    screen_pos,
+                    egui::Align2::CENTER_CENTER,
+                    &broker.host,
+                    egui::FontId::proportional(9.0 * self.zoom),
+                    egui::Color32::BLACK,
+                );
+                if response.hovered() {
+                    egui::show_tooltip(ctx, response.id.with("broker_host"), |ui| {
+                        ui.label(format!("Broker host: {}", broker.host));
+                        ui.label("Different from the configured admin/feeder broker host");
                     });
                 }
             }
@@ -2743,6 +2967,11 @@ impl eframe::App for MyApp {
                         .filter(|(_, rect)| selection.contains(rect.center()))
                         .map(|(key, _)| key.clone())
                         .collect();
+                    self.selected_brokers = broker_rects
+                        .iter()
+                        .filter(|(_, rect)| selection.contains(rect.center()))
+                        .map(|(key, _)| key.clone())
+                        .collect();
                     self.selected_storage = storage_rects
                         .iter()
                         .filter(|(_, rect)| selection.contains(rect.center()))
@@ -2772,11 +3001,13 @@ impl eframe::App for MyApp {
                     edge.start,
                     &self.nodes,
                     &self.exchange_nodes,
+                    &self.broker_nodes,
                 ));
                 let end = to_screen(graph_endpoint_position(
                     edge.end,
                     &self.nodes,
                     &self.exchange_nodes,
+                    &self.broker_nodes,
                 ));
                 if start != end {
                     let dir = (end - start).normalized();
@@ -2814,6 +3045,11 @@ impl eframe::App for MyApp {
                     exchange.pos += delta;
                 }
             }
+            for broker in &mut self.broker_nodes {
+                if self.selected_brokers.contains(&broker.host) {
+                    broker.pos += delta;
+                }
+            }
         }
         if group_drag_finished {
             self.group_drag_active = false;
@@ -2833,6 +3069,12 @@ impl eframe::App for MyApp {
                 positions.insert(
                     format!("exchange:{}", exchange.name),
                     (exchange.pos.x, exchange.pos.y),
+                );
+            }
+            for broker in &self.broker_nodes {
+                positions.insert(
+                    format!("broker:{}", broker.host),
+                    (broker.pos.x, broker.pos.y),
                 );
             }
             for storage in &self.storage_nodes {
@@ -3148,6 +3390,8 @@ mod tests {
             file_path: format!("/tmp/{}.conf", name),
             broker_id: broker_id.map(str::to_string),
             post_broker_id: post_broker_id.map(str::to_string),
+            reference_broker_hosts: Vec::new(),
+            broker_topic_prefix: String::new(),
             post_base_url: None,
             directory: directory.map(str::to_string),
             paths: Vec::new(),
@@ -3179,6 +3423,8 @@ mod tests {
                 file_path: "/tmp/test.conf".to_string(),
                 broker_id: None,
                 post_broker_id: None,
+                reference_broker_hosts: Vec::new(),
+                broker_topic_prefix: String::new(),
                 post_base_url: None,
                 directory: Some("/tmp/data".to_string()),
                 paths: Vec::new(),
@@ -3231,6 +3477,8 @@ mod tests {
             file_path: "/tmp/n1.conf".to_string(),
             broker_id: None,
             post_broker_id: None,
+            reference_broker_hosts: Vec::new(),
+            broker_topic_prefix: String::new(),
             post_base_url: None,
             directory: Some("/tmp/data".to_string()),
             paths: Vec::new(),
@@ -3277,6 +3525,8 @@ mod tests {
             file_path: format!("/tmp/{}.conf", name),
             broker_id: None,
             post_broker_id: None,
+            reference_broker_hosts: Vec::new(),
+            broker_topic_prefix: String::new(),
             post_base_url: None,
             directory: None,
             paths: Vec::new(),
@@ -3337,6 +3587,101 @@ mod tests {
     }
 
     #[test]
+    fn foreign_broker_hosts_get_shared_circular_nodes_with_directed_edges() {
+        let mut regular_broker = graph_config(
+            "regular",
+            "subscribe",
+            None,
+            Some("input"),
+            None,
+            None,
+            None,
+            None,
+        );
+        regular_broker.broker_id = Some("amqp://outside-broker:5672/vhost".to_string());
+        regular_broker.reference_broker_hosts = vec!["localhost".to_string()];
+        regular_broker.broker_topic_prefix = "v03.incoming".to_string();
+
+        let mut duplicate_regular_link = graph_config(
+            "regular_duplicate",
+            "subscribe",
+            None,
+            Some("input"),
+            None,
+            None,
+            None,
+            None,
+        );
+        duplicate_regular_link.broker_id = Some("amqps://outside-broker:5671/vhost".to_string());
+        duplicate_regular_link.reference_broker_hosts = vec!["localhost".to_string()];
+        duplicate_regular_link.broker_topic_prefix = "v03.incoming".to_string();
+
+        let mut post_broker =
+            graph_config("post", "post", Some("output"), None, None, None, None, None);
+        post_broker.post_broker_id = Some("amqps://outside-broker:5671/vhost".to_string());
+        post_broker.reference_broker_hosts = vec!["LOCALHOST".to_string()];
+
+        let mut local_broker = graph_config(
+            "local",
+            "subscribe",
+            None,
+            Some("local"),
+            None,
+            None,
+            None,
+            None,
+        );
+        local_broker.broker_id = Some("amqps://localhost:5671/vhost".to_string());
+        local_broker.reference_broker_hosts = vec!["localhost".to_string()];
+
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        app.build_graph(
+            vec![
+                regular_broker,
+                duplicate_regular_link,
+                post_broker,
+                local_broker,
+            ],
+            HashMap::new(),
+        );
+
+        assert_eq!(app.broker_nodes.len(), 1);
+        assert_eq!(app.broker_nodes[0].host, "outside-broker");
+        assert_eq!(
+            app.edges
+                .iter()
+                .filter(|edge| {
+                    edge.start == GraphEndpoint::Broker(0)
+                        && edge.end == GraphEndpoint::Exchange(0)
+                        && edge.label == "v03.incoming"
+                })
+                .count(),
+            1
+        );
+        assert!(app.edges.iter().any(|edge| {
+            edge.start == GraphEndpoint::Exchange(1)
+                && edge.end == GraphEndpoint::Broker(0)
+                && edge.label == "v03.post"
+        }));
+        assert!(app.edges.iter().any(|edge| {
+            edge.start == GraphEndpoint::Exchange(0) && edge.end == GraphEndpoint::Config(0)
+        }));
+        assert!(app.edges.iter().any(|edge| {
+            edge.start == GraphEndpoint::Config(2) && edge.end == GraphEndpoint::Exchange(1)
+        }));
+        assert!(app.exchange_nodes[0].external_broker);
+        assert!(app.exchange_nodes[1].external_broker);
+        assert!(!app.exchange_nodes[2].external_broker);
+        assert!(app.edges.iter().all(|edge| {
+            !matches!(
+                (edge.start, edge.end),
+                (GraphEndpoint::Broker(_), GraphEndpoint::Config(_))
+                    | (GraphEndpoint::Config(_), GraphEndpoint::Broker(_))
+            )
+        }));
+    }
+
+    #[test]
     fn config_graph_links_come_from_resolved_publishers_and_bindings() {
         let mut config = crate::Config::new();
         config.apply_component_defaults("subscribe");
@@ -3368,6 +3713,9 @@ mod tests {
             .parse_string("post_topicPrefix v03.alert", "resolved.conf")
             .unwrap();
         config.finalize().unwrap();
+        config.admin = Some(crate::broker::Broker::parse("amqp://admin@admin.example/").unwrap());
+        config.feeder =
+            Some(crate::broker::Broker::parse("amqp://feeder@feeder.example/").unwrap());
 
         let info = config_info_from_config(
             &config,
@@ -3396,6 +3744,11 @@ mod tests {
                 topic: "v03.alert".to_string(),
             }]
         );
+        assert_eq!(info.broker_topic_prefix, "v03");
+        assert_eq!(
+            info.reference_broker_hosts,
+            vec!["admin.example".to_string(), "feeder.example".to_string()]
+        );
     }
 
     #[test]
@@ -3410,6 +3763,8 @@ mod tests {
                 file_path: format!("/tmp/config_{}.conf", index),
                 broker_id: None,
                 post_broker_id: None,
+                reference_broker_hosts: Vec::new(),
+                broker_topic_prefix: String::new(),
                 post_base_url: None,
                 directory: Some(format!("/tmp/data/{}", index)),
                 paths: Vec::new(),
@@ -3489,6 +3844,8 @@ mod tests {
             file_path: format!("/tmp/{}.conf", name),
             broker_id: None,
             post_broker_id: None,
+            reference_broker_hosts: Vec::new(),
+            broker_topic_prefix: String::new(),
             post_base_url: None,
             directory: directory.map(str::to_string),
             paths: paths.into_iter().map(str::to_string).collect(),
@@ -3532,6 +3889,8 @@ mod tests {
             file_path: "/tmp/writer.conf".to_string(),
             broker_id: None,
             post_broker_id: Some("amqp://broker:5672/vhost".to_string()),
+            reference_broker_hosts: Vec::new(),
+            broker_topic_prefix: String::new(),
             post_base_url: Some("https://cdn.example/data/".to_string()),
             directory: Some("/tmp/shared-data".to_string()),
             paths: Vec::new(),
@@ -3552,6 +3911,8 @@ mod tests {
             file_path: "/tmp/reader.conf".to_string(),
             broker_id: Some("amqp://broker:5672/vhost".to_string()),
             post_broker_id: None,
+            reference_broker_hosts: Vec::new(),
+            broker_topic_prefix: String::new(),
             post_base_url: None,
             directory: None,
             paths: Vec::new(),
@@ -3586,6 +3947,8 @@ mod tests {
             file_path: "/tmp/cpost_writer.conf".to_string(),
             broker_id: None,
             post_broker_id: Some("amqp://broker:5672/vhost".to_string()),
+            reference_broker_hosts: Vec::new(),
+            broker_topic_prefix: String::new(),
             post_base_url: Some("http://localhost:8090/published/".to_string()),
             directory: None,
             paths: Vec::new(),
@@ -3606,6 +3969,8 @@ mod tests {
             file_path: "/tmp/consumer.conf".to_string(),
             broker_id: Some("amqp://broker:5672/vhost".to_string()),
             post_broker_id: None,
+            reference_broker_hosts: Vec::new(),
+            broker_topic_prefix: String::new(),
             post_base_url: None,
             directory: None,
             paths: Vec::new(),
@@ -3774,6 +4139,8 @@ mod tests {
                 file_path: "/tmp/transformer.conf".to_string(),
                 broker_id: None,
                 post_broker_id: None,
+                reference_broker_hosts: Vec::new(),
+                broker_topic_prefix: String::new(),
                 post_base_url: None,
                 directory: None,
                 paths: vec!["/tmp/input/before".to_string()],
@@ -3808,6 +4175,8 @@ mod tests {
             file_path: format!("/tmp/{}.conf", name),
             broker_id: None,
             post_broker_id: None,
+            reference_broker_hosts: Vec::new(),
+            broker_topic_prefix: String::new(),
             post_base_url: None,
             directory: None,
             paths: Vec::new(),
@@ -3845,6 +4214,8 @@ mod tests {
                 file_path: "/tmp/default_dir.conf".to_string(),
                 broker_id: None,
                 post_broker_id: None,
+                reference_broker_hosts: Vec::new(),
+                broker_topic_prefix: String::new(),
                 post_base_url: None,
                 directory: None,
                 paths: Vec::new(),
