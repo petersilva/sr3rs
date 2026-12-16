@@ -1,4 +1,4 @@
-name: Publish Rust docs
+name: Update Documentation
 
 # Deliberately NOT triggered on push. The docs barely change, so rebuilding
 # and redeploying Pages on every commit is pure noise. Trigger this by hand
