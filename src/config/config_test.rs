@@ -1070,6 +1070,70 @@ fn test_multi() {
 }
 
 #[test]
+fn test_filename_option() {
+    let mut config = Config::default();
+    config.component = "subscribe".to_string();
+    config.configname = Some("multi1".to_string());
+
+    let lines = [
+        "directory /testdir/",
+        "accept .*this_is_default_filename_option.*",
+        "filename NONE",
+        "accept .*this_is_filename_NONE.*",
+        "filename WHATFN",
+        "accept .*this_is_filename_WHATFN.*",
+        "filename HEADFN",
+        "accept .*this_is_filename_HEADFN.*",
+        "filename SENDER",
+        "accept .*this_is_filename_SENDER.*",
+        "filename NONESENDER",
+        "accept .*this_is_filename_NONESENDER.*",
+        "filename TIME",
+        "accept .*this_is_filename_TIME.*",
+        "filename DESTFN=my_string",
+        "accept .*this_is_filename_DESTFN_my_string.*",
+        "filename SATNET=1",
+        "accept .*this_is_filename_SATNET1.*",
+        "filename DESTFNSCRIPT=hi",
+        "accept .*this_is_filename_DESTFNSCRIPT.*",
+        "filename None",
+        "accept .*this_is_filename_None.*",
+    ];
+    for line in lines {
+        config.parse_string(line, "subscribe/multi1").unwrap();
+    }
+
+    let masks = serde_json::to_value(&config.masks).unwrap();
+    let masks = masks.as_array().unwrap();
+    let expected_modes = [
+        None,
+        Some("NONE"),
+        Some("WHATFN"),
+        Some("HEADFN"),
+        Some("SENDER"),
+        Some("NONESENDER"),
+        Some("TIME"),
+        Some("DESTFN=my_string"),
+        Some("SATNET=1"),
+        Some("DESTFNSCRIPT=hi"),
+        None,
+    ];
+
+    assert_eq!(masks.len(), expected_modes.len());
+    for (index, (mask, expected)) in masks.iter().zip(expected_modes).enumerate() {
+        let fields = mask.as_object().unwrap();
+        assert!(
+            fields.contains_key("filename"),
+            "mask {index} does not retain its filename mode"
+        );
+        let expected = expected
+            .map(|mode| serde_json::Value::String(mode.to_string()))
+            .unwrap_or(serde_json::Value::Null);
+        assert_eq!(fields.get("filename"), Some(&expected), "mask {index}");
+    }
+}
+
+#[test]
 fn test_exchange_suffix_resolution() {
     let mut config = Config::default();
     config.parse_string("broker amqp://tsource@localhost/", "test.conf").unwrap();
