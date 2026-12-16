@@ -8,6 +8,35 @@ pub mod modifiers;
 
 use crate::message::Message;
 
+#[derive(serde::Deserialize)]
+struct BlockPath {
+    size: u64,
+    number: Option<i64>,
+}
+
+/// Return the path dimension used by the nodupe cache.
+///
+/// In-place block messages retain the unsuffixed remote relPath, so give each
+/// block a cache path matching its eventual local filename. Separate block
+/// messages already announce that suffixed filename in relPath.
+pub fn derive_relpath(msg: &Message) -> String {
+    if let Some(path) = msg.delete_on_post.get("_nodupe_override_path") {
+        return path.clone();
+    }
+
+    let mut rel_path = msg.rel_path.trim_start_matches('/').to_string();
+    if !rel_path.contains("§block_") {
+        if let Some(raw_blocks) = msg.fields.get("blocks") {
+            if let Ok(blocks) = serde_json::from_str::<BlockPath>(raw_blocks) {
+                if let Some(number) = blocks.number.filter(|number| *number >= 0) {
+                    rel_path.push_str(&crate::block::filename_suffix(number, blocks.size));
+                }
+            }
+        }
+    }
+    rel_path
+}
+
 pub fn derive_key(msg: &Message) -> String {
     // 1st priority: use the key from nodupe_override in the msg.
     // The modifiers store it in delete_on_post; a message that has been
@@ -143,5 +172,68 @@ mod tests {
         let mut msg3 = make_message();
         msg3.file_operation.insert("directory".to_string(), "".to_string());
         assert_eq!(derive_key(&msg3), "ThisIsAPath/To/A/File.txt");
+    }
+
+    #[test]
+    fn test_derive_relpath_uses_block_suffix_for_inplace_messages() {
+        let mut msg = make_message();
+        msg.fields.insert(
+            "blocks".to_string(),
+            serde_json::json!({
+                "method": "inplace",
+                "size": 200,
+                "number": 52,
+                "manifest": {}
+            })
+            .to_string(),
+        );
+
+        assert_eq!(derive_relpath(&msg), "ThisIsAPath/To/A/File.txt§block_0052,200bytes_§");
+    }
+
+    #[test]
+    fn test_derive_relpath_keeps_announced_separate_block_suffix() {
+        let mut msg = make_message();
+        msg.rel_path.push_str("§block_0052,200bytes_§");
+        msg.fields.insert(
+            "blocks".to_string(),
+            serde_json::json!({
+                "method": "separate",
+                "size": 200,
+                "number": 52,
+                "manifest": {}
+            })
+            .to_string(),
+        );
+
+        assert_eq!(derive_relpath(&msg), "ThisIsAPath/To/A/File.txt§block_0052,200bytes_§");
+    }
+
+    #[test]
+    fn test_repeated_block_content_has_distinct_nodupe_paths_by_position() {
+        let block_message = |number| {
+            let mut msg = make_message();
+            msg.identity.insert("method".to_string(), "sha512".to_string());
+            msg.identity.insert("value".to_string(), "same-content".to_string());
+            msg.fields.insert(
+                "blocks".to_string(),
+                serde_json::json!({
+                    "method": "inplace",
+                    "size": 200,
+                    "number": number,
+                    "manifest": {}
+                })
+                .to_string(),
+            );
+            msg
+        };
+
+        let first = block_message(52);
+        let same_block_from_duplicate_publisher = block_message(52);
+        let repeated_bytes_at_another_position = block_message(53);
+
+        assert_eq!(derive_key(&first), derive_key(&repeated_bytes_at_another_position));
+        assert_eq!(derive_relpath(&first), derive_relpath(&same_block_from_duplicate_publisher));
+        assert_ne!(derive_relpath(&first), derive_relpath(&repeated_bytes_at_another_position));
     }
 }

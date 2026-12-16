@@ -417,7 +417,7 @@ pub trait Flow: Send + Sync {
                     if blocks.method == "inplace" {
                         if let Some(number) = blocks.number.filter(|number| *number >= 0) {
                             if !filename.contains("§block_") {
-                                filename.push_str(&format!("§block_{:04},{}bytes_§", number, blocks.size));
+                                filename.push_str(&crate::block::filename_suffix(number, blocks.size));
                             }
                         }
                     }

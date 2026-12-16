@@ -107,11 +107,7 @@ impl DiskNoDupePlugin {
 
     fn remove_from_cache(&self, msg: &Message) {
         let key = super::derive_key(msg);
-        let path = if let Some(p) = msg.delete_on_post.get("_nodupe_override_path") {
-            p.clone()
-        } else {
-            msg.rel_path.trim_start_matches('/').to_string()
-        };
+        let path = super::derive_relpath(msg);
 
         let mut state = self.state.lock().unwrap();
         let (removed, is_empty) = if let Some(kdict) = state.cache_dict.get_mut(&key) {
@@ -341,11 +337,7 @@ impl FlowCB for DiskNoDupePlugin {
                 || m.delete_on_post.contains_key("_is_retry");
 
             let key = super::derive_key(&m);
-            let path = if let Some(p) = m.delete_on_post.get("_nodupe_override_path") {
-                p.clone()
-            } else {
-                m.rel_path.trim_start_matches('/').to_string()
-            };
+            let path = super::derive_relpath(&m);
 
             if is_retry || Self::not_in_cache(&mut state, &key, &path, now) {
                 new_incoming.push(m);
