@@ -9,6 +9,21 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use url::Url;
 
+fn has_unencoded_hash_in_password(url: &str) -> bool {
+    let Some((_, authority_and_path)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = authority_and_path.split('/').next().unwrap_or_default();
+    let Some((userinfo, _host)) = authority.split_once('@') else {
+        return false;
+    };
+    let Some((_username, password)) = userinfo.split_once(':') else {
+        return false;
+    };
+
+    password.contains('#')
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Credential {
     #[serde(with = "url_serde")]
@@ -73,6 +88,12 @@ impl Credential {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.is_empty() {
             return Err(ConfigError::Parse("Empty credential line".to_string()));
+        }
+
+        if has_unencoded_hash_in_password(parts[0]) {
+            let message = "Credential URL contains an unencoded '#' in password (<secret>)".to_string();
+            log::error!("{}", message);
+            return Err(ConfigError::Parse(message));
         }
 
         let url = Url::parse(parts[0])?;
