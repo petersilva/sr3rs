@@ -3,13 +3,13 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use crate::flow::Worklist;
 use crate::flow::flowcb::FlowCB;
+use crate::flow::Worklist;
 use crate::message::Message;
 use crate::Config;
 use async_trait::async_trait;
-use std::sync::Mutex;
 use chrono::Utc;
+use std::sync::Mutex;
 
 struct MDelayLatestState {
     ok_delay: Vec<Message>,
@@ -26,7 +26,9 @@ pub struct MDelayLatestPlugin {
 impl MDelayLatestPlugin {
     pub fn new(config: &Config) -> Self {
         // Parse mdelay from options, defaulting to 30.0 seconds
-        let mdelay = config.options.get("mdelay")
+        let mdelay = config
+            .options
+            .get("mdelay")
             .and_then(|v| {
                 // Handle optional suffixes like 's' using config's parser logic
                 // But simple parse is fine if it's already just a number
@@ -95,7 +97,7 @@ impl FlowCB for MDelayLatestPlugin {
         // 2. Check messages in the delay list
         let now = Utc::now(); // Re-evaluate now in case loop took time
         let mut still_delayed = Vec::new();
-        
+
         for m1 in state.ok_delay.drain(..) {
             let elapsed = (now - m1.pub_time).num_milliseconds() as f64 / 1000.0;
             if elapsed >= self.mdelay {

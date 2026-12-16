@@ -3,16 +3,13 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use async_trait::async_trait;
-use crate::moth::Moth;
 use crate::broker::Broker;
 use crate::message::Message;
+use crate::moth::Moth;
 use anyhow::Result;
-use lapin::{
-    options::*, types::FieldTable, Connection, ConnectionProperties, Channel, Consumer, 
-    ExchangeKind, BasicProperties
-};
+use async_trait::async_trait;
 use futures_util::{stream::StreamExt, FutureExt};
+use lapin::{options::*, types::FieldTable, BasicProperties, Channel, Connection, ConnectionProperties, Consumer, ExchangeKind};
 
 static CONNECTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -33,14 +30,14 @@ impl Amqp091 {
     pub async fn new(broker: &Broker, _is_subscriber: bool) -> Result<Self> {
         let addr = broker.to_lapin_uri();
         let mut props = ConnectionProperties::default();
-        
+
         let conn_num = CONNECTION_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let connection_id = format!("conn_{}", conn_num);
 
         let conn_name = format!("sr3rs-moth-{}", broker.user.as_deref().unwrap_or("unknown"));
         props.client_properties.insert(
-            "connection_name".into(), 
-            lapin::types::AMQPValue::LongString(conn_name.into())
+            "connection_name".into(),
+            lapin::types::AMQPValue::LongString(conn_name.into()),
         );
 
         //println!("MOTH: AMQP 0.9.1 connecting to {}", addr);
@@ -84,21 +81,25 @@ impl Moth for Amqp091 {
             }
         }
 
-        let declared = self.channel.queue_declare(
-            queue_name,
-            QueueDeclareOptions {
-                durable: true,
-                ..Default::default()
-            },
-            args.clone(),
-        ).await.map_err(|error| {
-            log::error!(
-                "MOTH: queue_declare failed for queue {}; subscription setup will retry: {}",
+        let declared = self
+            .channel
+            .queue_declare(
                 queue_name,
+                QueueDeclareOptions {
+                    durable: true,
+                    ..Default::default()
+                },
+                args.clone(),
+            )
+            .await
+            .map_err(|error| {
+                log::error!(
+                    "MOTH: queue_declare failed for queue {}; subscription setup will retry: {}",
+                    queue_name,
+                    error
+                );
                 error
-            );
-            error
-        })?;
+            })?;
         self.queue_name = Some(queue_name.to_string());
         log::info!(
             "MOTH: queue declared {} (messages waiting: {})",
@@ -123,29 +124,44 @@ impl Moth for Amqp091 {
 
         let mut bound = false;
         for attempt in 1..=10 {
-            let bind_res = self.channel.queue_bind(
-                queue_name,
-                exchange,
-                topic,
-                QueueBindOptions::default(),
-                FieldTable::default(),
-            ).await;
+            let bind_res = self
+                .channel
+                .queue_bind(
+                    queue_name,
+                    exchange,
+                    topic,
+                    QueueBindOptions::default(),
+                    FieldTable::default(),
+                )
+                .await;
 
             if bind_res.is_ok() {
                 bound = true;
                 break;
             }
 
-            log::warn!("MOTH: queue_bind attempt {}/10 failed for queue {} to exchange {} topic {}. Retrying in 500ms...", attempt, queue_name, exchange, topic);
+            log::warn!(
+                "MOTH: queue_bind attempt {}/10 failed for queue {} to exchange {} topic {}. Retrying in 500ms...",
+                attempt,
+                queue_name,
+                exchange,
+                topic
+            );
             tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
             if self.is_closed() {
                 if let Ok(fresh) = Self::new(&self.broker, false).await {
-                    let _ = fresh.channel.queue_declare(
-                        queue_name,
-                        QueueDeclareOptions { durable: true, ..Default::default() },
-                        args.clone(),
-                    ).await;
+                    let _ = fresh
+                        .channel
+                        .queue_declare(
+                            queue_name,
+                            QueueDeclareOptions {
+                                durable: true,
+                                ..Default::default()
+                            },
+                            args.clone(),
+                        )
+                        .await;
                     self.connection = fresh.connection;
                     self.channel = fresh.channel;
                 }
@@ -153,13 +169,23 @@ impl Moth for Amqp091 {
         }
 
         if !bound {
-            anyhow::bail!("MOTH: failed to bind queue {} to exchange {} topic {} after 10 attempts", queue_name, exchange, topic);
+            anyhow::bail!(
+                "MOTH: failed to bind queue {} to exchange {} topic {} after 10 attempts",
+                queue_name,
+                exchange,
+                topic
+            );
         }
         Ok(())
     }
 
     async fn subscribe(&mut self, topics: &[String], exchange: &str, queue_name: &str) -> Result<()> {
-        log::info!("MOTH: AMQP 0.9.1 subscribing to topics {:?} on exchange {} with queue {}", topics, exchange, queue_name);
+        log::info!(
+            "MOTH: AMQP 0.9.1 subscribing to topics {:?} on exchange {} with queue {}",
+            topics,
+            exchange,
+            queue_name
+        );
         if self.declare {
             self.declare_queue(queue_name).await?;
         } else {
@@ -178,16 +204,22 @@ impl Moth for Amqp091 {
             return Ok(());
         }
 
-        let queue_name = self.queue_name.as_ref().ok_or_else(|| anyhow::anyhow!("No queue to consume from. Call subscribe first."))?;
-        
+        let queue_name = self
+            .queue_name
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No queue to consume from. Call subscribe first."))?;
+
         self.channel.basic_qos(self.prefetch, BasicQosOptions::default()).await?;
-        
-        let consumer = self.channel.basic_consume(
-            queue_name,
-            "sr3rs-consumer",
-            BasicConsumeOptions::default(),
-            FieldTable::default(),
-        ).await?;
+
+        let consumer = self
+            .channel
+            .basic_consume(
+                queue_name,
+                "sr3rs-consumer",
+                BasicConsumeOptions::default(),
+                FieldTable::default(),
+            )
+            .await?;
 
         self.consumer = Some(consumer);
         Ok(())
@@ -198,7 +230,7 @@ impl Moth for Amqp091 {
             self.start_consume().await?;
         }
         let consumer = self.consumer.as_mut().unwrap();
-        
+
         match consumer.next().await {
             Some(Ok(delivery)) => self.handle_delivery(delivery).await,
             Some(Err(e)) => Err(anyhow::Error::from(e)),
@@ -232,7 +264,11 @@ impl Moth for Amqp091 {
     async fn ack(&mut self, ack_id: &str) -> Result<()> {
         if let Some((conn_id, tag_str)) = ack_id.split_once(':') {
             if conn_id != self.connection_id {
-                log::warn!("ACK: skipping stale ack_id '{}' for current connection '{}'", ack_id, self.connection_id);
+                log::warn!(
+                    "ACK: skipping stale ack_id '{}' for current connection '{}'",
+                    ack_id,
+                    self.connection_id
+                );
                 return Ok(());
             }
             if let Ok(delivery_tag) = tag_str.parse::<u64>() {
@@ -249,49 +285,73 @@ impl Moth for Amqp091 {
     async fn nack(&mut self, ack_id: &str) -> Result<()> {
         if let Some((conn_id, tag_str)) = ack_id.split_once(':') {
             if conn_id != self.connection_id {
-                log::warn!("NACK: skipping stale ack_id '{}' for current connection '{}'", ack_id, self.connection_id);
+                log::warn!(
+                    "NACK: skipping stale ack_id '{}' for current connection '{}'",
+                    ack_id,
+                    self.connection_id
+                );
                 return Ok(());
             }
             if let Ok(delivery_tag) = tag_str.parse::<u64>() {
-                if let Err(e) = self.channel.basic_nack(delivery_tag, BasicNackOptions { requeue: true, ..Default::default() }).await {
+                if let Err(e) = self
+                    .channel
+                    .basic_nack(
+                        delivery_tag,
+                        BasicNackOptions {
+                            requeue: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                {
                     log::warn!("NACK: basic_nack failed for delivery_tag {}: {}", delivery_tag, e);
                 }
             }
         } else if let Ok(delivery_tag) = ack_id.parse::<u64>() {
-            let _ = self.channel.basic_nack(delivery_tag, BasicNackOptions { requeue: true, ..Default::default() }).await;
+            let _ = self
+                .channel
+                .basic_nack(
+                    delivery_tag,
+                    BasicNackOptions {
+                        requeue: true,
+                        ..Default::default()
+                    },
+                )
+                .await;
         }
         Ok(())
     }
 
     async fn publish(&mut self, exchange: &str, topic: &str, msg: &Message, options: &serde_json::Value) -> Result<()> {
         let version = msg.delete_on_post.get("format").map(|s| s.as_str()).unwrap_or("v03");
-        
+
         if let Some((raw_body, mut headers_map, content_type)) = crate::postformat::export_any(msg, version, options) {
             let derived_topic = headers_map.remove("topic").unwrap_or_else(|| topic.to_string());
-            
+
             let mut headers = FieldTable::default();
             for (k, v) in headers_map {
                 headers.insert(k.into(), lapin::types::AMQPValue::LongString(v.into()));
             }
-            
-            
+
             let safe_topic = derived_topic.replace("#", "%23").replace("*", "%22");
-            
-            log::info!("moth/amqp091 publish 1: topic {:?}  exchange: {:?}", safe_topic, exchange );
-            log::info!("moth/amqp091 publish 2: headers {:?} ", headers );
-            log::info!("moth/amqp091 publish 3: body {:?} ", raw_body );
+
+            log::info!("moth/amqp091 publish 1: topic {:?}  exchange: {:?}", safe_topic, exchange);
+            log::info!("moth/amqp091 publish 2: headers {:?} ", headers);
+            log::info!("moth/amqp091 publish 3: body {:?} ", raw_body);
 
             // Python's behavior replaces '*' and '#' in the routing_key (topic).
-            self.channel.basic_publish(
-                exchange,
-                &safe_topic,
-                BasicPublishOptions::default(),
-                raw_body.as_bytes(),
-                BasicProperties::default()
-                    .with_delivery_mode(2) // Persistent
-                    .with_content_type(content_type.into())
-                    .with_headers(headers),
-            ).await?;
+            self.channel
+                .basic_publish(
+                    exchange,
+                    &safe_topic,
+                    BasicPublishOptions::default(),
+                    raw_body.as_bytes(),
+                    BasicProperties::default()
+                        .with_delivery_mode(2) // Persistent
+                        .with_content_type(content_type.into())
+                        .with_headers(headers),
+                )
+                .await?;
             Ok(())
         } else {
             Err(anyhow::anyhow!("Failed to export message using format {}", version))
@@ -306,15 +366,17 @@ impl Moth for Amqp091 {
             _ => ExchangeKind::Topic,
         };
 
-        self.channel.exchange_declare(
-            exchange,
-            amqp_kind,
-            ExchangeDeclareOptions {
-                durable: true,
-                ..Default::default()
-            },
-            FieldTable::default(),
-        ).await?;
+        self.channel
+            .exchange_declare(
+                exchange,
+                amqp_kind,
+                ExchangeDeclareOptions {
+                    durable: true,
+                    ..Default::default()
+                },
+                FieldTable::default(),
+            )
+            .await?;
         Ok(())
     }
 
@@ -325,7 +387,10 @@ impl Moth for Amqp091 {
 
     async fn close(&mut self) -> Result<()> {
         if let Some(consumer) = &self.consumer {
-            let _ = self.channel.basic_cancel(consumer.tag().as_str(), BasicCancelOptions::default()).await;
+            let _ = self
+                .channel
+                .basic_cancel(consumer.tag().as_str(), BasicCancelOptions::default())
+                .await;
         }
         self.connection.close(0, "Moth closed").await?;
         Ok(())
@@ -345,7 +410,7 @@ impl Moth for Amqp091 {
 impl Amqp091 {
     async fn handle_delivery(&mut self, delivery: lapin::message::Delivery) -> Result<Option<Message>> {
         let payload = &delivery.data;
-        
+
         let mut headers = std::collections::HashMap::new();
         if let Some(amqp_headers) = delivery.properties.headers() {
             for (k, v) in amqp_headers.inner() {
@@ -357,21 +422,26 @@ impl Amqp091 {
                 headers.insert(k.to_string(), val_str);
             }
         }
-        
-        let content_type = delivery.properties.content_type().as_ref()
+
+        let content_type = delivery
+            .properties
+            .content_type()
+            .as_ref()
             .map(|s| s.to_string())
             .unwrap_or_else(|| "".to_string());
-        
+
         let options = serde_json::json!({});
         let msg_opt = crate::postformat::import_any(payload, &headers, &content_type, &options);
-        
+
         if let Some(mut msg) = msg_opt {
             msg.ack_id = Some(format!("{}:{}", self.connection_id, delivery.delivery_tag));
             msg.fields.insert("exchange".to_string(), delivery.exchange.to_string());
             Ok(Some(msg))
         } else {
             log::error!("Failed to decode message, acknowledging and dropping.");
-            self.channel.basic_ack(delivery.delivery_tag, BasicAckOptions::default()).await?;
+            self.channel
+                .basic_ack(delivery.delivery_tag, BasicAckOptions::default())
+                .await?;
             Ok(None)
         }
     }

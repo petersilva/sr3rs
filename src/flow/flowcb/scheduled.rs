@@ -8,7 +8,7 @@ use crate::flow::Worklist;
 use crate::message::Message;
 use crate::Config;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc, Timelike, Duration};
+use chrono::{DateTime, Duration, Timelike, Utc};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -55,7 +55,8 @@ impl Scheduler {
             }
         }
 
-        let has_explicit = !config.scheduled_hour.is_empty() || !config.scheduled_minute.is_empty() || !config.scheduled_time.is_empty();
+        let has_explicit =
+            !config.scheduled_hour.is_empty() || !config.scheduled_minute.is_empty() || !config.scheduled_time.is_empty();
 
         if has_explicit {
             if hours.is_empty() {
@@ -99,7 +100,12 @@ impl Scheduler {
         if !self.hours.is_empty() && !self.minutes.is_empty() {
             for &h in &self.hours {
                 for &m in &self.minutes {
-                    if let Some(appointment) = when.with_hour(h).and_then(|t| t.with_minute(m)).and_then(|t| t.with_second(0)).and_then(|t| t.with_nanosecond(0)) {
+                    if let Some(appointment) = when
+                        .with_hour(h)
+                        .and_then(|t| t.with_minute(m))
+                        .and_then(|t| t.with_second(0))
+                        .and_then(|t| t.with_nanosecond(0))
+                    {
                         if appointment >= when {
                             self.appointments.push(appointment);
                         }
@@ -109,7 +115,12 @@ impl Scheduler {
         }
 
         for &(h, m) in &self.sched_times {
-            if let Some(appointment) = when.with_hour(h).and_then(|t| t.with_minute(m)).and_then(|t| t.with_second(0)).and_then(|t| t.with_nanosecond(0)) {
+            if let Some(appointment) = when
+                .with_hour(h)
+                .and_then(|t| t.with_minute(m))
+                .and_then(|t| t.with_second(0))
+                .and_then(|t| t.with_nanosecond(0))
+            {
                 if appointment >= when {
                     if !self.appointments.contains(&appointment) {
                         self.appointments.push(appointment);
@@ -126,31 +137,43 @@ impl Scheduler {
         self.appointments.retain(|&t| t > last_gather);
 
         if !self.interval.is_zero() {
-            let chrono_dur = Duration::from_std(self.interval)
-                .unwrap_or_else(|_| Duration::milliseconds(self.interval.as_millis() as i64));
+            let chrono_dur =
+                Duration::from_std(self.interval).unwrap_or_else(|_| Duration::milliseconds(self.interval.as_millis() as i64));
             self.next_gather_time = last_gather + chrono_dur;
-            crate::debug!("Scheduler: next gather in {:?}, scheduled for {}", self.interval, self.next_gather_time);
+            crate::debug!(
+                "Scheduler: next gather in {:?}, scheduled for {}",
+                self.interval,
+                self.next_gather_time
+            );
         } else if !self.hours.is_empty() || !self.sched_times.is_empty() {
             if self.appointments.is_empty() {
                 let tomorrow = last_gather + Duration::days(1);
-                if let Some(midnight) = tomorrow.with_hour(0).and_then(|t| t.with_minute(0)).and_then(|t| t.with_second(0)).and_then(|t| t.with_nanosecond(0)) {
+                if let Some(midnight) = tomorrow
+                    .with_hour(0)
+                    .and_then(|t| t.with_minute(0))
+                    .and_then(|t| t.with_second(0))
+                    .and_then(|t| t.with_nanosecond(0))
+                {
                     self.update_appointments(midnight);
                 }
             }
 
             if let Some(&next) = self.appointments.first() {
                 self.next_gather_time = next;
-                crate::debug!("Scheduler: next gather scheduled for {} from appointments", self.next_gather_time);
+                crate::debug!(
+                    "Scheduler: next gather scheduled for {} from appointments",
+                    self.next_gather_time
+                );
             } else {
                 let fallback = self.default_interval.max(std::time::Duration::from_secs(10));
-                let chrono_dur = Duration::from_std(fallback)
-                    .unwrap_or_else(|_| Duration::milliseconds(fallback.as_millis() as i64));
+                let chrono_dur =
+                    Duration::from_std(fallback).unwrap_or_else(|_| Duration::milliseconds(fallback.as_millis() as i64));
                 self.next_gather_time = last_gather + chrono_dur;
             }
         } else {
             let fallback = self.default_interval.max(std::time::Duration::from_secs(10));
-            let chrono_dur = Duration::from_std(fallback)
-                .unwrap_or_else(|_| Duration::milliseconds(fallback.as_millis() as i64));
+            let chrono_dur =
+                Duration::from_std(fallback).unwrap_or_else(|_| Duration::milliseconds(fallback.as_millis() as i64));
             self.next_gather_time = last_gather + chrono_dur;
         }
     }
@@ -211,7 +234,10 @@ impl FlowCB for ScheduledPlugin {
     async fn on_housekeeping(&self) -> anyhow::Result<()> {
         crate::info!("Scheduled: next gather scheduled for {}", self.scheduler.next_gather_time);
         if !self.scheduler.appointments.is_empty() {
-            crate::info!("Scheduled: {} appointments remaining for today", self.scheduler.appointments.len());
+            crate::info!(
+                "Scheduled: {} appointments remaining for today",
+                self.scheduler.appointments.len()
+            );
         }
         Ok(())
     }
@@ -222,7 +248,10 @@ impl FlowCB for ScheduledPlugin {
         if let Some(last) = self.scheduler.last_gather_time {
             m.insert("last_gather_time".to_string(), last.to_rfc3339());
         }
-        m.insert("appointments_remaining".to_string(), self.scheduler.appointments.len().to_string());
+        m.insert(
+            "appointments_remaining".to_string(),
+            self.scheduler.appointments.len().to_string(),
+        );
         m
     }
 }

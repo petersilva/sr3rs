@@ -26,20 +26,11 @@ struct Cli {
 #[tokio::main]
 async fn main() -> eframe::Result<()> {
     let cli = Cli::parse();
-    let config_path = cli
-        .config_dir
-        .clone()
-        .or_else(|| cli.sr3.then(python_sr3_config_dir));
-    let config_dir = config_path
-        .as_ref()
-        .map(|path| path.to_string_lossy().into_owned());
+    let config_path = cli.config_dir.clone().or_else(|| cli.sr3.then(python_sr3_config_dir));
+    let config_dir = config_path.as_ref().map(|path| path.to_string_lossy().into_owned());
     let icon = load_icon();
 
-    if cli.sr3
-        && config_dir
-            .as_deref()
-            .is_some_and(|path| path.starts_with("ssh://"))
-    {
+    if cli.sr3 && config_dir.as_deref().is_some_and(|path| path.starts_with("ssh://")) {
         eprintln!("--sr3 currently supports local Python sr3 configurations only");
         return Ok(());
     }
@@ -60,10 +51,7 @@ async fn main() -> eframe::Result<()> {
 
     let backend: Arc<dyn IoBackend + Send + Sync> = if cli.sr3 {
         Arc::new(Sr3Backend::new(paths::get_user_config_dir()))
-    } else if let Some(remote_config_dir) = config_dir
-        .as_deref()
-        .filter(|path| path.starts_with("ssh://"))
-    {
+    } else if let Some(remote_config_dir) = config_dir.as_deref().filter(|path| path.starts_with("ssh://")) {
         match SshBackend::from_config_dir(remote_config_dir) {
             Ok(backend) => Arc::new(backend),
             Err(error) => {
@@ -78,10 +66,7 @@ async fn main() -> eframe::Result<()> {
     let positions = backend.load_positions().await;
 
     let window_title = if cli.sr3 {
-        format!(
-            "sr3rs UI (Python sr3) - {}",
-            paths::get_user_config_dir().display()
-        )
+        format!("sr3rs UI (Python sr3) - {}", paths::get_user_config_dir().display())
     } else if paths::is_config_dir_overridden() {
         format!("sr3rs UI - {}", paths::get_user_config_dir().display())
     } else {

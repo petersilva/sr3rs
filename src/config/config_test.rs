@@ -27,14 +27,17 @@ fn try_pattern_with_groups(
     }
     vars.insert("RAND4".to_string(), config.rand4.clone());
     vars.insert("RAND8".to_string(), config.rand8.clone());
-    vars.insert("USER".to_string(), std::env::var("USER").unwrap_or_else(|_| "unknown".to_string()));
+    vars.insert(
+        "USER".to_string(),
+        std::env::var("USER").unwrap_or_else(|_| "unknown".to_string()),
+    );
     vars.insert("HOSTNAME".to_string(), "localhost".to_string());
-    
+
     if let Some(msg) = message {
         if let Some(src) = msg.fields.get("source") {
             vars.insert("SOURCE".to_string(), src.clone());
         }
-        
+
         // baseUrl expansion
         if let Ok(url) = url::Url::parse(&msg.base_url) {
             vars.insert("BUP".to_string(), url.path().to_string());
@@ -84,22 +87,51 @@ fn test_variable_expansion() {
     let mut config = Config::default();
     config.directory = PathBuf::from("/data/whereIcameFrom");
     config.post_base_dir = Some(PathBuf::from("/data/whereIamGoingTo"));
-    
+
     let mut message = Message::new("https://localhost/smorgasbord", "test.txt");
     message.fields.insert("source".to_string(), "WhereDataComesFrom".to_string());
 
-    assert!(try_pattern(&config, Some(&message), "${PDR}/${%Y%m%d}/", r"^/data/whereIamGoingTo/[0-9]{8}/$"));
-    assert!(try_pattern(&config, Some(&message), "${PBD}/${%Y%m%d}/", r"^/data/whereIamGoingTo/[0-9]{8}/$"));
-    
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "${PDR}/${%Y%m%d}/",
+        r"^/data/whereIamGoingTo/[0-9]{8}/$"
+    ));
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "${PBD}/${%Y%m%d}/",
+        r"^/data/whereIamGoingTo/[0-9]{8}/$"
+    ));
+
     let source = message.fields.get("source").unwrap();
-    assert!(try_pattern(&config, Some(&message), "${PBD}/${SOURCE}/${%Y%m%d}/boughsOfHolly", 
-        &format!(r"^/data/whereIamGoingTo/{}/[0-9]{{8}}/boughsOfHolly$", source)));
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "${PBD}/${SOURCE}/${%Y%m%d}/boughsOfHolly",
+        &format!(r"^/data/whereIamGoingTo/{}/[0-9]{{8}}/boughsOfHolly$", source)
+    ));
 
     // Test BUPL (should work now with my try_pattern enhancement)
-    assert!(try_pattern(&config, Some(&message), "${PBD}/${BUPL}/${%Y%m%d}/falala", r"^/data/whereIamGoingTo/smorgasbord/[0-9]{8}/falala$"));
-    assert!(try_pattern(&config, Some(&message), "${PBD}/${BUPL}/${%Y%m%d}/", r"^/data/whereIamGoingTo/smorgasbord/[0-9]{8}/$"));
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "${PBD}/${BUPL}/${%Y%m%d}/falala",
+        r"^/data/whereIamGoingTo/smorgasbord/[0-9]{8}/falala$"
+    ));
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "${PBD}/${BUPL}/${%Y%m%d}/",
+        r"^/data/whereIamGoingTo/smorgasbord/[0-9]{8}/$"
+    ));
 
-    assert!(try_pattern(&config, Some(&message), "a_path/${DONT_TOUCH_THIS}something/else", r"^a_path/\$\{DONT_TOUCH_THIS\}something/else$"));
+    assert!(try_pattern(
+        &config,
+        Some(&message),
+        "a_path/${DONT_TOUCH_THIS}something/else",
+        r"^a_path/\$\{DONT_TOUCH_THIS\}something/else$"
+    ));
     assert!(try_pattern(
         &config,
         Some(&message),
@@ -123,10 +155,7 @@ fn test_variable_expansion() {
         &config,
         Some(&message),
         "${PBD}/${%Y%m%d}/${SOURCE}/AIRNOW/CSV/BCMOE/${%H}/",
-        &format!(
-            r"^/data/whereIamGoingTo/[0-9]{{8}}/{}/AIRNOW/CSV/BCMOE/[0-2][0-9]/$",
-            source
-        )
+        &format!(r"^/data/whereIamGoingTo/[0-9]{{8}}/{}/AIRNOW/CSV/BCMOE/[0-2][0-9]/$", source)
     ));
     assert!(try_pattern(
         &config,
@@ -138,22 +167,17 @@ fn test_variable_expansion() {
         &config,
         Some(&message),
         "${PBD}/${%Y}/${SOURCE}/AIRNOW/CSV/BCMOE/${%H}/",
-        &format!(
-            r"^/data/whereIamGoingTo/[0-9]{{4}}/{}/AIRNOW/CSV/BCMOE/[0-2][0-9]/$",
-            source
-        )
+        &format!(r"^/data/whereIamGoingTo/[0-9]{{4}}/{}/AIRNOW/CSV/BCMOE/[0-2][0-9]/$", source)
     ));
 
     // `${0}` is the full regex match by default, but maps to the first group
     // when the legacy Sundew compatibility setting is enabled.
     config.post_base_dir = Some(PathBuf::from("/apps/sarra/public_data"));
-    let input_path =
-        "sftp://sarra@server//var/opt/CampbellSci/LoggerNet/data/WQL/WQL_final_storage_1.dat";
+    let input_path = "sftp://sarra@server//var/opt/CampbellSci/LoggerNet/data/WQL/WQL_final_storage_1.dat";
     let captures = regex_groups(r".*.data.(.*)/.*", input_path);
-    config.options.insert(
-        "sundew_compat_regex_first_match_is_zero".to_string(),
-        "on".to_string(),
-    );
+    config
+        .options
+        .insert("sundew_compat_regex_first_match_is_zero".to_string(), "on".to_string());
     assert!(try_pattern_with_groups(
         &config,
         Some(&message),
@@ -163,10 +187,9 @@ fn test_variable_expansion() {
     ));
 
     // Python leaves an out-of-range group reference unchanged.
-    config.options.insert(
-        "sundew_compat_regex_first_match_is_zero".to_string(),
-        "off".to_string(),
-    );
+    config
+        .options
+        .insert("sundew_compat_regex_first_match_is_zero".to_string(), "off".to_string());
     let captures = regex_groups(r".*.data.(.*)/.*_([0-9])\.", input_path);
     assert!(try_pattern_with_groups(
         &config,
@@ -176,16 +199,13 @@ fn test_variable_expansion() {
         r"^/apps/sarra/public_data/[0-9]{8}/WhereDataComesFrom/loggernet/WQL\$\{4\}$"
     ));
 
-    let input_path =
-        "https://hpfx.collab.science.gc.ca/20231127/WXO-DD/meteocode/que/cmml/TRANSMIT.FPCN71.11.27.1000Z.xml";
-    let accept_regex =
-        r".*/WXO-DD/meteocode/(atl|ont|pnr|pyr|que)/.*/TRANSMIT\.FP([A-Z][A-Z]).*([0-2][0-9][0-6][0-9]Z).*";
+    let input_path = "https://hpfx.collab.science.gc.ca/20231127/WXO-DD/meteocode/que/cmml/TRANSMIT.FPCN71.11.27.1000Z.xml";
+    let accept_regex = r".*/WXO-DD/meteocode/(atl|ont|pnr|pyr|que)/.*/TRANSMIT\.FP([A-Z][A-Z]).*([0-2][0-9][0-6][0-9]Z).*";
     let captures = regex_groups(accept_regex, input_path);
 
-    config.options.insert(
-        "sundew_compat_regex_first_match_is_zero".to_string(),
-        "on".to_string(),
-    );
+    config
+        .options
+        .insert("sundew_compat_regex_first_match_is_zero".to_string(), "on".to_string());
     assert!(try_pattern_with_groups(
         &config,
         Some(&message),
@@ -194,10 +214,9 @@ fn test_variable_expansion() {
         r"^/tmp/meteocode/1000Z/que/CN$"
     ));
 
-    config.options.insert(
-        "sundew_compat_regex_first_match_is_zero".to_string(),
-        "off".to_string(),
-    );
+    config
+        .options
+        .insert("sundew_compat_regex_first_match_is_zero".to_string(), "off".to_string());
     assert!(try_pattern_with_groups(
         &config,
         Some(&message),
@@ -206,10 +225,9 @@ fn test_variable_expansion() {
         r"^/tmp/meteocode/1000Z/que/CN$"
     ));
 
-    config.options.insert(
-        "sundew_compat_regex_first_match_is_zero".to_string(),
-        "on".to_string(),
-    );
+    config
+        .options
+        .insert("sundew_compat_regex_first_match_is_zero".to_string(), "on".to_string());
     assert!(try_pattern(
         &config,
         None,
@@ -221,21 +239,13 @@ fn test_variable_expansion() {
 #[test]
 fn test_base_dir_option_parsing() {
     let mut config = Config::default();
-    config
-        .parse_string("baseDir /tmp/sr3rs-sender-input", "sender.conf")
-        .unwrap();
-    assert_eq!(
-        config.base_dir,
-        Some(PathBuf::from("/tmp/sr3rs-sender-input"))
-    );
+    config.parse_string("baseDir /tmp/sr3rs-sender-input", "sender.conf").unwrap();
+    assert_eq!(config.base_dir, Some(PathBuf::from("/tmp/sr3rs-sender-input")));
 
     config
         .parse_string("base_dir /tmp/sr3rs-sender-input-alias", "sender.conf")
         .unwrap();
-    assert_eq!(
-        config.base_dir,
-        Some(PathBuf::from("/tmp/sr3rs-sender-input-alias"))
-    );
+    assert_eq!(config.base_dir, Some(PathBuf::from("/tmp/sr3rs-sender-input-alias")));
 }
 
 #[test]
@@ -266,7 +276,9 @@ fn test_declared_env_is_applied_when_the_flow_is_built() {
     const KEY: &str = "SR3RS_TEST_SCOPED_ENV";
 
     let mut config = Config::default();
-    config.parse_string(&format!("declare env {}=applied", KEY), "test.conf").unwrap();
+    config
+        .parse_string(&format!("declare env {}=applied", KEY), "test.conf")
+        .unwrap();
 
     // Parsing alone must not touch the process environment...
     assert!(std::env::var(KEY).is_err());
@@ -406,10 +418,18 @@ fn config_through_component_layer(dir: &std::path::Path, component: &str) -> Con
     let mut config = Config::default();
 
     config.read_file(dir.join("admin.conf").to_str().unwrap()).unwrap();
-    assert_eq!(config.declared_env.get("A").map(String::as_str), Some("0"), "admin.conf layer");
+    assert_eq!(
+        config.declared_env.get("A").map(String::as_str),
+        Some("0"),
+        "admin.conf layer"
+    );
 
     config.read_file(dir.join("default.conf").to_str().unwrap()).unwrap();
-    assert_eq!(config.declared_env.get("A").map(String::as_str), Some("1"), "default.conf layer");
+    assert_eq!(
+        config.declared_env.get("A").map(String::as_str),
+        Some("1"),
+        "default.conf layer"
+    );
 
     // The component layer, pointed at the tempdir so it cannot read -- or, worse, *create*
     // -- <component>/default.inc under the real ~/.config/sr3rs.
@@ -590,10 +610,7 @@ fn test_cpost_component_default_posts_on_start() {
     cpost.component = "cpost".to_string();
     assert!(!cpost.post_on_start, "base default");
     cpost.load_component_defaults_in(dir.path(), "cpost");
-    assert!(
-        cpost.post_on_start,
-        "cpost must post on start, like sr3_cpost's first walk"
-    );
+    assert!(cpost.post_on_start, "cpost must post on start, like sr3_cpost's first walk");
 
     let written = std::fs::read_to_string(dir.path().join("cpost").join("default.inc")).unwrap();
     assert!(
@@ -639,10 +656,7 @@ fn test_time_copy_defaults_to_true_like_python() {
     // instead of being preserved ( flow.rs:83-99 ). A plain local post is unaffected --
     // both branches fall back to std::fs::metadata there -- but relaying is not.
     let config = Config::default();
-    assert!(
-        config.time_copy,
-        "timeCopy must default to true, matching Python"
-    );
+    assert!(config.time_copy, "timeCopy must default to true, matching Python");
 }
 
 #[test]
@@ -687,13 +701,16 @@ fn test_declared_env_is_not_cleared_by_load() {
 #[test]
 fn test_read_line_flags() {
     let mut config = Config::default();
-    
+
     let flags = [
-        ("off", false), ("on", true),
-        ("False", false), ("True", true),
-        ("no", false), ("yes", true)
+        ("off", false),
+        ("on", true),
+        ("False", false),
+        ("True", true),
+        ("no", false),
+        ("yes", true),
     ];
-    
+
     for (val, expected) in flags {
         config.parse_string(&format!("download {}", val), "test.conf").unwrap();
         assert_eq!(config.download, expected);
@@ -706,16 +723,16 @@ fn test_read_line_counts() {
 
     config.parse_string("batch 1", "test.conf").unwrap();
     assert_eq!(config.batch, 1);
-    
+
     config.parse_string("batch 1kb", "test.conf").unwrap();
     assert_eq!(config.batch, 1024);
-    
+
     config.parse_string("batch 1k", "test.conf").unwrap();
     assert_eq!(config.batch, 1000);
-    
+
     config.parse_string("batch 1m", "test.conf").unwrap();
     assert_eq!(config.batch, 1_000_000);
-    
+
     config.parse_string("batch 1mb", "test.conf").unwrap();
     assert_eq!(config.batch, 1024 * 1024);
 }
@@ -723,7 +740,7 @@ fn test_read_line_counts() {
 #[test]
 fn test_read_line_perms() {
     let mut config = Config::default();
-    
+
     config.parse_string("permDefault 0755", "test.conf").unwrap();
     assert_eq!(config.perm_default, 0o755);
 
@@ -746,7 +763,7 @@ fn test_read_line_perms() {
 #[test]
 fn test_read_line_duration() {
     let mut config = Config::default();
-    
+
     config.parse_string("sleep 30", "test.conf").unwrap();
     assert_eq!(config.sleep, std::time::Duration::from_secs(30));
 
@@ -776,9 +793,9 @@ fn test_retry_empty_before_exit_parsing() {
 fn test_nodupe_ttl_parsing() {
     let mut config = Config::default();
     config.apply_component_defaults("subscribe");
-    
+
     assert!(config.nodupe_ttl.is_zero());
-    
+
     assert_eq!(parse_duration("on"), std::time::Duration::from_secs(300));
     assert_eq!(parse_duration("30m"), std::time::Duration::from_secs(1800));
     assert_eq!(parse_duration("0.1"), std::time::Duration::from_millis(100));
@@ -789,7 +806,7 @@ fn test_nodupe_ttl_parsing() {
 fn test_message_rate_max_parsing() {
     let mut config = Config::default();
     assert_eq!(config.message_rate_max, 0.0);
-    
+
     config.parse_string("messageRateMax 10.5", "test.conf").unwrap();
     assert_eq!(config.message_rate_max, 10.5);
 }
@@ -798,18 +815,18 @@ fn test_message_rate_max_parsing() {
 fn test_subscription() {
     let mut config = Config::default();
     config.component = "subscribe".to_string();
-    
+
     config.parse_string("broker amqp://user1@localhost", "test.conf").unwrap();
     config.parse_string("exchange ex1", "test.conf").unwrap();
     config.parse_string("subtopic topic1.#", "test.conf").unwrap();
-    
+
     assert_eq!(config.subscriptions.len(), 1);
     assert_eq!(config.subscriptions[0].bindings.len(), 1);
     assert_eq!(config.subscriptions[0].bindings[0].topic, "v03.post.topic1.#");
-    
+
     config.parse_string("broker amqp://user2@localhost", "test.conf").unwrap();
     config.parse_string("subtopic topic2.#", "test.conf").unwrap();
-    
+
     assert_eq!(config.subscriptions.len(), 2);
     assert_eq!(config.subscriptions[1].bindings[0].topic, "v03.post.topic2.#");
 }
@@ -837,48 +854,26 @@ fn test_broker_finalize() {
     assert_eq!(config.post_exchange, None);
     assert!(config.retry_ttl.is_zero());
 
-    config
-        .parse_string("directory ~/ex1", "subscribe/ex1")
-        .unwrap();
+    config.parse_string("directory ~/ex1", "subscribe/ex1").unwrap();
     config.parse_string("no 1", "subscribe/ex1").unwrap();
 
     assert!(config.subscriptions.is_empty());
     assert_eq!(config.directory, PathBuf::from("~/ex1"));
-    assert_eq!(
-        config.queue_name,
-        "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}"
-    );
+    assert_eq!(config.queue_name, "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}");
 
     config.finalize().unwrap();
 
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     assert_eq!(config.directory, home.join("ex1"));
     assert_eq!(config.post_exchange.as_deref(), Some("xs_bunnypeer"));
-    assert_eq!(
-        config.retry_ttl,
-        std::time::Duration::from_secs(7 * 60 * 60)
-    );
-    assert_eq!(
-        config.queue_name,
-        "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}"
-    );
+    assert_eq!(config.retry_ttl, std::time::Duration::from_secs(7 * 60 * 60));
+    assert_eq!(config.queue_name, "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}");
     assert_eq!(config.subscriptions.len(), 1);
     assert_eq!(config.subscriptions[0].bindings.len(), 1);
-    assert!(config.subscriptions[0]
-        .queue
-        .name
-        .starts_with("q_bunnypeer.subscribe.ex1."));
+    assert!(config.subscriptions[0].queue.name.starts_with("q_bunnypeer.subscribe.ex1."));
+    assert_eq!(config.subscriptions[0].bindings[0].exchange.as_deref(), Some("xs_bunnypeer"));
     assert_eq!(
-        config.subscriptions[0].bindings[0].exchange.as_deref(),
-        Some("xs_bunnypeer")
-    );
-    assert_eq!(
-        config.subscriptions[0]
-            .broker
-            .as_ref()
-            .unwrap()
-            .url
-            .password(),
+        config.subscriptions[0].broker.as_ref().unwrap().url.password(),
         Some("passthepoi")
     );
     assert_eq!(config.nodupe_ttl, std::time::Duration::ZERO);
@@ -892,10 +887,7 @@ fn test_broker_finalize() {
         Some("subscribe_ex1_01.json")
     );
     let pid = paths::get_pid_filename(Some("test-host"), "subscribe", Some("ex1"), 1);
-    assert_eq!(
-        pid.file_name().and_then(|name| name.to_str()),
-        Some("subscribe_ex1_01.pid")
-    );
+    assert_eq!(pid.file_name().and_then(|name| name.to_str()), Some("subscribe_ex1_01.pid"));
     // Retry queues are scoped to a flow run in Rust rather than exposed through a
     // per-config `retry_path`; there is likewise no separate `novipFilename` field.
 }
@@ -933,15 +925,15 @@ fn test_broker_replacement_resolves_pending_subscription() {
 #[test]
 fn test_multi_publishers() {
     let mut config = Config::default();
-    
+
     config.parse_string("post_broker amqp://p1@localhost", "test.conf").unwrap();
     config.parse_string("post_exchange x1", "test.conf").unwrap();
-    
+
     config.parse_string("post_broker amqp://p2@localhost", "test.conf").unwrap();
     config.parse_string("post_exchange x2", "test.conf").unwrap();
-    
+
     config.finalize().unwrap();
-    
+
     assert_eq!(config.publishers.len(), 2);
     assert_eq!(config.publishers[0].exchange, vec!["x1".to_string()]);
     assert_eq!(config.publishers[1].exchange, vec!["x2".to_string()]);
@@ -952,7 +944,9 @@ fn test_multi_publishers_inherit_flow_settings() {
     let mut config = Config::default();
     config.component = "post".to_string();
     config.parse_string("post_baseDir /tmp/data", "test.conf").unwrap();
-    config.parse_string("post_baseUrl http://localhost:8090/", "test.conf").unwrap();
+    config
+        .parse_string("post_baseUrl http://localhost:8090/", "test.conf")
+        .unwrap();
     config.parse_string("post_exchange xsarra", "test.conf").unwrap();
     config.parse_string("post_topicPrefix v03.post", "test.conf").unwrap();
 
@@ -1058,10 +1052,7 @@ fn test_multi() {
         topic: "v02.post.*.WXO-DD.bulletins.alphanumeric.#".to_string(),
     };
     assert_eq!(config.subscriptions[0].bindings, vec![expected_binding]);
-    assert_eq!(
-        config.subscriptions[0].queue.name,
-        "q_anonymous.subscribe.multi1"
-    );
+    assert_eq!(config.subscriptions[0].queue.name, "q_anonymous.subscribe.multi1");
     assert_eq!(
         config.subscriptions[0].queue.template,
         "q_${BROKER_USER}.${COMPONENT}.${CONFIG}"
@@ -1074,14 +1065,8 @@ fn test_multi() {
     assert_eq!(config.subscriptions[0].queue.tls_rigour, "normal");
     assert_eq!(config.subscriptions[0].queue.cleanup_needed, None);
     assert_eq!(config.subscriptions[0].queue.prefetch, 25);
-    assert_eq!(
-        config.subscriptions[0].queue.expire,
-        Some(7.0 * 60.0 * 60.0)
-    );
-    assert_eq!(
-        config.subscriptions[0].queue.queue_type.as_deref(),
-        Some("quorum")
-    );
+    assert_eq!(config.subscriptions[0].queue.expire, Some(7.0 * 60.0 * 60.0));
+    assert_eq!(config.subscriptions[0].queue.queue_type.as_deref(), Some("quorum"));
 }
 
 #[test]
@@ -1089,7 +1074,9 @@ fn test_exchange_suffix_resolution() {
     let mut config = Config::default();
     config.parse_string("broker amqp://tsource@localhost/", "test.conf").unwrap();
     config.parse_string("exchangeSuffix output", "test.conf").unwrap();
-    config.parse_string("post_broker amqp://tsource@localhost/", "test.conf").unwrap();
+    config
+        .parse_string("post_broker amqp://tsource@localhost/", "test.conf")
+        .unwrap();
     config.parse_string("post_exchangeSuffix post_output", "test.conf").unwrap();
     config.finalize().unwrap();
 
@@ -1101,7 +1088,9 @@ fn test_exchange_suffix_resolution() {
 fn test_poll_component_exchange_resolution() {
     let mut config = Config::default();
     config.parse_string("component poll", "test.conf").unwrap();
-    config.parse_string("post_broker amqp://feeder@localhost/", "test.conf").unwrap();
+    config
+        .parse_string("post_broker amqp://feeder@localhost/", "test.conf")
+        .unwrap();
     config.parse_string("post_exchange my_poll_exchange", "test.conf").unwrap();
     config.parse_string("vip 1", "test.conf").unwrap();
     config.finalize().unwrap();
@@ -1109,14 +1098,19 @@ fn test_poll_component_exchange_resolution() {
     assert_eq!(config.resolve_exchange(), "my_poll_exchange");
     assert_eq!(config.resolve_post_exchanges(), vec!["my_poll_exchange".to_string()]);
     assert_eq!(config.publishers[0].exchange, vec!["my_poll_exchange".to_string()]);
-    assert_eq!(config.subscriptions[0].bindings[0].exchange, Some("my_poll_exchange".to_string()));
+    assert_eq!(
+        config.subscriptions[0].bindings[0].exchange,
+        Some("my_poll_exchange".to_string())
+    );
 }
 
 #[test]
 fn test_poll_component_exchange_suffix_and_split() {
     let mut config = Config::default();
     config.parse_string("component poll", "test.conf").unwrap();
-    config.parse_string("post_broker amqp://feeder@localhost/", "test.conf").unwrap();
+    config
+        .parse_string("post_broker amqp://feeder@localhost/", "test.conf")
+        .unwrap();
     config.parse_string("post_exchangeSuffix out", "test.conf").unwrap();
     config.parse_string("post_exchangeSplit 4", "test.conf").unwrap();
     config.parse_string("no 2", "test.conf").unwrap();
@@ -1138,7 +1132,9 @@ fn test_poll_component_exchange_suffix_and_split() {
 fn test_explicit_exchange_overrides_poll_post_exchange() {
     let mut config = Config::default();
     config.parse_string("component poll", "test.conf").unwrap();
-    config.parse_string("post_broker amqp://feeder@localhost/", "test.conf").unwrap();
+    config
+        .parse_string("post_broker amqp://feeder@localhost/", "test.conf")
+        .unwrap();
     config.parse_string("post_exchange my_post_exchange", "test.conf").unwrap();
     config.parse_string("exchange custom_sub_exchange", "test.conf").unwrap();
     config.finalize().unwrap();
@@ -1152,7 +1148,7 @@ fn test_stable_rand() {
     use tempfile::tempdir;
     let dir = tempdir().unwrap();
     let home = dir.path().to_path_buf();
-    
+
     let host_dir_str = home.to_string_lossy().to_string();
 
     let config_path = home.join("test.conf");
@@ -1162,16 +1158,16 @@ fn test_stable_rand() {
     config.host_dir = Some(host_dir_str.clone());
     config.apply_component_defaults("testcomp");
     config.load(config_path.to_str().unwrap()).unwrap();
-    config.save_state().unwrap();    
+    config.save_state().unwrap();
     let r4 = config.rand4.clone();
     let r8 = config.rand8.clone();
-    
+
     // Reload
     let mut config2 = Config::default();
     config2.host_dir = Some(host_dir_str);
     config2.apply_component_defaults("testcomp");
     config2.load(config_path.to_str().unwrap()).unwrap();
-    
+
     assert_eq!(config2.rand4, r4);
     assert_eq!(config2.rand8, r8);
 }
@@ -1184,20 +1180,24 @@ fn test_subscriptions_persistence() {
     let host_dir_str = home.to_string_lossy().to_string();
 
     let config_path = home.join("test.conf");
-    std::fs::write(&config_path, "
+    std::fs::write(
+        &config_path,
+        "
         broker amqp://feeder@localhost/
         subtopic topic.#
-    ").unwrap();
+    ",
+    )
+    .unwrap();
 
     let mut config = Config::default();
     config.host_dir = Some(host_dir_str.clone());
     config.apply_component_defaults("subscribe");
     config.load(config_path.to_str().unwrap()).unwrap();
     config.finalize().unwrap();
-    config.save_state().unwrap();    
+    config.save_state().unwrap();
     assert_eq!(config.subscriptions.len(), 1);
     let q_name = config.subscriptions[0].queue.name.clone();
-    
+
     // Check if file exists
     let cache_dir = paths::get_user_cache_dir(Some(&host_dir_str));
     let state_path = cache_dir.join("subscribe/test/subscriptions.json");
@@ -1209,7 +1209,7 @@ fn test_subscriptions_persistence() {
     config2.host_dir = Some(host_dir_str);
     config2.apply_component_defaults("subscribe");
     config2.load(config_path.to_str().unwrap()).unwrap();
-    
+
     assert_eq!(config2.subscriptions.len(), 1);
     assert_eq!(config2.subscriptions[0].queue.name, q_name);
 }
@@ -1218,21 +1218,21 @@ fn test_subscriptions_persistence() {
 fn test_duplicate_subscriptions() {
     let mut config = Config::default();
     config.apply_component_defaults("subscribe");
-    
+
     config.parse_string("broker amqp://feeder@localhost", "test.conf").unwrap();
     config.parse_string("subtopic topic.#", "test.conf").unwrap();
-    
-    // Finalize should call parse_subscription(None, None) 
+
+    // Finalize should call parse_subscription(None, None)
     // but subtopic already added one.
     config.finalize().unwrap();
-    
+
     assert_eq!(config.subscriptions.len(), 1);
     assert_eq!(config.subscriptions[0].bindings.len(), 1);
-    
+
     // Calling subtopic again with same topic should NOT add new subscription
     config.parse_string("subtopic topic.#", "test.conf").unwrap();
     assert_eq!(config.subscriptions.len(), 1);
-    
+
     // Different topic should add a binding to the SAME subscription
     config.parse_string("subtopic other.#", "test.conf").unwrap();
     assert_eq!(config.subscriptions.len(), 1);
@@ -1245,15 +1245,15 @@ fn test_parse_subscription_deduplication() {
     config.component = "subscribe".to_string();
     config.configname = Some("test".to_string());
     config.broker = Some(Broker::parse("amqp://feeder@localhost/").unwrap());
-    
+
     // 1. Initial call adds one
     config.parse_subscription(None, None);
     assert_eq!(config.subscriptions.len(), 1);
-    
+
     // 2. Call again with same values should NOT add another one
     config.parse_subscription(None, None);
     assert_eq!(config.subscriptions.len(), 1);
-    
+
     // 3. Call again with DIFFERENT broker (with password) but same user/host
     config.broker = Some(Broker::parse("amqp://feeder:secret@localhost/").unwrap());
     config.parse_subscription(None, None);
@@ -1265,9 +1265,9 @@ fn test_post_base_dir_derivation() {
     let mut config = Config::default();
     config.parse_string("post_baseUrl file:/tmp/foo", "test.conf").unwrap();
     config.finalize().unwrap();
-    
+
     assert_eq!(config.post_base_dir, Some(PathBuf::from("/tmp/foo")));
-    
+
     // Test that file:/ results in /
     let mut config_root = Config::default();
     config_root.parse_string("post_baseUrl file:/", "test.conf").unwrap();
@@ -1279,7 +1279,7 @@ fn test_post_base_dir_derivation() {
     config2.parse_string("post_baseUrl file:/tmp/foo", "test.conf").unwrap();
     config2.parse_string("post_baseDir /var/tmp", "test.conf").unwrap();
     config2.finalize().unwrap();
-    
+
     assert_eq!(config2.post_base_dir, Some(PathBuf::from("/var/tmp")));
 }
 
@@ -1289,7 +1289,7 @@ fn test_post_base_dir_default_to_directory() {
     config.component = "subscribe".to_string();
     config.directory = PathBuf::from("/home/user/data");
     config.finalize().unwrap();
-    
+
     assert_eq!(config.post_base_dir, Some(PathBuf::from("/home/user/data")));
 }
 
@@ -1408,5 +1408,3 @@ fn test_poll_sleep_to_scheduled_interval() {
     assert!(config2.scheduled_interval.is_zero());
     assert_eq!(config2.sleep, std::time::Duration::from_millis(100));
 }
-
-

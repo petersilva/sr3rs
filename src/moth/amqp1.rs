@@ -3,10 +3,10 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use async_trait::async_trait;
-use crate::moth::Moth;
 use crate::message::Message;
+use crate::moth::Moth;
 use anyhow::Result;
+use async_trait::async_trait;
 
 pub struct Amqp1;
 

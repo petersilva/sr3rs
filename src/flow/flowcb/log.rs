@@ -3,15 +3,15 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use crate::flow::Worklist;
-use crate::flow::flowcb::FlowCB;
-use crate::Config;
 use crate::config::is_true;
+use crate::flow::flowcb::FlowCB;
+use crate::flow::Worklist;
 use crate::message::Message;
+use crate::Config;
 use async_trait::async_trait;
+use chrono::Utc;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use chrono::Utc;
 use std::time::Instant;
 
 pub struct LogPluginState {
@@ -79,13 +79,18 @@ impl LogPlugin {
 
         let log_duplicates = config.options.get("logDuplicates").map(|v| is_true(v)).unwrap_or(false)
             || !config.nodupe_ttl.is_zero()
-            || config.flow_callbacks.iter().any(|c| c == "nodupe" || c.starts_with("nodupe."));
+            || config
+                .flow_callbacks
+                .iter()
+                .any(|c| c == "nodupe" || c.starts_with("nodupe."));
 
         if log_duplicates {
             log_events.insert("nodupe".to_string());
         }
 
-        let log_message_dump = config.options.get("logMessageDump")
+        let log_message_dump = config
+            .options
+            .get("logMessageDump")
             .map(|v| v.to_lowercase() == "true")
             .unwrap_or(false);
 
@@ -147,9 +152,17 @@ impl LogPlugin {
             let ops: Vec<&str> = msg.file_operation.keys().map(|k| k.as_str()).collect();
             let op_str = ops.join(",");
             if op_str == "link" {
-                s.push_str(&format!("a link to {} with baseUrl: {} ", msg.file_operation.get("link").unwrap_or(&"".to_string()), msg.base_url));
+                s.push_str(&format!(
+                    "a link to {} with baseUrl: {} ",
+                    msg.file_operation.get("link").unwrap_or(&"".to_string()),
+                    msg.base_url
+                ));
             } else if op_str == "rename" {
-                s.push_str(&format!("a rename {} with baseUrl: {} ", msg.file_operation.get("rename").unwrap_or(&"".to_string()), msg.base_url));
+                s.push_str(&format!(
+                    "a rename {} with baseUrl: {} ",
+                    msg.file_operation.get("rename").unwrap_or(&"".to_string()),
+                    msg.base_url
+                ));
             } else {
                 s.push_str(&format!("a {} with baseUrl: {} ", op_str, msg.base_url));
             }
@@ -167,18 +180,47 @@ impl LogPlugin {
         let state = self.state.lock().unwrap();
         let tot = state.msg_count + state.reject_count;
         let how_long = state.last_housekeeping.elapsed().as_secs_f64();
-        
-        let apc = if tot > 0 { 100.0 * state.msg_count as f64 / tot as f64 } else { 0.0 };
-        let rate = if how_long > 0.0 { state.msg_count as f64 / how_long } else { 0.0 };
 
-        crate::info!("started: {:.1}s ago, last_housekeeping: {:.1}s ago", 
-            state.started.elapsed().as_secs_f64(), how_long);
-        crate::info!("messages received: {}, accepted: {}, rejected: {}   rate accepted: {:.1}% or {:.1} m/s",
-            tot, state.msg_count, state.reject_count, apc, rate);
-        crate::info!("files transferred: {} bytes: {} rate: {:.1} B/s", 
-            state.transfer_count, state.file_bytes, if how_long > 0.0 { state.file_bytes as f64 / how_long } else { 0.0 });
+        let apc = if tot > 0 {
+            100.0 * state.msg_count as f64 / tot as f64
+        } else {
+            0.0
+        };
+        let rate = if how_long > 0.0 {
+            state.msg_count as f64 / how_long
+        } else {
+            0.0
+        };
+
+        crate::info!(
+            "started: {:.1}s ago, last_housekeeping: {:.1}s ago",
+            state.started.elapsed().as_secs_f64(),
+            how_long
+        );
+        crate::info!(
+            "messages received: {}, accepted: {}, rejected: {}   rate accepted: {:.1}% or {:.1} m/s",
+            tot,
+            state.msg_count,
+            state.reject_count,
+            apc,
+            rate
+        );
+        crate::info!(
+            "files transferred: {} bytes: {} rate: {:.1} B/s",
+            state.transfer_count,
+            state.file_bytes,
+            if how_long > 0.0 {
+                state.file_bytes as f64 / how_long
+            } else {
+                0.0
+            }
+        );
         if state.msg_count > 0 {
-            crate::info!("lag: average: {:.2}, maximum: {:.2}", state.lag_total / state.msg_count as f64, state.lag_max);
+            crate::info!(
+                "lag: average: {:.2}, maximum: {:.2}",
+                state.lag_total / state.msg_count as f64,
+                state.lag_max
+            );
         }
     }
 }
@@ -214,7 +256,12 @@ impl FlowCB for LogPlugin {
         if self.log_events.contains("reject") {
             for msg in &worklist.rejected {
                 if let Some(ref rep) = msg.report {
-                    crate::info!("rejected: {} ({}: {})", self.message_accept_str(msg).trim_end(), rep.code, rep.message);
+                    crate::info!(
+                        "rejected: {} ({}: {})",
+                        self.message_accept_str(msg).trim_end(),
+                        rep.code,
+                        rep.message
+                    );
                 } else if let Some(reject_reason) = msg.delete_on_post.get("reject") {
                     crate::info!("rejected: {} ({})", self.message_accept_str(msg).trim_end(), reject_reason);
                 } else {
@@ -249,11 +296,16 @@ impl FlowCB for LogPlugin {
         let mut state = self.state.lock().unwrap();
         state.transfer_count += worklist.ok.len() as u64;
         state.reject_count += worklist.rejected.len() as u64;
-        
+
         if self.log_events.contains("reject") {
             for msg in &worklist.rejected {
                 if let Some(ref rep) = msg.report {
-                    crate::info!("rejected: {} ({}: {})", self.message_str(msg).trim_end(), rep.code, rep.message);
+                    crate::info!(
+                        "rejected: {} ({}: {})",
+                        self.message_str(msg).trim_end(),
+                        rep.code,
+                        rep.message
+                    );
                 } else if let Some(reject_reason) = msg.delete_on_post.get("reject") {
                     crate::info!("rejected: {} ({})", self.message_str(msg).trim_end(), reject_reason);
                 } else {
@@ -276,10 +328,9 @@ impl FlowCB for LogPlugin {
 
             if self.log_events.contains("after_work") {
                 if msg.file_operation.contains_key("directory") {
-                    let dir_path = if let (Some(new_dir), Some(new_file)) = (
-                        msg.delete_on_post.get("new_dir"),
-                        msg.delete_on_post.get("new_file")
-                    ) {
+                    let dir_path = if let (Some(new_dir), Some(new_file)) =
+                        (msg.delete_on_post.get("new_dir"), msg.delete_on_post.get("new_file"))
+                    {
                         if new_dir.is_empty() || new_dir == "." {
                             new_file.clone()
                         } else {
@@ -304,10 +355,9 @@ impl FlowCB for LogPlugin {
                         "downloaded"
                     };
 
-                    let file_path = if let (Some(new_dir), Some(new_file)) = (
-                        msg.delete_on_post.get("new_dir"),
-                        msg.delete_on_post.get("new_file")
-                    ) {
+                    let file_path = if let (Some(new_dir), Some(new_file)) =
+                        (msg.delete_on_post.get("new_dir"), msg.delete_on_post.get("new_file"))
+                    {
                         if new_dir.is_empty() || new_dir == "." {
                             new_file.clone()
                         } else {
@@ -364,7 +414,10 @@ mod tests {
         let state = plugin.state.lock().unwrap();
         assert_eq!(state.reject_count, 1);
         assert_eq!(wl.rejected[0].report.as_ref().unwrap().code, 304);
-        assert_eq!(wl.rejected[0].report.as_ref().unwrap().message, "Not modified 1 (nodupe check)");
+        assert_eq!(
+            wl.rejected[0].report.as_ref().unwrap().message,
+            "Not modified 1 (nodupe check)"
+        );
     }
 
     #[tokio::test]
@@ -400,4 +453,3 @@ mod tests {
         assert_eq!(wl.rejected[0].get_id_str(), "http://localhost:8001/20261119/file.txt");
     }
 }
-

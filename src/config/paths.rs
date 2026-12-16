@@ -3,10 +3,10 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use std::path::PathBuf;
 use directories::ProjectDirs;
-use std::sync::Mutex;
 use lazy_static::lazy_static;
+use std::path::PathBuf;
+use std::sync::Mutex;
 
 lazy_static! {
     static ref CONFIG_DIR_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -20,7 +20,7 @@ pub fn set_config_dir_override(path: PathBuf) {
             expanded_path = PathBuf::from(home).join(&path_str[2..]);
         }
     }
-    
+
     if let Ok(mut guard) = CONFIG_DIR_OVERRIDE.lock() {
         *guard = Some(expanded_path);
     }
@@ -46,7 +46,7 @@ pub fn get_user_cache_dir(host_dir: Option<&str>) -> PathBuf {
             let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
             PathBuf::from(home).join(".cache").join("sr3rs")
         });
-    
+
     if let Some(h) = host_dir {
         base = base.join(h);
     }
@@ -81,27 +81,30 @@ pub fn get_log_filename(host_dir: Option<&str>, component: &str, configuration: 
     let config_part = configuration
         .map(|c| format!("_{}", c.trim_end_matches(".conf")))
         .unwrap_or_default();
-    
+
     get_log_dir(host_dir).join(format!("{}{}_{:02}.log", component, config_part, instance))
 }
 
 pub fn get_pid_filename(host_dir: Option<&str>, component: &str, configuration: Option<&str>, instance: u32) -> PathBuf {
-    let config_part = configuration
-        .map(|c| c.trim_end_matches(".conf"))
-        .unwrap_or("unknown");
-    
+    let config_part = configuration.map(|c| c.trim_end_matches(".conf")).unwrap_or("unknown");
+
     get_user_cache_dir(host_dir)
         .join(component)
         .join(config_part)
         .join(format!("{}_{}_{:02}.pid", component, config_part, instance))
 }
 
-pub fn find_pid_filename(host_dir: Option<&str>, component: &str, configuration: Option<&str>, instance: u32) -> Option<PathBuf> {
+pub fn find_pid_filename(
+    host_dir: Option<&str>,
+    component: &str,
+    configuration: Option<&str>,
+    instance: u32,
+) -> Option<PathBuf> {
     let p1 = get_pid_filename(host_dir, component, configuration, instance);
     if p1.exists() {
         return Some(p1);
     }
-    
+
     if host_dir.is_none() {
         if let Ok(h) = hostname::get() {
             let h_str = h.to_string_lossy();
@@ -128,11 +131,16 @@ pub fn get_metrics_filename(host_dir: Option<&str>, component: &str, configurati
     let config_part = configuration
         .map(|c| format!("_{}", c.trim_end_matches(".conf")))
         .unwrap_or_default();
-    
+
     get_metrics_dir(host_dir).join(format!("{}{}_{:02}.json", component, config_part, instance))
 }
 
-pub fn find_metrics_filename(host_dir: Option<&str>, component: &str, configuration: Option<&str>, instance: u32) -> Option<PathBuf> {
+pub fn find_metrics_filename(
+    host_dir: Option<&str>,
+    component: &str,
+    configuration: Option<&str>,
+    instance: u32,
+) -> Option<PathBuf> {
     let m1 = get_metrics_filename(host_dir, component, configuration, instance);
     if m1.exists() {
         return Some(m1);

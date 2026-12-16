@@ -4,10 +4,10 @@
 //
 
 use crate::flow::Worklist;
-use crate::Config;
 use crate::utils::redact_url;
-use std::time::Instant;
+use crate::Config;
 use chrono::Utc;
+use std::time::Instant;
 
 pub struct FlowLog {
     pub start_time: Instant,
@@ -48,7 +48,7 @@ impl FlowLog {
     pub fn after_accept(&mut self, _config: &Config, worklist: &Worklist) {
         self.reject_count += worklist.rejected.len() as u64;
         self.msg_count += worklist.incoming.len() as u64;
-        
+
         let now = Utc::now();
 
         for m in &worklist.rejected {
@@ -80,17 +80,34 @@ impl FlowLog {
     pub fn stats(&self, config: &Config) {
         let tot = self.msg_count + self.reject_count;
         let how_long = self.last_housekeeping.elapsed().as_secs_f64();
-        
-        let apc = if tot > 0 { 100.0 * self.msg_count as f64 / tot as f64 } else { 0.0 };
-        let rate = if how_long > 0.0 { self.msg_count as f64 / how_long } else { 0.0 };
+
+        let apc = if tot > 0 {
+            100.0 * self.msg_count as f64 / tot as f64
+        } else {
+            0.0
+        };
+        let rate = if how_long > 0.0 {
+            self.msg_count as f64 / how_long
+        } else {
+            0.0
+        };
 
         log::info!("--- Statistics ---");
         log::info!("Component: {}, Config: {:?}", config.component, config.configname);
-        log::info!("Messages received: {}, accepted: {}, rejected: {}", tot, self.msg_count, self.reject_count);
+        log::info!(
+            "Messages received: {}, accepted: {}, rejected: {}",
+            tot,
+            self.msg_count,
+            self.reject_count
+        );
         log::info!("Rate accepted: {:.1}% or {:.1} m/s", apc, rate);
         log::info!("Files transferred: {}, bytes: {}", self.transfer_count, self.file_bytes);
         if self.msg_count > 0 {
-            log::info!("Lag: average: {:.2}s, maximum: {:.2}s", self.lag_total / self.msg_count as f64, self.lag_max);
+            log::info!(
+                "Lag: average: {:.2}s, maximum: {:.2}s",
+                self.lag_total / self.msg_count as f64,
+                self.lag_max
+            );
         }
         log::info!("------------------");
     }

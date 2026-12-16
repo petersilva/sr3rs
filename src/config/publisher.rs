@@ -3,9 +3,9 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use serde::{Serialize, Deserialize};
-use std::path::PathBuf;
 use crate::config::credentials::Credential;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Publisher {
@@ -26,12 +26,7 @@ pub struct Publisher {
 }
 
 impl Publisher {
-    pub fn new(
-        broker: Option<Credential>,
-        exchange: Vec<String>,
-        topic_prefix: Vec<String>,
-        format: String,
-    ) -> Self {
+    pub fn new(broker: Option<Credential>, exchange: Vec<String>, topic_prefix: Vec<String>, format: String) -> Self {
         Self {
             broker,
             exchange,

@@ -3,14 +3,14 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use crate::flow::Worklist;
 use crate::flow::flowcb::FlowCB;
+use crate::flow::Worklist;
 use crate::message::Message;
 use crate::Config;
 use async_trait::async_trait;
-use std::collections::{VecDeque, HashMap};
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 pub struct SimpleDiskQueue {
     path: PathBuf,
@@ -19,7 +19,10 @@ pub struct SimpleDiskQueue {
 
 impl SimpleDiskQueue {
     pub fn new(path: PathBuf) -> Self {
-        let mut sq = Self { path, queue: VecDeque::new() };
+        let mut sq = Self {
+            path,
+            queue: VecDeque::new(),
+        };
         sq.load();
         sq
     }
@@ -135,11 +138,21 @@ impl QueueFile {
 
         // Pre-instance names: `post_retry.json`, `post_retry_pending.json`.
         if rest.is_empty() {
-            return Some(QueueFile { kind, owner: String::new(), slot: Slot::Active, staging: false });
+            return Some(QueueFile {
+                kind,
+                owner: String::new(),
+                slot: Slot::Active,
+                staging: false,
+            });
         }
         let body = rest.strip_prefix('_')?;
         if body == "pending" {
-            return Some(QueueFile { kind, owner: String::new(), slot: Slot::Pending, staging: false });
+            return Some(QueueFile {
+                kind,
+                owner: String::new(),
+                slot: Slot::Pending,
+                staging: false,
+            });
         }
 
         let (owner, qualifier) = match body.find('_') {
@@ -156,7 +169,12 @@ impl QueueFile {
             q if q.starts_with("pending_adopt_") => (Slot::Pending, true),
             _ => return None,
         };
-        Some(QueueFile { kind, owner: owner.to_string(), slot, staging })
+        Some(QueueFile {
+            kind,
+            owner: owner.to_string(),
+            slot,
+            staging,
+        })
     }
 }
 
@@ -199,12 +217,14 @@ pub struct RetryPlugin {
 
 impl RetryPlugin {
     pub fn new(config: &Config) -> Self {
-        let retry_refilter = config.options.get("retry_refilter")
+        let retry_refilter = config
+            .options
+            .get("retry_refilter")
             .map(|v| v.to_lowercase() == "true")
             .unwrap_or(false);
 
         let config_part = config.configname.clone().unwrap_or_else(|| "unknown".to_string());
-        
+
         let cache_dir = crate::config::paths::get_user_cache_dir(config.host_dir.as_deref())
             .join(&config.component)
             .join(config_part);
@@ -255,7 +275,9 @@ impl RetryPlugin {
     /// run, so the rename is both the claim and the collision avoidance.
     fn claim_path(&self, kind: &str, slot: Slot, from: &str) -> Option<PathBuf> {
         for n in 0..64u32 {
-            let p = self.cache_dir.join(queue_filename(kind, &self.queue_id, slot, Some((from, n))));
+            let p = self
+                .cache_dir
+                .join(queue_filename(kind, &self.queue_id, slot, Some((from, n))));
             if !p.exists() {
                 return Some(p);
             }
@@ -274,7 +296,11 @@ impl RetryPlugin {
         }
         if let Ok(instance) = owner.parse::<u32>() {
             let pid_file = crate::config::paths::find_pid_filename(
-                self.host_dir.as_deref(), &self.component, self.configname.as_deref(), instance);
+                self.host_dir.as_deref(),
+                &self.component,
+                self.configname.as_deref(),
+                instance,
+            );
             if let Some(pf) = pid_file {
                 if let Ok(s) = std::fs::read_to_string(&pf) {
                     if let Ok(pid) = s.trim().parse::<i32>() {
@@ -371,7 +397,8 @@ impl RetryPlugin {
     }
 
     fn get_retry_count(msg: &Message) -> u32 {
-        msg.delete_on_post.get("_isRetry")
+        msg.delete_on_post
+            .get("_isRetry")
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(0)
     }
@@ -400,7 +427,13 @@ impl FlowCB for RetryPlugin {
 
     fn has_pending_retries(&self) -> bool {
         let dl_len = self.download_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
-        let dl_p_len = self.pending_download_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
+        let dl_p_len = self
+            .pending_download_retry
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|q| q.len())
+            .unwrap_or(0);
         let post_len = self.post_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
         let post_p_len = self.pending_post_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
 
@@ -421,7 +454,11 @@ impl FlowCB for RetryPlugin {
         // Collect whatever runs that are no longer alive left behind.
         self.adopt_orphans();
 
-        crate::debug!("RetryPlugin on_start: initialized queues {} in {}", self.queue_id, self.cache_dir.display());
+        crate::debug!(
+            "RetryPlugin on_start: initialized queues {} in {}",
+            self.queue_id,
+            self.cache_dir.display()
+        );
         Ok(())
     }
 
@@ -468,7 +505,11 @@ impl FlowCB for RetryPlugin {
         }
 
         if dl_rotated > 0 || post_rotated > 0 {
-            crate::info!("RetryPlugin housekeeping: rotated pending retries into active queue. dl={}, post={}", dl_rotated, post_rotated);
+            crate::info!(
+                "RetryPlugin housekeeping: rotated pending retries into active queue. dl={}, post={}",
+                dl_rotated,
+                post_rotated
+            );
         }
 
         // Purge expired messages from all queues
@@ -487,7 +528,11 @@ impl FlowCB for RetryPlugin {
                 purged += q.retain(|m| !self.is_expired(m));
             }
             if purged > 0 {
-                crate::info!("RetryPlugin housekeeping: purged {} expired messages (retry_ttl={:.1}s)", purged, self.retry_ttl.as_secs_f64());
+                crate::info!(
+                    "RetryPlugin housekeeping: purged {} expired messages (retry_ttl={:.1}s)",
+                    purged,
+                    self.retry_ttl.as_secs_f64()
+                );
             }
         }
 
@@ -547,7 +592,13 @@ impl FlowCB for RetryPlugin {
                 let expired = self.is_expired(&m);
 
                 if (self.retry_count_max > 0 && count > self.retry_count_max) || expired {
-                    crate::error!("gave up after {} retry rounds (expired={}): {}/{}", count, expired, m.base_url, m.rel_path);
+                    crate::error!(
+                        "gave up after {} retry rounds (expired={}): {}/{}",
+                        count,
+                        expired,
+                        m.base_url,
+                        m.rel_path
+                    );
                     gave_up.push(m);
                 } else {
                     to_retry.push(m);
@@ -568,7 +619,7 @@ impl FlowCB for RetryPlugin {
                 // They are no longer in 'failed' for this cycle, because they are 'handled' by retry.
                 wl.rejected.extend(to_retry);
             }
-            
+
             // The ones we gave up on go back to wl.failed.
             wl.failed.extend(gave_up);
         }
@@ -599,7 +650,13 @@ impl FlowCB for RetryPlugin {
                 for m in msgs {
                     if self.is_expired(&m) {
                         let age = (chrono::Utc::now() - m.pub_time).num_milliseconds() as f64 / 1000.0;
-                        crate::info!("RetryPlugin: dropping expired message from post retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}", age, self.retry_ttl.as_secs_f64(), m.base_url, m.rel_path);
+                        crate::info!(
+                            "RetryPlugin: dropping expired message from post retry queue (age {:.1}s > retry_ttl {:.1}s): {}/{}",
+                            age,
+                            self.retry_ttl.as_secs_f64(),
+                            m.base_url,
+                            m.rel_path
+                        );
                     } else {
                         valid_msgs.push(m);
                     }
@@ -626,7 +683,13 @@ impl FlowCB for RetryPlugin {
                 let expired = self.is_expired(&m);
 
                 if (self.retry_count_max > 0 && count > self.retry_count_max) || expired {
-                    crate::error!("gave up after {} retry rounds (expired={}): {}/{}", count, expired, m.base_url, m.rel_path);
+                    crate::error!(
+                        "gave up after {} retry rounds (expired={}): {}/{}",
+                        count,
+                        expired,
+                        m.base_url,
+                        m.rel_path
+                    );
                     gave_up.push(m);
                 } else {
                     to_retry.push(m);
@@ -645,7 +708,7 @@ impl FlowCB for RetryPlugin {
                 // For post failures, they are already "after_work", so moving to rejected is fine for ACKing.
                 wl.rejected.extend(to_retry);
             }
-            
+
             wl.failed.extend(gave_up);
         }
         Ok(())
@@ -653,15 +716,21 @@ impl FlowCB for RetryPlugin {
 
     fn metrics_report(&self) -> HashMap<String, String> {
         let mut m = HashMap::new();
-        
+
         let dl_len = self.download_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
-        let dl_pending_len = self.pending_download_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
+        let dl_pending_len = self
+            .pending_download_retry
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|q| q.len())
+            .unwrap_or(0);
         let post_len = self.post_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
         let post_pending_len = self.pending_post_retry.lock().unwrap().as_ref().map(|q| q.len()).unwrap_or(0);
-        
+
         m.insert("msgs_in_download_retry".to_string(), (dl_len + dl_pending_len).to_string());
         m.insert("msgs_in_post_retry".to_string(), (post_len + post_pending_len).to_string());
-        
+
         m
     }
 }
@@ -827,14 +896,27 @@ mod tests {
 
         config.instance = Some(3);
         let daemon = RetryPlugin::new(&config);
-        assert_eq!(daemon.path_for("post", Slot::Active).file_name().unwrap(), "post_retry_003.json");
-        assert_eq!(daemon.path_for("post", Slot::Pending).file_name().unwrap(), "post_retry_003_pending.json");
-        assert_eq!(daemon.path_for("work", Slot::Active).file_name().unwrap(), "work_retry_003.json");
+        assert_eq!(
+            daemon.path_for("post", Slot::Active).file_name().unwrap(),
+            "post_retry_003.json"
+        );
+        assert_eq!(
+            daemon.path_for("post", Slot::Pending).file_name().unwrap(),
+            "post_retry_003_pending.json"
+        );
+        assert_eq!(
+            daemon.path_for("work", Slot::Active).file_name().unwrap(),
+            "work_retry_003.json"
+        );
 
         config.instance = None;
         let interactive = RetryPlugin::new(&config);
         assert_eq!(
-            interactive.path_for("post", Slot::Active).file_name().unwrap().to_string_lossy(),
+            interactive
+                .path_for("post", Slot::Active)
+                .file_name()
+                .unwrap()
+                .to_string_lossy(),
             format!("post_retry_pid{}.json", std::process::id())
         );
     }
@@ -853,11 +935,15 @@ mod tests {
         // Instance 1 ran before, died, and never came back.
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(cache_dir.join("post_test_adopt_01.pid"), "999999999").unwrap();
-        queue_file(&cache_dir.join("post_retry_001.json"),
-                   vec![Message::new("http://example.com", "orphan.txt")]);
+        queue_file(
+            &cache_dir.join("post_retry_001.json"),
+            vec![Message::new("http://example.com", "orphan.txt")],
+        );
         // ... and so did a release that did not scope queue files yet.
-        queue_file(&cache_dir.join("post_retry_pending.json"),
-                   vec![Message::new("http://example.com", "legacy.txt")]);
+        queue_file(
+            &cache_dir.join("post_retry_pending.json"),
+            vec![Message::new("http://example.com", "legacy.txt")],
+        );
         // An empty leftover must not turn into an empty queue of our own.
         queue_file(&cache_dir.join("work_retry.json"), Vec::new());
 
@@ -895,8 +981,10 @@ mod tests {
         std::fs::create_dir_all(&cache_dir).unwrap();
         // Instance 1 is this very process, so its queue must stay untouched.
         std::fs::write(cache_dir.join("post_test_live_01.pid"), std::process::id().to_string()).unwrap();
-        queue_file(&cache_dir.join("post_retry_001.json"),
-                   vec![Message::new("http://example.com", "live.txt")]);
+        queue_file(
+            &cache_dir.join("post_retry_001.json"),
+            vec![Message::new("http://example.com", "live.txt")],
+        );
 
         let mut plugin = RetryPlugin::new(&config);
         plugin.on_start().await.unwrap();
@@ -944,7 +1032,8 @@ mod tests {
         m.delete_on_post.insert("_mirror".into(), "true".into());
         m.delete_on_post.insert("new_dir".into(), "20200105/WXO-DD".into());
         m.delete_on_post.insert("new_file".into(), "c.txt".into());
-        m.delete_on_post.insert("_post_rel_path".into(), "20200105/WXO-DD/c.txt".into());
+        m.delete_on_post
+            .insert("_post_rel_path".into(), "20200105/WXO-DD/c.txt".into());
         m.delete_on_post.insert("_isRetry".into(), "1".into());
 
         queue_file(&path, vec![m.clone()]);

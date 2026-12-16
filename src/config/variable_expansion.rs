@@ -3,10 +3,10 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use regex::{Regex, Captures};
 use chrono::Utc;
-use std::collections::HashMap;
 use lazy_static::lazy_static;
+use regex::{Captures, Regex};
+use std::collections::HashMap;
 
 lazy_static! {
     static ref VAR_RE: Regex = Regex::new(r"\$\{(?P<var>[^}]+)\}").unwrap();
@@ -15,10 +15,10 @@ lazy_static! {
 
 pub fn expand_variables(text: &str, vars: &HashMap<String, String>) -> String {
     let now = Utc::now();
-    
+
     let result = VAR_RE.replace_all(text, |caps: &Captures| {
         let var = &caps["var"];
-        
+
         // Handle strftime patterns directly if they start with %
         if var.starts_with('%') {
             return now.format(var).to_string();
@@ -55,11 +55,7 @@ pub fn expand_variables(text: &str, vars: &HashMap<String, String>) -> String {
 /// By default, `${0}` is the full match and `${1}` is the first capture.
 /// Sundew compatibility mode shifts the indices so `${0}` is the first
 /// capture. Missing or unmatched groups remain untouched.
-pub fn expand_regex_groups(
-    text: &str,
-    groups: &[Option<String>],
-    sundew_compat_first_group_is_zero: bool,
-) -> String {
+pub fn expand_regex_groups(text: &str, groups: &[Option<String>], sundew_compat_first_group_is_zero: bool) -> String {
     VAR_RE
         .replace_all(text, |caps: &Captures| {
             let var = &caps["var"];
@@ -91,10 +87,10 @@ mod tests {
     fn test_basic_expansion() {
         let mut vars = HashMap::new();
         vars.insert("SOURCE".to_string(), "mysource".to_string());
-        
+
         let input = "/data/${SOURCE}/${YYYYMMDD}/file.txt";
         let expanded = expand_variables(input, &vars);
-        
+
         let now = Utc::now();
         let expected = format!("/data/mysource/{}/file.txt", now.format("%Y%m%d"));
         assert_eq!(expanded, expected);
@@ -142,9 +138,6 @@ mod tests {
             Some("file".to_string()),
             Some("txt".to_string()),
         ];
-        assert_eq!(
-            expand_regex_groups("${0}/${1}/${2}", &groups, true),
-            "path/file/txt"
-        );
+        assert_eq!(expand_regex_groups("${0}/${1}/${2}", &groups, true), "path/file/txt");
     }
 }

@@ -1,45 +1,34 @@
 use crate::Message;
 use std::collections::HashMap;
 
+pub mod swim;
 pub mod v02;
 pub mod v03;
-pub mod swim;
 pub mod wis;
 
 pub trait PostFormat: Send + Sync {
     fn name(&self) -> &'static str;
     fn content_type(&self) -> &'static str;
-    
-    fn mine(
-        &self,
-        payload: &[u8],
-        headers: &HashMap<String, String>,
-        content_type: &str,
-        options: &serde_json::Value,
-    ) -> bool;
-    
-    fn import_mine(
-        &self,
-        body: &[u8],
-        headers: &HashMap<String, String>,
-        options: &serde_json::Value,
-    ) -> Option<Message>;
-    
-    fn export_mine(
-        &self,
-        msg: &Message,
-        options: &serde_json::Value,
-    ) -> Option<(String, HashMap<String, String>, String)>;
+
+    fn mine(&self, payload: &[u8], headers: &HashMap<String, String>, content_type: &str, options: &serde_json::Value) -> bool;
+
+    fn import_mine(&self, body: &[u8], headers: &HashMap<String, String>, options: &serde_json::Value) -> Option<Message>;
+
+    fn export_mine(&self, msg: &Message, options: &serde_json::Value) -> Option<(String, HashMap<String, String>, String)>;
 }
 
 pub fn topic_derive(msg: &Message, options: &serde_json::Value) -> Vec<String> {
     // simplified topic derive matching python
     let mut topic = vec![];
-    
+
     let mut topic_prefix = if let Some(publishers) = options.get("publishers").and_then(|p| p.as_array()) {
         if let Some(publisher_index) = options.get("publisher_index").and_then(|i| i.as_u64()) {
             if let Some(p) = publishers.get(publisher_index as usize) {
-                if let Some(tp) = p.get("topicPrefix").or_else(|| p.get("topic_prefix")).and_then(|tp| tp.as_array()) {
+                if let Some(tp) = p
+                    .get("topicPrefix")
+                    .or_else(|| p.get("topic_prefix"))
+                    .and_then(|tp| tp.as_array())
+                {
                     tp.iter()
                         .filter_map(|v| v.as_str().map(String::from))
                         .collect::<Vec<String>>()
@@ -57,8 +46,13 @@ pub fn topic_derive(msg: &Message, options: &serde_json::Value) -> Vec<String> {
     };
 
     if topic_prefix.is_empty() {
-        if let Some(tp) = options.get("topicPrefix").or_else(|| options.get("topic_prefix")).and_then(|tp| tp.as_array()) {
-            topic_prefix = tp.iter()
+        if let Some(tp) = options
+            .get("topicPrefix")
+            .or_else(|| options.get("topic_prefix"))
+            .and_then(|tp| tp.as_array())
+        {
+            topic_prefix = tp
+                .iter()
                 .filter_map(|v| v.as_str().map(String::from))
                 .collect::<Vec<String>>();
         }

@@ -3,12 +3,12 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use crate::flow::{Flow, Worklist, BaseFlow};
-use crate::Config;
 use crate::config::subscription::Subscription;
+use crate::flow::{BaseFlow, Flow, Worklist};
 use crate::message::Message;
 use crate::moth::{DisconnectedMoth, Moth, MothFactory};
 use crate::utils::redact_url;
+use crate::Config;
 use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -17,10 +17,7 @@ use tokio::sync::Mutex;
 /// subscription may carry bindings on more than one exchange (for example
 /// multi_static_flow's cdnld_f21 uses xcsarra1 and xcsarra2), so bind each
 /// exchange separately instead of assuming the first one applies to all topics.
-async fn subscribe_all_bindings(
-    moth: &mut Box<dyn Moth>,
-    sub: &Subscription,
-) -> anyhow::Result<()> {
+async fn subscribe_all_bindings(moth: &mut Box<dyn Moth>, sub: &Subscription) -> anyhow::Result<()> {
     let mut by_exchange: Vec<(String, Vec<String>)> = Vec::new();
     for b in &sub.bindings {
         let exchange = b.exchange.clone().unwrap_or_else(|| "xpublic".to_string());
@@ -67,11 +64,8 @@ impl MothConsumer {
             config.prefetch as u16,
             sub.queue.expire,
         );
-        fresh_moth
-            .set_queue_options(sub.queue.declare, sub.queue.bind);
-        fresh_moth.set_message_count_in_flight_receive_max(
-            sub.queue.message_count_in_flight_receive_max as u16,
-        );
+        fresh_moth.set_queue_options(sub.queue.declare, sub.queue.bind);
+        fresh_moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
 
         if let Err(error) = subscribe_all_bindings(&mut fresh_moth, sub).await {
             let _ = fresh_moth.close().await;
@@ -82,7 +76,7 @@ impl MothConsumer {
             return Err(error);
         }
         self.moth = fresh_moth;
-        
+
         Ok(())
     }
 }
@@ -148,7 +142,10 @@ impl SubscribeFlow {
             total_drained += 1;
         }
         if total_drained > 0 {
-            log::info!("FLUSH: drained {} prefetched messages from local memory buffer.", total_drained);
+            log::info!(
+                "FLUSH: drained {} prefetched messages from local memory buffer.",
+                total_drained
+            );
             worklist.gathered_from_mq += total_drained;
         }
         Ok(total_drained)
@@ -168,7 +165,7 @@ impl SubscribeFlow {
                 }
             }
         }
-        
+
         if declare || consume {
             let subscriptions_count = self.base.config.subscriptions.len();
             for idx in 0..subscriptions_count {
@@ -180,9 +177,11 @@ impl SubscribeFlow {
         if consume {
             let publishers_config = self.base.config.publishers.clone();
             for (idx, p_cfg) in publishers_config.into_iter().enumerate() {
-                let cred = p_cfg.broker.as_ref()
+                let cred = p_cfg
+                    .broker
+                    .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("Publisher missing broker credentials"))?;
-                
+
                 let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
                 broker.user = Some(cred.url.username().to_string());
                 broker.password = cred.url.password().map(String::from);
@@ -202,7 +201,11 @@ impl SubscribeFlow {
                         (m, !p_cfg.exchange_declare || (declare && all_ok))
                     }
                     Err(e) => {
-                        log::warn!("Initial publisher connect to {} failed ({}); will reconnect on publish", broker.redacted(), e);
+                        log::warn!(
+                            "Initial publisher connect to {} failed ({}); will reconnect on publish",
+                            broker.redacted(),
+                            e
+                        );
                         (Box::new(DisconnectedMoth) as Box<dyn Moth>, false)
                     }
                 };
@@ -228,35 +231,48 @@ impl SubscribeFlow {
 
     async fn connect_subscription_full(&mut self, idx: usize, declare: bool, consume: bool) -> anyhow::Result<()> {
         let sub = &self.base.config.subscriptions[idx];
-        let cred = sub.broker.as_ref()
+        let cred = sub
+            .broker
+            .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
-        
+
         let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
         broker.user = Some(cred.url.username().to_string());
         broker.password = cred.url.password().map(String::from);
 
         log::info!("Connecting to broker: {}", broker.redacted());
-        
+
         let moth: Box<dyn Moth> = match MothFactory::new(&broker, true).await {
             Ok(mut m) => {
-                m.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
-                m.set_queue_options(sub.queue.declare, sub.queue.bind);
-                m.set_message_count_in_flight_receive_max(
-                    sub.queue.message_count_in_flight_receive_max as u16,
+                m.set_consume_options(
+                    &sub.queue.name,
+                    self.base.config.moth_instance(),
+                    self.base.config.prefetch as u16,
+                    sub.queue.expire,
                 );
+                m.set_queue_options(sub.queue.declare, sub.queue.bind);
+                m.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
                 let mut setup_ok = true;
                 if declare {
                     if let Err(e) = subscribe_all_bindings(&mut m, sub).await {
                         if !consume {
                             return Err(e);
                         }
-                        log::warn!("Initial subscription binding to {} failed ({}); consumer will retry", broker.redacted(), e);
+                        log::warn!(
+                            "Initial subscription binding to {} failed ({}); consumer will retry",
+                            broker.redacted(),
+                            e
+                        );
                         setup_ok = false;
                     }
                 }
                 if consume && setup_ok {
                     if let Err(e) = m.start_consume().await {
-                        log::warn!("Initial start_consume on {} failed ({}); consumer will retry", broker.redacted(), e);
+                        log::warn!(
+                            "Initial start_consume on {} failed ({}); consumer will retry",
+                            broker.redacted(),
+                            e
+                        );
                         setup_ok = false;
                     }
                 }
@@ -271,13 +287,16 @@ impl SubscribeFlow {
                 if !consume {
                     return Err(e);
                 }
-                log::warn!("Initial consumer connect to {} failed ({}); consumer will retry in background", broker.redacted(), e);
+                log::warn!(
+                    "Initial consumer connect to {} failed ({}); consumer will retry in background",
+                    broker.redacted(),
+                    e
+                );
                 Box::new(DisconnectedMoth)
             }
         };
 
         if consume {
-
             let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel::<ConsumerCommand>(500);
             let tx = self.incoming_tx.clone();
             let config_clone = self.base.config.clone();
@@ -405,7 +424,7 @@ impl SubscribeFlow {
                 handles.push(handle);
             }
         } else {
-             self.declaration_moths.push(Arc::new(Mutex::new(moth)));
+            self.declaration_moths.push(Arc::new(Mutex::new(moth)));
         }
 
         Ok(())
@@ -445,14 +464,19 @@ impl Flow for SubscribeFlow {
                 continue;
             }
 
-            let cred = p_cfg.broker.as_ref()
+            let cred = p_cfg
+                .broker
+                .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Publisher missing broker credentials"))?;
-            
+
             let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
 
-            log::info!("Connecting publisher to broker for exchange declaration: {}", broker.redacted());
+            log::info!(
+                "Connecting publisher to broker for exchange declaration: {}",
+                broker.redacted()
+            );
             let mut moth = MothFactory::new(&broker, false).await?;
 
             for exchange in &p_cfg.exchange {
@@ -472,19 +496,24 @@ impl Flow for SubscribeFlow {
             if !sub.queue.declare {
                 continue;
             }
-            let cred = sub.broker.as_ref()
+            let cred = sub
+                .broker
+                .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
-            
+
             let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
 
             let mut moth = MothFactory::new(&broker, true).await?;
-            moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
-            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
-            moth.set_message_count_in_flight_receive_max(
-                sub.queue.message_count_in_flight_receive_max as u16,
+            moth.set_consume_options(
+                &sub.queue.name,
+                self.base.config.moth_instance(),
+                self.base.config.prefetch as u16,
+                sub.queue.expire,
             );
+            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
+            moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
             moth.declare_queue(&sub.queue.name).await?;
             self.declaration_moths.push(Arc::new(Mutex::new(moth)));
         }
@@ -498,19 +527,24 @@ impl Flow for SubscribeFlow {
             if !sub.queue.bind {
                 continue;
             }
-            let cred = sub.broker.as_ref()
+            let cred = sub
+                .broker
+                .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
-            
+
             let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
 
             let mut moth = MothFactory::new(&broker, true).await?;
-            moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
-            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
-            moth.set_message_count_in_flight_receive_max(
-                sub.queue.message_count_in_flight_receive_max as u16,
+            moth.set_consume_options(
+                &sub.queue.name,
+                self.base.config.moth_instance(),
+                self.base.config.prefetch as u16,
+                sub.queue.expire,
             );
+            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
+            moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
             // Group bindings by exchange: one subscription may span multiple
             // exchanges (e.g. multi_static_flow's cdnld_f21).
             let mut by_exchange: Vec<(String, Vec<String>)> = Vec::new();
@@ -537,8 +571,11 @@ impl Flow for SubscribeFlow {
     }
 
     async fn cleanup(&self) -> anyhow::Result<()> {
-        log::info!("Cleaning up broker resources for {}", self.base.config.configname.as_deref().unwrap_or("unknown"));
-        
+        log::info!(
+            "Cleaning up broker resources for {}",
+            self.base.config.configname.as_deref().unwrap_or("unknown")
+        );
+
         let mut deleted_queues = std::collections::HashSet::new();
         let mut last_log_time = std::time::Instant::now() - std::time::Duration::from_secs(11);
 
@@ -546,7 +583,10 @@ impl Flow for SubscribeFlow {
         let mut broker_map = std::collections::HashMap::new();
         for sub in &self.base.config.subscriptions {
             if let Some(cred) = &sub.broker {
-                broker_map.entry(cred.url.to_string()).or_insert_with(Vec::new).push(sub.queue.name.clone());
+                broker_map
+                    .entry(cred.url.to_string())
+                    .or_insert_with(Vec::new)
+                    .push(sub.queue.name.clone());
             }
         }
 
@@ -593,29 +633,22 @@ impl Flow for SubscribeFlow {
                         );
                         last_log_time = std::time::Instant::now();
                     }
-                    match MothFactory::purge_mqtt_sessions(
-                        &broker,
-                        &queue_name,
-                        self.base.config.instances,
-                    )
-                    .await
-                    {
+                    match MothFactory::purge_mqtt_sessions(&broker, &queue_name, self.base.config.instances).await {
                         Ok(()) => {
                             deleted_queues.insert(queue_name);
                         }
                         Err(e) => {
-                            log::warn!(
-                                "Failed to purge MQTT sessions for queue {}: {}",
-                                queue_name,
-                                e
-                            );
+                            log::warn!("Failed to purge MQTT sessions for queue {}: {}", queue_name, e);
                         }
                     }
                 }
                 continue;
             }
 
-            log::info!("Connecting to broker for standalone queue deletion: {}", redact_url(&broker_url));
+            log::info!(
+                "Connecting to broker for standalone queue deletion: {}",
+                redact_url(&broker_url)
+            );
             if let Ok(mut moth) = MothFactory::new(&broker, false).await {
                 for q_name in queues {
                     if !deleted_queues.contains(&q_name) {
@@ -626,7 +659,7 @@ impl Flow for SubscribeFlow {
                         match moth.delete_queue(&q_name).await {
                             Ok(_) => {
                                 deleted_queues.insert(q_name);
-                            },
+                            }
                             Err(e) => log::warn!("Failed to delete queue {}: {}", q_name, e),
                         }
                     }
@@ -752,7 +785,10 @@ impl Flow for SubscribeFlow {
         let mut flush_wl = Worklist::new();
         let _ = self.drain_prefetched(&mut flush_wl).await;
         if !flush_wl.incoming.is_empty() {
-            log::info!("SHUTDOWN: flushing and processing {} prefetched messages before close...", flush_wl.incoming.len());
+            log::info!(
+                "SHUTDOWN: flushing and processing {} prefetched messages before close...",
+                flush_wl.incoming.len()
+            );
             let _ = self.filter(&mut flush_wl).await;
             let _ = self.accept(&mut flush_wl).await;
             let _ = self.work(&mut flush_wl).await;
@@ -835,7 +871,9 @@ impl MothPublisher {
             vec![&exchanges[idx]]
         };
 
-        let attempts = self.options.get("attempts")
+        let attempts = self
+            .options
+            .get("attempts")
             .and_then(|v| v.as_u64())
             .map(|v| v as u32)
             .unwrap_or(3)
@@ -849,7 +887,13 @@ impl MothPublisher {
                 if self.moth.is_closed() {
                     if let Err(e) = self.reconnect().await {
                         if attempts > 1 {
-                            log::warn!("Publish attempt {}/{} failed to connect for exchange {}: {}. Retrying...", attempt, attempts, exchange, e);
+                            log::warn!(
+                                "Publish attempt {}/{} failed to connect for exchange {}: {}. Retrying...",
+                                attempt,
+                                attempts,
+                                exchange,
+                                e
+                            );
                         }
                         last_err = Some(e);
                         if attempt < attempts {
@@ -865,7 +909,13 @@ impl MothPublisher {
                         break;
                     }
                     Err(e) => {
-                        log::warn!("Publish attempt {}/{} failed for exchange {}: {}. Retrying reconnect...", attempt, attempts, exchange, e);
+                        log::warn!(
+                            "Publish attempt {}/{} failed for exchange {}: {}. Retrying reconnect...",
+                            attempt,
+                            attempts,
+                            exchange,
+                            e
+                        );
                         last_err = Some(e);
                         let _ = self.reconnect().await;
                         if attempt < attempts {

@@ -1,6 +1,6 @@
-use sha2::{Sha512 as Sha512Hasher, Digest};
-use base64::{Engine as _, engine::general_purpose};
 use super::Identity;
+use base64::{engine::general_purpose, Engine as _};
+use sha2::{Digest, Sha512 as Sha512Hasher};
 
 pub struct Sha512 {
     hasher: Sha512Hasher,
@@ -51,7 +51,7 @@ mod tests {
     fn test_set_path() {
         let mut hash = Sha512::new();
         hash.set_path("dummy_path.txt");
-        
+
         // When initialized or reset, the digest should be the sha512 of empty string
         assert_eq!(
             hash.value(),
@@ -63,7 +63,7 @@ mod tests {
     fn test_update() {
         let mut hash = Sha512::new();
         hash.set_path("dummy_path.txt");
-        
+
         hash.update(b"randomstring");
         assert_eq!(
             hash.value(),

@@ -1,6 +1,6 @@
-use md5::{Context};
-use base64::{Engine as _, engine::general_purpose};
 use super::Identity;
+use base64::{engine::general_purpose, Engine as _};
+use md5::Context;
 
 pub struct Md5 {
     context: Context,
@@ -8,9 +8,7 @@ pub struct Md5 {
 
 impl Md5 {
     pub fn new() -> Self {
-        Self {
-            context: Context::new(),
-        }
+        Self { context: Context::new() }
     }
 }
 
@@ -52,7 +50,7 @@ mod tests {
     fn test_set_path() {
         let mut hash = Md5::new();
         hash.set_path("dummy_path.txt");
-        
+
         // The MD5 digest of an empty string
         assert_eq!(hash.value(), "1B2M2Y8AsgTpgAmY7PhCfg==");
     }
@@ -61,7 +59,7 @@ mod tests {
     fn test_update() {
         let mut hash = Md5::new();
         hash.set_path("dummy_path.txt");
-        
+
         hash.update(b"randomstring");
         assert_eq!(hash.value(), "tpDC1B4RAL5h8WAs1C1OFg==");
 

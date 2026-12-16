@@ -3,18 +3,18 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use crate::flow::Worklist;
 use crate::flow::flowcb::FlowCB;
+use crate::flow::Worklist;
 use crate::message::Message;
 use crate::Config;
 use async_trait::async_trait;
 use chrono::Utc;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use percent_encoding::{utf8_percent_encode, percent_decode_str, NON_ALPHANUMERIC};
 
 struct NoDupeState {
     cache_dict: HashMap<String, HashMap<String, f64>>,
@@ -36,7 +36,7 @@ pub struct DiskNoDupePlugin {
 impl DiskNoDupePlugin {
     pub fn new(config: &Config) -> Self {
         let config_part = config.configname.clone().unwrap_or_else(|| "unknown".to_string());
-        
+
         let cache_file = crate::config::paths::get_user_cache_dir(config.host_dir.as_deref())
             .join(&config.component)
             .join(&config_part)
@@ -74,7 +74,7 @@ impl DiskNoDupePlugin {
             let mut kdict = HashMap::new();
             kdict.insert(relpath.to_string(), now);
             state.cache_dict.insert(key.to_string(), kdict);
-            
+
             if let Some(fp) = &mut state.fp {
                 let _ = writeln!(fp, "{} {:.6} {}", key, now, qpath);
             }
@@ -136,11 +136,7 @@ impl DiskNoDupePlugin {
                     );
                 }
             }
-            crate::debug!(
-                "DiskNoDupePlugin: removed failed item from cache: key={} path={}",
-                key,
-                path
-            );
+            crate::debug!("DiskNoDupePlugin: removed failed item from cache: key={} path={}", key, path);
         }
     }
 
@@ -199,7 +195,11 @@ impl DiskNoDupePlugin {
                         }
                     }
                 } else {
-                    crate::error!("load corrupted: lineno={}, cache_file={}", lineno + 1, state.cache_file.display());
+                    crate::error!(
+                        "load corrupted: lineno={}, cache_file={}",
+                        lineno + 1,
+                        state.cache_file.display()
+                    );
                 }
             }
         }
@@ -305,8 +305,16 @@ impl FlowCB for DiskNoDupePlugin {
         let mut state = self.state.lock().unwrap();
         let now = Self::now_flt();
 
-        let min_mtime = if self.file_age_max > 0.0 { now - self.file_age_max } else { 0.0 };
-        let max_mtime = if self.file_age_min > 0.0 { now - self.file_age_min } else { now + 100.0 };
+        let min_mtime = if self.file_age_max > 0.0 {
+            now - self.file_age_max
+        } else {
+            0.0
+        };
+        let max_mtime = if self.file_age_min > 0.0 {
+            now - self.file_age_min
+        } else {
+            now + 100.0
+        };
 
         let mut new_incoming = Vec::new();
 
@@ -326,7 +334,10 @@ impl FlowCB for DiskNoDupePlugin {
             }
 
             let is_retry = m.delete_on_post.contains_key("_isRetry")
-                || m.delete_on_post.get("_isRetry").map(|s| s != "0" && !s.is_empty()).unwrap_or(false)
+                || m.delete_on_post
+                    .get("_isRetry")
+                    .map(|s| s != "0" && !s.is_empty())
+                    .unwrap_or(false)
                 || m.delete_on_post.contains_key("_is_retry");
 
             let key = super::derive_key(&m);
@@ -355,16 +366,19 @@ impl FlowCB for DiskNoDupePlugin {
     async fn on_housekeeping(&self) -> anyhow::Result<()> {
         let mut state = self.state.lock().unwrap();
         let now = Self::now_flt();
-        
+
         let count = state.count;
         Self::save(&mut state, now);
-        
+
         let new_count = state.count;
         let elapsed = now - state.last_time;
         if state.last_count > 0 || count > 0 || new_count > 0 {
             crate::info!(
                 "was {}, but since {:5.2} sec, increased up to {}, now saved {} entries",
-                state.last_count, elapsed, count, new_count
+                state.last_count,
+                elapsed,
+                count,
+                new_count
             );
         }
 
@@ -387,9 +401,9 @@ impl FlowCB for DiskNoDupePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
-    use crate::message::Message;
     use crate::flow::Worklist;
+    use crate::message::Message;
+    use tempfile::tempdir;
 
     fn make_message() -> Message {
         let mut m = Message::new("https://NotARealURL", "ThisIsAPath/To/A/File.txt");
@@ -431,7 +445,7 @@ mod tests {
 
         // Test restart persistence
         plugin.on_stop().await.unwrap();
-        
+
         let mut plugin2 = DiskNoDupePlugin::new(&config);
         {
             let mut state = plugin2.state.lock().unwrap();
@@ -493,7 +507,7 @@ mod tests {
         config.nodupe_ttl = std::time::Duration::from_secs(3600);
 
         let now = DiskNoDupePlugin::now_flt();
-        
+
         let mut plugin = DiskNoDupePlugin::new(&config);
         {
             let mut state = plugin.state.lock().unwrap();
@@ -502,15 +516,15 @@ mod tests {
         plugin.on_start().await.unwrap();
 
         let mut wl = Worklist::new();
-        
+
         // Too old
         let mut m_old = make_message();
         m_old.fields.insert("mtime".to_string(), (now - 4000.0).to_string());
-        
+
         // Too new
         let mut m_new = make_message();
         m_new.fields.insert("mtime".to_string(), (now - 5.0).to_string());
-        
+
         // Just right
         let mut m_ok = make_message();
         m_ok.rel_path = "ok.txt".to_string();
@@ -524,7 +538,7 @@ mod tests {
 
         assert_eq!(wl.incoming.len(), 1);
         assert_eq!(wl.rejected.len(), 2);
-        
+
         assert!(wl.rejected[0].delete_on_post.get("reject").unwrap().contains("too old"));
         assert!(wl.rejected[1].delete_on_post.get("reject").unwrap().contains("too new"));
     }
@@ -572,4 +586,3 @@ mod tests {
         assert_eq!(wl3.incoming.len(), 1);
     }
 }
-

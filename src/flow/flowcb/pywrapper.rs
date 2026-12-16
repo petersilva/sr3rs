@@ -3,17 +3,17 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use crate::flow::Worklist;
 use crate::flow::flowcb::FlowCB;
+use crate::flow::Worklist;
 use crate::message::Message;
 use crate::Config;
 use async_trait::async_trait;
+use lazy_static::lazy_static;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use lazy_static::lazy_static;
 
 /// What separates entries in `PATH`-style variables: `:` on unix, `;` on
 /// windows.  Mirrors Python's `os.pathsep`.
@@ -71,10 +71,7 @@ fn python_plugin_roots() -> Vec<PathBuf> {
                         roots.push(path);
                     }
                 } else {
-                    crate::warn!(
-                        "$SR3RS_PYTHON_PLUGINS_DIR entry '{}' does not exist, ignoring",
-                        entry
-                    );
+                    crate::warn!("$SR3RS_PYTHON_PLUGINS_DIR entry '{}' does not exist, ignoring", entry);
                 }
             }
         }
@@ -176,13 +173,8 @@ fn ensure_plugin_path(py: Python) -> PyResult<Vec<PathBuf>> {
         }
         py.run(SEED_SOURCE, None, None)?;
         let seed_fn = py.import("__main__")?.getattr("_sr3rs_seed")?;
-        let (count, skipped): (usize, Vec<String>) =
-            seed_fn.call1((root.to_string_lossy().to_string(),))?.extract()?;
-        crate::debug!(
-            "seeded {} module(s) from python plugin overlay {}",
-            count,
-            root.display()
-        );
+        let (count, skipped): (usize, Vec<String>) = seed_fn.call1((root.to_string_lossy().to_string(),))?.extract()?;
+        crate::debug!("seeded {} module(s) from python plugin overlay {}", count, root.display());
         for reason in &skipped {
             crate::warn!("python plugin overlay {}: not loaded: {}", root.display(), reason);
         }
@@ -218,8 +210,7 @@ fn split_factory_path(factory_path: &str) -> (String, String) {
         if let Some(c) = first_char {
             if c.is_lowercase() {
                 // Python: `classname = factory_path.split('.')[-1].capitalize()`
-                let capitalized =
-                    c.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase();
+                let capitalized = c.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase();
                 (factory_path.to_string(), capitalized)
             } else {
                 (parts[1].to_string(), last_part.to_string())
@@ -279,7 +270,7 @@ impl PyWrapperPlugin {
             };
 
             let class = module.getattr(class_name.as_str())?;
-            
+
             let py_config_code = r#"
 import logging
 
@@ -362,11 +353,12 @@ class MockConfig:
             }
 
             let options = mock_class.call1((kwargs, options_map))?;
-            
+
             let instance = class.call1((options,))?;
-            
+
             Ok(instance.into())
-        }).map_err(|e| {
+        })
+        .map_err(|e| {
             let roots = if search_roots.is_empty() {
                 "none".to_string()
             } else {
@@ -435,7 +427,7 @@ class MockConfig:
             }
             dict.set_item("identity", identity)?;
         }
-        
+
         for (k, v) in &msg.fields {
             dict.set_item(k, v)?;
         }
@@ -449,8 +441,11 @@ class MockConfig:
         let base_url: String = dict.get_item("baseUrl")?.unwrap().extract()?;
         let rel_path: String = dict.get_item("relPath")?.unwrap().extract()?;
         let mut msg = Message::new(&base_url, &rel_path);
-        
-        if let Ok(Some(ack_id)) = dict.get_item("ack_id").map(|i| i.map(|x| x.extract::<String>().unwrap_or_default())) {
+
+        if let Ok(Some(ack_id)) = dict
+            .get_item("ack_id")
+            .map(|i| i.map(|x| x.extract::<String>().unwrap_or_default()))
+        {
             msg.ack_id = Some(ack_id);
         }
 
@@ -473,7 +468,7 @@ class MockConfig:
                 }
             }
         }
-        
+
         for (k, v) in dict.iter() {
             let k_str: String = k.extract()?;
             if k_str == "pubTime" {
@@ -545,7 +540,10 @@ impl FlowCB for PyWrapperPlugin {
                 Ok(())
             })
         });
-        join_handle.await.unwrap().map_err(|e| anyhow::anyhow!("Python plugin error in on_start: {:?}", e))?;
+        join_handle
+            .await
+            .unwrap()
+            .map_err(|e| anyhow::anyhow!("Python plugin error in on_start: {:?}", e))?;
         Ok(())
     }
 
@@ -558,38 +556,45 @@ impl FlowCB for PyWrapperPlugin {
         let instance_clone = self.instance.clone();
         let plugin_name = self.name.clone();
 
-        let join_handle: tokio::task::JoinHandle<PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)>> = tokio::task::spawn_blocking(move || {
-            Python::with_gil(|py| -> PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)> {
-                let locals = PyDict::new(py);
-                py.run("class Worklist:\n  pass", None, Some(locals))?;
-                let wl_class = locals.get_item("Worklist").unwrap();
-                let py_wl = wl_class.expect("Worklist class not found").call0()?;
+        let join_handle: tokio::task::JoinHandle<PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)>> =
+            tokio::task::spawn_blocking(move || {
+                Python::with_gil(|py| -> PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)> {
+                    let locals = PyDict::new(py);
+                    py.run("class Worklist:\n  pass", None, Some(locals))?;
+                    let wl_class = locals.get_item("Worklist").unwrap();
+                    let py_wl = wl_class.expect("Worklist class not found").call0()?;
 
-                let temp_plugin = PyWrapperPlugin { name: String::new(), instance: py.None() };
-                
-                py_wl.setattr("incoming", temp_plugin.vec_to_py_list(py, &incoming)?)?;
-                py_wl.setattr("ok", temp_plugin.vec_to_py_list(py, &ok)?)?;
-                py_wl.setattr("rejected", temp_plugin.vec_to_py_list(py, &rejected)?)?;
-                py_wl.setattr("failed", temp_plugin.vec_to_py_list(py, &failed)?)?;
+                    let temp_plugin = PyWrapperPlugin {
+                        name: String::new(),
+                        instance: py.None(),
+                    };
 
-                if instance_clone.as_ref(py).hasattr("after_accept")? {
-                    if let Err(e) = instance_clone.call_method1(py, "after_accept", (py_wl,)) {
-                        let tb = format_py_exception(py, &e);
-                        crate::error!("Python after_accept exception in plugin {}:\n{}", plugin_name, tb);
-                        return Err(e);
+                    py_wl.setattr("incoming", temp_plugin.vec_to_py_list(py, &incoming)?)?;
+                    py_wl.setattr("ok", temp_plugin.vec_to_py_list(py, &ok)?)?;
+                    py_wl.setattr("rejected", temp_plugin.vec_to_py_list(py, &rejected)?)?;
+                    py_wl.setattr("failed", temp_plugin.vec_to_py_list(py, &failed)?)?;
+
+                    if instance_clone.as_ref(py).hasattr("after_accept")? {
+                        if let Err(e) = instance_clone.call_method1(py, "after_accept", (py_wl,)) {
+                            let tb = format_py_exception(py, &e);
+                            crate::error!("Python after_accept exception in plugin {}:\n{}", plugin_name, tb);
+                            return Err(e);
+                        }
                     }
-                }
 
-                let ret_incoming = temp_plugin.py_list_to_vec(py_wl.getattr("incoming")?)?;
-                let ret_ok = temp_plugin.py_list_to_vec(py_wl.getattr("ok")?)?;
-                let ret_rejected = temp_plugin.py_list_to_vec(py_wl.getattr("rejected")?)?;
-                let ret_failed = temp_plugin.py_list_to_vec(py_wl.getattr("failed")?)?;
+                    let ret_incoming = temp_plugin.py_list_to_vec(py_wl.getattr("incoming")?)?;
+                    let ret_ok = temp_plugin.py_list_to_vec(py_wl.getattr("ok")?)?;
+                    let ret_rejected = temp_plugin.py_list_to_vec(py_wl.getattr("rejected")?)?;
+                    let ret_failed = temp_plugin.py_list_to_vec(py_wl.getattr("failed")?)?;
 
-                Ok((ret_incoming, ret_ok, ret_rejected, ret_failed))
-            })
-        });
+                    Ok((ret_incoming, ret_ok, ret_rejected, ret_failed))
+                })
+            });
 
-        let (new_incoming, new_ok, new_rejected, new_failed) = join_handle.await.unwrap().map_err(|e| anyhow::anyhow!("Python plugin error: {:?}", e))?;
+        let (new_incoming, new_ok, new_rejected, new_failed) = join_handle
+            .await
+            .unwrap()
+            .map_err(|e| anyhow::anyhow!("Python plugin error: {:?}", e))?;
 
         wl.incoming = new_incoming;
         wl.ok = new_ok;
@@ -608,38 +613,45 @@ impl FlowCB for PyWrapperPlugin {
         let instance_clone = self.instance.clone();
         let plugin_name = self.name.clone();
 
-        let join_handle: tokio::task::JoinHandle<PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)>> = tokio::task::spawn_blocking(move || {
-            Python::with_gil(|py| -> PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)> {
-                let locals = PyDict::new(py);
-                py.run("class Worklist:\n  pass", None, Some(locals))?;
-                let wl_class = locals.get_item("Worklist").unwrap();
-                let py_wl = wl_class.expect("Worklist class not found").call0()?;
+        let join_handle: tokio::task::JoinHandle<PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)>> =
+            tokio::task::spawn_blocking(move || {
+                Python::with_gil(|py| -> PyResult<(Vec<Message>, Vec<Message>, Vec<Message>, Vec<Message>)> {
+                    let locals = PyDict::new(py);
+                    py.run("class Worklist:\n  pass", None, Some(locals))?;
+                    let wl_class = locals.get_item("Worklist").unwrap();
+                    let py_wl = wl_class.expect("Worklist class not found").call0()?;
 
-                let temp_plugin = PyWrapperPlugin { name: String::new(), instance: py.None() };
-                
-                py_wl.setattr("incoming", temp_plugin.vec_to_py_list(py, &incoming)?)?;
-                py_wl.setattr("ok", temp_plugin.vec_to_py_list(py, &ok)?)?;
-                py_wl.setattr("rejected", temp_plugin.vec_to_py_list(py, &rejected)?)?;
-                py_wl.setattr("failed", temp_plugin.vec_to_py_list(py, &failed)?)?;
+                    let temp_plugin = PyWrapperPlugin {
+                        name: String::new(),
+                        instance: py.None(),
+                    };
 
-                if instance_clone.as_ref(py).hasattr("after_work")? {
-                    if let Err(e) = instance_clone.call_method1(py, "after_work", (py_wl,)) {
-                        let tb = format_py_exception(py, &e);
-                        crate::error!("Python after_work exception in plugin {}:\n{}", plugin_name, tb);
-                        return Err(e);
+                    py_wl.setattr("incoming", temp_plugin.vec_to_py_list(py, &incoming)?)?;
+                    py_wl.setattr("ok", temp_plugin.vec_to_py_list(py, &ok)?)?;
+                    py_wl.setattr("rejected", temp_plugin.vec_to_py_list(py, &rejected)?)?;
+                    py_wl.setattr("failed", temp_plugin.vec_to_py_list(py, &failed)?)?;
+
+                    if instance_clone.as_ref(py).hasattr("after_work")? {
+                        if let Err(e) = instance_clone.call_method1(py, "after_work", (py_wl,)) {
+                            let tb = format_py_exception(py, &e);
+                            crate::error!("Python after_work exception in plugin {}:\n{}", plugin_name, tb);
+                            return Err(e);
+                        }
                     }
-                }
 
-                let ret_incoming = temp_plugin.py_list_to_vec(py_wl.getattr("incoming")?)?;
-                let ret_ok = temp_plugin.py_list_to_vec(py_wl.getattr("ok")?)?;
-                let ret_rejected = temp_plugin.py_list_to_vec(py_wl.getattr("rejected")?)?;
-                let ret_failed = temp_plugin.py_list_to_vec(py_wl.getattr("failed")?)?;
+                    let ret_incoming = temp_plugin.py_list_to_vec(py_wl.getattr("incoming")?)?;
+                    let ret_ok = temp_plugin.py_list_to_vec(py_wl.getattr("ok")?)?;
+                    let ret_rejected = temp_plugin.py_list_to_vec(py_wl.getattr("rejected")?)?;
+                    let ret_failed = temp_plugin.py_list_to_vec(py_wl.getattr("failed")?)?;
 
-                Ok((ret_incoming, ret_ok, ret_rejected, ret_failed))
-            })
-        });
+                    Ok((ret_incoming, ret_ok, ret_rejected, ret_failed))
+                })
+            });
 
-        let (new_incoming, new_ok, new_rejected, new_failed) = join_handle.await.unwrap().map_err(|e| anyhow::anyhow!("Python plugin error: {:?}", e))?;
+        let (new_incoming, new_ok, new_rejected, new_failed) = join_handle
+            .await
+            .unwrap()
+            .map_err(|e| anyhow::anyhow!("Python plugin error: {:?}", e))?;
 
         wl.incoming = new_incoming;
         wl.ok = new_ok;
@@ -664,7 +676,10 @@ impl FlowCB for PyWrapperPlugin {
                 Ok(())
             })
         });
-        join_handle.await.unwrap().map_err(|e| anyhow::anyhow!("Python plugin error in on_housekeeping: {:?}", e))?;
+        join_handle
+            .await
+            .unwrap()
+            .map_err(|e| anyhow::anyhow!("Python plugin error in on_housekeeping: {:?}", e))?;
         Ok(())
     }
 }
@@ -685,10 +700,7 @@ mod tests {
         // with no dot, `split('.')[-1].capitalize()` when that segment starts
         // lowercase, otherwise `rsplit('.', 1)`.
         assert_eq!(split_factory_path("log"), ("log".to_string(), "Log".to_string()));
-        assert_eq!(
-            split_factory_path("foo.bar"),
-            ("foo.bar".to_string(), "Bar".to_string())
-        );
+        assert_eq!(split_factory_path("foo.bar"), ("foo.bar".to_string(), "Bar".to_string()));
         assert_eq!(
             split_factory_path("filter.pclean_f90"),
             ("filter.pclean_f90".to_string(), "Pclean_f90".to_string())
@@ -784,10 +796,7 @@ mod tests {
         // The variable must be echoed verbatim: "set but pointing nowhere" and
         // "unset" are different mistakes.
         assert!(
-            msg.contains(&format!(
-                "$SR3RS_PYTHON_PLUGINS_DIR = '{}'",
-                dir.path().display()
-            )),
+            msg.contains(&format!("$SR3RS_PYTHON_PLUGINS_DIR = '{}'", dir.path().display())),
             "raw env var missing: {}",
             msg
         );
@@ -806,10 +815,7 @@ mod tests {
         let site_str = site.path().to_string_lossy().to_string();
 
         let saved = std::env::var("SR3RS_PYTHON_PLUGINS_DIR");
-        std::env::set_var(
-            "SR3RS_PYTHON_PLUGINS_DIR",
-            checkout.path().to_string_lossy().to_string(),
-        );
+        std::env::set_var("SR3RS_PYTHON_PLUGINS_DIR", checkout.path().to_string_lossy().to_string());
 
         let positions = Python::with_gil(|py| -> Vec<String> {
             let path = py.import("sys").unwrap().getattr("path").unwrap();
@@ -856,19 +862,12 @@ mod tests {
         // No `sarracenia/__init__.py`: a namespace portion that would lose to
         // any installed copy unless we seed it.
         let dir = tempfile::tempdir().unwrap();
-        let module_file = dir
-            .path()
-            .join("sarracenia")
-            .join("flowcb")
-            .join("sr3rs_test_overlay.py");
+        let module_file = dir.path().join("sarracenia").join("flowcb").join("sr3rs_test_overlay.py");
         std::fs::create_dir_all(module_file.parent().unwrap()).unwrap();
         std::fs::write(&module_file, "MARKER = 'from_the_overlay'\n").unwrap();
 
         let saved = std::env::var("SR3RS_PYTHON_PLUGINS_DIR");
-        std::env::set_var(
-            "SR3RS_PYTHON_PLUGINS_DIR",
-            dir.path().to_string_lossy().to_string(),
-        );
+        std::env::set_var("SR3RS_PYTHON_PLUGINS_DIR", dir.path().to_string_lossy().to_string());
 
         let roots = Python::with_gil(|py| ensure_plugin_path(py).unwrap());
 
@@ -896,7 +895,10 @@ mod tests {
             msg.identity.insert("method".to_string(), "md5".to_string());
             msg.identity.insert("value".to_string(), "12345".to_string());
 
-            let plugin = PyWrapperPlugin { name: "test".to_string(), instance: py.None() };
+            let plugin = PyWrapperPlugin {
+                name: "test".to_string(),
+                instance: py.None(),
+            };
             let py_dict = plugin.msg_to_py(py, &msg).unwrap();
 
             let roundtrip = plugin.py_to_msg(py_dict).unwrap();

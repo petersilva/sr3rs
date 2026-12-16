@@ -141,10 +141,7 @@ fn config_info_from_config(
     };
 
     ConfigInfo {
-        name: config
-            .configname
-            .clone()
-            .unwrap_or_else(|| "unknown".to_string()),
+        name: config.configname.clone().unwrap_or_else(|| "unknown".to_string()),
         component: component.to_string(),
         publisher_links: config
             .publishers
@@ -188,32 +185,17 @@ fn config_info_from_config(
             .collect(),
         broker_topic_prefix: config.topic_prefix.join("."),
         post_base_url: config.post_base_url.clone(),
-        directory: config
-            .directory_configured
-            .then(|| normalize_storage_path(&config.directory)),
-        paths: config
-            .path
-            .iter()
-            .map(|path| normalize_storage_path(path))
-            .collect(),
-        path_replacements: config
-            .options
-            .get("pathReplace")
-            .cloned()
-            .into_iter()
-            .collect(),
+        directory: config.directory_configured.then(|| normalize_storage_path(&config.directory)),
+        paths: config.path.iter().map(|path| normalize_storage_path(path)).collect(),
+        path_replacements: config.options.get("pathReplace").cloned().into_iter().collect(),
         post_base_dir: config
             .post_base_dir_configured
             .then(|| config.post_base_dir.as_ref())
             .flatten()
             .map(|path| normalize_storage_path(path)),
-        read_protocol: storage_protocol_label(
-            config.poll_url.as_deref().map(|url| ("pollUrl", url)),
-        ),
+        read_protocol: storage_protocol_label(config.poll_url.as_deref().map(|url| ("pollUrl", url))),
         // post_baseUrl is an advertised content URL, not a storage transport.
-        write_protocol: storage_protocol_label(
-            config.send_to.as_deref().map(|url| ("sendTo", url)),
-        ),
+        write_protocol: storage_protocol_label(config.send_to.as_deref().map(|url| ("sendTo", url))),
         state,
     }
 }
@@ -275,11 +257,7 @@ impl IoBackend for NativeBackend {
         let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let sr3rs_exe = current_exe.with_file_name("sr3rs");
 
-        let mut cmd = std::process::Command::new(if sr3rs_exe.exists() {
-            sr3rs_exe
-        } else {
-            current_exe
-        });
+        let mut cmd = std::process::Command::new(if sr3rs_exe.exists() { sr3rs_exe } else { current_exe });
         if let Some(overridden) = crate::config::paths::get_config_dir_override() {
             cmd.arg("--configDir").arg(overridden);
         }
@@ -382,9 +360,7 @@ impl Sr3Backend {
 
     fn resolve_log_path(&self, path: &str) -> std::path::PathBuf {
         let requested = std::path::Path::new(path);
-        let is_log = requested
-            .components()
-            .any(|component| component.as_os_str() == "log");
+        let is_log = requested.components().any(|component| component.as_os_str() == "log");
         if is_log {
             if let Some(filename) = requested.file_name() {
                 return self.cache_dir().join("log").join(filename);
@@ -392,7 +368,6 @@ impl Sr3Backend {
         }
         requested.to_path_buf()
     }
-
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -418,13 +393,7 @@ impl IoBackend for Sr3Backend {
                     .get(&format!("{}/{}", component, name))
                     .cloned()
                     .unwrap_or_else(|| "unknown".to_string());
-                results.push(config_info_from_config(
-                    &config,
-                    &config_file,
-                    &component,
-                    state,
-                    None,
-                ));
+                results.push(config_info_from_config(&config, &config_file, &component, state, None));
             }
         }
         results
@@ -446,15 +415,11 @@ impl IoBackend for Sr3Backend {
             .unwrap_or_default()
     }
 
-    async fn save_positions(
-        &self,
-        positions: HashMap<String, (f32, f32)>,
-    ) -> Result<(), String> {
+    async fn save_positions(&self, positions: HashMap<String, (f32, f32)>) -> Result<(), String> {
         let directory = self.config_dir.join("ui");
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         let data = serde_json::to_string_pretty(&positions).map_err(|error| error.to_string())?;
-        std::fs::write(directory.join("node_positions.json"), data)
-            .map_err(|error| error.to_string())
+        std::fs::write(directory.join("node_positions.json"), data).map_err(|error| error.to_string())
     }
 
     async fn execute_action(&self, action: &str, target: &str) -> Result<String, String> {
@@ -495,16 +460,11 @@ struct RawStorageDirectives {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn is_local_view_state_key(key: &str) -> bool {
-    matches!(
-        key,
-        SHOW_STORAGE_POSITION_KEY | GRAPH_VIEW_OFFSET_KEY | GRAPH_VIEW_ZOOM_KEY
-    )
+    matches!(key, SHOW_STORAGE_POSITION_KEY | GRAPH_VIEW_OFFSET_KEY | GRAPH_VIEW_ZOOM_KEY)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn split_remote_positions(
-    positions: HashMap<String, (f32, f32)>,
-) -> (HashMap<String, (f32, f32)>, HashMap<String, (f32, f32)>) {
+fn split_remote_positions(positions: HashMap<String, (f32, f32)>) -> (HashMap<String, (f32, f32)>, HashMap<String, (f32, f32)>) {
     let mut shared_layout = HashMap::new();
     let mut local_view = HashMap::new();
     for (key, value) in positions {
@@ -539,7 +499,10 @@ impl SshBackend {
             return Err("Remote configDir must use ssh://".to_string());
         }
         if url.password().is_some() || !url.query().is_none() || !url.fragment().is_none() {
-            return Err("Use SSH agent authentication; passwords, query strings, and fragments are not supported in configDir".to_string());
+            return Err(
+                "Use SSH agent authentication; passwords, query strings, and fragments are not supported in configDir"
+                    .to_string(),
+            );
         }
 
         let host = url
@@ -573,16 +536,13 @@ impl SshBackend {
         let storage_namespace = format!(
             "ssh://{}{}",
             host_for_ssh,
-            url.port()
-                .map(|port| format!(":{}", port))
-                .unwrap_or_default()
+            url.port().map(|port| format!(":{}", port)).unwrap_or_default()
         );
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         config_dir.hash(&mut hasher);
         let local_ui_dir = crate::config::paths::get_local_user_config_dir().join("ui");
         let remote_key = format!("{:016x}", hasher.finish());
-        let legacy_positions_path =
-            local_ui_dir.join(format!("remote_{}_node_positions.json", remote_key));
+        let legacy_positions_path = local_ui_dir.join(format!("remote_{}_node_positions.json", remote_key));
         let view_state_path = local_ui_dir.join(format!("remote_{}_view_state.json", remote_key));
 
         Ok(Self {
@@ -597,11 +557,7 @@ impl SshBackend {
     }
 
     fn sr3rs_command(&self, args: &[&str]) -> String {
-        let args = args
-            .iter()
-            .map(|arg| shell_quote(arg))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let args = args.iter().map(|arg| shell_quote(arg)).collect::<Vec<_>>().join(" ");
         let find_sr3rs = "sr3rs_bin=$(command -v sr3rs 2>/dev/null || true); \
             if [ -z \"$sr3rs_bin\" ] && [ -x \"$HOME/.cargo/bin/sr3rs\" ]; then \
                 sr3rs_bin=\"$HOME/.cargo/bin/sr3rs\"; \
@@ -650,9 +606,7 @@ impl SshBackend {
                 .wait_with_output()
                 .map_err(|error| format!("Failed to wait for ssh: {}", error))?
         } else {
-            command
-                .output()
-                .map_err(|error| format!("Failed to start ssh: {}", error))?
+            command.output().map_err(|error| format!("Failed to start ssh: {}", error))?
         };
 
         if output.status.success() {
@@ -670,24 +624,17 @@ impl SshBackend {
     fn remote_positions_paths(&self) -> (String, String) {
         if let Some(config_dir) = &self.remote_config_dir {
             let ui_dir = format!("{}/ui", config_dir.trim_end_matches('/'));
-            (
-                shell_quote(&ui_dir),
-                shell_quote(&format!("{}/node_positions.json", ui_dir)),
-            )
+            (shell_quote(&ui_dir), shell_quote(&format!("{}/node_positions.json", ui_dir)))
         } else {
             let ui_dir = "\"${XDG_CONFIG_HOME:-$HOME/.config}/sr3rs/ui\"".to_string();
-            let positions =
-                "\"${XDG_CONFIG_HOME:-$HOME/.config}/sr3rs/ui/node_positions.json\"".to_string();
+            let positions = "\"${XDG_CONFIG_HOME:-$HOME/.config}/sr3rs/ui/node_positions.json\"".to_string();
             (ui_dir, positions)
         }
     }
 
     fn load_remote_positions(&self) -> Result<HashMap<String, (f32, f32)>, String> {
         let (_, positions_path) = self.remote_positions_paths();
-        let command = format!(
-            "if [ -f {} ]; then cat -- {}; fi",
-            positions_path, positions_path
-        );
+        let command = format!("if [ -f {} ]; then cat -- {}; fi", positions_path, positions_path);
         let data = self.run_remote(&command, None)?;
         if data.trim().is_empty() {
             Ok(HashMap::new())
@@ -722,13 +669,7 @@ impl SshBackend {
                     .get(&format!("{}/{}", component, name))
                     .cloned()
                     .unwrap_or_else(|| "new".to_string());
-                config_info_from_config(
-                    &config,
-                    &file_path,
-                    &component,
-                    state,
-                    Some(&self.storage_namespace),
-                )
+                config_info_from_config(&config, &file_path, &component, state, Some(&self.storage_namespace))
             })
             .collect();
 
@@ -750,9 +691,7 @@ impl SshBackend {
                 if config.path_replacements.is_empty() {
                     config.path_replacements = raw.path_replacements.clone();
                 }
-                if config.post_base_dir.is_none()
-                    && should_read_post_base_dir(&config.component, raw.post_base_dir.is_some())
-                {
+                if config.post_base_dir.is_none() && should_read_post_base_dir(&config.component, raw.post_base_dir.is_some()) {
                     config.post_base_dir = raw
                         .post_base_dir
                         .as_deref()
@@ -764,10 +703,7 @@ impl SshBackend {
         Ok(configs)
     }
 
-    fn load_raw_storage_directives(
-        &self,
-        config_files: &[String],
-    ) -> Result<HashMap<String, RawStorageDirectives>, String> {
+    fn load_raw_storage_directives(&self, config_files: &[String]) -> Result<HashMap<String, RawStorageDirectives>, String> {
         if config_files.is_empty() {
             return Ok(HashMap::new());
         }
@@ -802,10 +738,7 @@ impl SshBackend {
                     shell_quote(&sentinel_path)
                 )
             } else {
-                format!(
-                    "tail -n 200 -- \"$HOME/.cache/sr3rs/log/\"{}",
-                    shell_quote(filename)
-                )
+                format!("tail -n 200 -- \"$HOME/.cache/sr3rs/log/\"{}", shell_quote(filename))
             }
         } else {
             format!("cat -- {}", shell_quote(&path.to_string_lossy()))
@@ -825,11 +758,7 @@ fn parse_raw_storage_directives(output: &str) -> HashMap<String, RawStorageDirec
         let Some(key) = parts.next() else {
             continue;
         };
-        let Some(value) = parts
-            .next()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
+        let Some(value) = parts.next().map(str::trim).filter(|value| !value.is_empty()) else {
             continue;
         };
         let entry = directives.entry(config_file.to_string()).or_default();
@@ -871,16 +800,14 @@ impl IoBackend for SshBackend {
 
     async fn write_file(&self, path: &str, content: &str) -> Result<(), String> {
         let command = format!("cat > {}", shell_quote(path));
-        self.run_remote(&command, Some(content.as_bytes()))
-            .map(|_| ())
+        self.run_remote(&command, Some(content.as_bytes())).map(|_| ())
     }
 
     async fn load_positions(&self) -> HashMap<String, (f32, f32)> {
-        let legacy_positions: HashMap<String, (f32, f32)> =
-            std::fs::read_to_string(&self.legacy_positions_path)
-                .ok()
-                .and_then(|data| serde_json::from_str(&data).ok())
-                .unwrap_or_default();
+        let legacy_positions: HashMap<String, (f32, f32)> = std::fs::read_to_string(&self.legacy_positions_path)
+            .ok()
+            .and_then(|data| serde_json::from_str(&data).ok())
+            .unwrap_or_default();
         let mut layout_positions = match self.load_remote_positions() {
             Ok(positions) => positions
                 .into_iter()
@@ -908,17 +835,12 @@ impl IoBackend for SshBackend {
             *snapshot = layout_positions.clone();
         }
 
-        let mut view_state: HashMap<String, (f32, f32)> =
-            std::fs::read_to_string(&self.view_state_path)
-                .ok()
-                .and_then(|data| serde_json::from_str(&data).ok())
-                .unwrap_or_default();
+        let mut view_state: HashMap<String, (f32, f32)> = std::fs::read_to_string(&self.view_state_path)
+            .ok()
+            .and_then(|data| serde_json::from_str(&data).ok())
+            .unwrap_or_default();
         if view_state.is_empty() {
-            view_state.extend(
-                legacy_positions
-                    .into_iter()
-                    .filter(|(key, _)| is_local_view_state_key(key)),
-            );
+            view_state.extend(legacy_positions.into_iter().filter(|(key, _)| is_local_view_state_key(key)));
             if !view_state.is_empty() {
                 if let Some(parent) = self.view_state_path.parent() {
                     let _ = std::fs::create_dir_all(parent);
@@ -934,20 +856,13 @@ impl IoBackend for SshBackend {
 
     async fn save_positions(&self, positions: HashMap<String, (f32, f32)>) -> Result<(), String> {
         let (layout_positions, view_state) = split_remote_positions(positions);
-        let snapshot = self
-            .shared_layout_snapshot
-            .lock()
-            .map_err(|error| error.to_string())?
-            .clone();
+        let snapshot = self.shared_layout_snapshot.lock().map_err(|error| error.to_string())?.clone();
         let changed_layout = changed_layout_positions(&layout_positions, &snapshot);
         if !changed_layout.is_empty() {
             let mut merged_remote = self.load_remote_positions()?;
             merged_remote.extend(changed_layout);
             self.save_remote_positions(&merged_remote)?;
-            *self
-                .shared_layout_snapshot
-                .lock()
-                .map_err(|error| error.to_string())? = merged_remote;
+            *self.shared_layout_snapshot.lock().map_err(|error| error.to_string())? = merged_remote;
         }
         let directory = self
             .view_state_path
@@ -975,8 +890,8 @@ fn parse_show_output(output: &str) -> Result<Vec<(String, crate::Config)>, Strin
     let mut json = String::new();
 
     let parse_current = |path: String, json: &str| -> Result<(String, crate::Config), String> {
-        let config = serde_json::from_str(json)
-            .map_err(|error| format!("Failed to parse resolved config {}: {}", path, error))?;
+        let config =
+            serde_json::from_str(json).map_err(|error| format!("Failed to parse resolved config {}: {}", path, error))?;
         Ok((path, config))
     };
 
@@ -1089,11 +1004,7 @@ impl IoBackend for WebBackend {
     }
 
     async fn read_file(&self, path: &str) -> Result<String, String> {
-        let url = format!(
-            "{}/api/read?path={}",
-            self.base_url,
-            urlencoding::encode(path)
-        );
+        let url = format!("{}/api/read?path={}", self.base_url, urlencoding::encode(path));
         match reqwest::get(&url).await {
             Ok(resp) => resp.text().await.map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
@@ -1101,11 +1012,7 @@ impl IoBackend for WebBackend {
     }
 
     async fn write_file(&self, path: &str, content: &str) -> Result<(), String> {
-        let url = format!(
-            "{}/api/write?path={}",
-            self.base_url,
-            urlencoding::encode(path)
-        );
+        let url = format!("{}/api/write?path={}", self.base_url, urlencoding::encode(path));
         let client = reqwest::Client::new();
         match client.post(&url).body(content.to_string()).send().await {
             Ok(resp) => {
@@ -1228,11 +1135,7 @@ pub struct MyApp {
     pub backend: Arc<dyn IoBackend + Send + Sync>,
     #[cfg(target_arch = "wasm32")]
     pub backend: Arc<dyn IoBackend>,
-    pub async_load_result: Arc<
-        std::sync::Mutex<
-            Option<Result<(String, String, String, String, ConfigWindowMode), String>>,
-        >,
-    >,
+    pub async_load_result: Arc<std::sync::Mutex<Option<Result<(String, String, String, String, ConfigWindowMode), String>>>>,
     pub async_save_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
     pub async_log_result: Arc<std::sync::Mutex<Option<Result<(String, Vec<String>), String>>>>,
     pub needs_refresh: bool,
@@ -1352,10 +1255,7 @@ impl MyApp {
                             Ok((path_key.clone(), l))
                         }
                     }
-                    Err(_) => Ok((
-                        path_key.clone(),
-                        vec![format!("(No log file found at {})", path_str)],
-                    )),
+                    Err(_) => Ok((path_key.clone(), vec![format!("(No log file found at {})", path_str)])),
                 };
                 if let Ok(mut guard) = log_res.lock() {
                     *guard = Some(res);
@@ -1436,11 +1336,7 @@ impl MyApp {
         // For simplicity in this turn, we'll let the binary handle the initial load.
     }
 
-    pub fn build_graph(
-        &mut self,
-        config_infos: Vec<ConfigInfo>,
-        positions: HashMap<String, (f32, f32)>,
-    ) {
+    pub fn build_graph(&mut self, config_infos: Vec<ConfigInfo>, positions: HashMap<String, (f32, f32)>) {
         self.nodes.clear();
         self.exchange_nodes.clear();
         self.broker_nodes.clear();
@@ -1504,15 +1400,11 @@ impl MyApp {
             } else {
                 match info.state.as_str() {
                     "run" | "running" | "standby" => egui::Color32::from_rgb(100, 200, 100), // Green
-                    "stop" | "stopped" | "disabled" => {
-                        egui::Color32::from_rgb(100, 100, 200)
-                    } // Blue
-                    "new" => egui::Color32::LIGHT_GRAY,              // Grey
-                    "part" | "partial" => egui::Color32::from_rgb(200, 200, 100), // Yellow/Gold
-                    "crashed" | "down" | "hung" | "missing" => {
-                        egui::Color32::from_rgb(200, 100, 100)
-                    } // Red
-                    "wVip" | "waitVip" => egui::Color32::from_rgb(150, 255, 150), // Light Green
+                    "stop" | "stopped" | "disabled" => egui::Color32::from_rgb(100, 100, 200), // Blue
+                    "new" => egui::Color32::LIGHT_GRAY,                                      // Grey
+                    "part" | "partial" => egui::Color32::from_rgb(200, 200, 100),            // Yellow/Gold
+                    "crashed" | "down" | "hung" | "missing" => egui::Color32::from_rgb(200, 100, 100), // Red
+                    "wVip" | "waitVip" => egui::Color32::from_rgb(150, 255, 150),            // Light Green
                     _ => egui::Color32::LIGHT_GRAY,
                 }
             };
@@ -1550,10 +1442,7 @@ impl MyApp {
                     false,
                 );
             }
-            if should_read_post_base_dir(
-                &self.nodes[i].info.component,
-                self.nodes[i].info.post_base_dir.is_some(),
-            ) {
+            if should_read_post_base_dir(&self.nodes[i].info.component, self.nodes[i].info.post_base_dir.is_some()) {
                 let post_base_dir = self.nodes[i].info.post_base_dir.as_ref().unwrap();
                 add_storage_reference(
                     &mut self.storage_nodes,
@@ -1590,16 +1479,8 @@ impl MyApp {
                 }
             }
             for (broker_id, outgoing, exchange_links) in [
-                (
-                    node.info.broker_id.as_deref(),
-                    false,
-                    &node.info.subscription_links,
-                ),
-                (
-                    node.info.post_broker_id.as_deref(),
-                    true,
-                    &node.info.publisher_links,
-                ),
+                (node.info.broker_id.as_deref(), false, &node.info.subscription_links),
+                (node.info.post_broker_id.as_deref(), true, &node.info.publisher_links),
             ] {
                 let Some(host) = broker_id.and_then(broker_host_identity) else {
                     continue;
@@ -1620,10 +1501,7 @@ impl MyApp {
                         .get(&format!("broker:{}", host))
                         .map(|&(x, y)| egui::pos2(x, y))
                         .unwrap_or(egui::Pos2::ZERO);
-                    self.broker_nodes.push(BrokerNode {
-                        host: host.clone(),
-                        pos,
-                    });
+                    self.broker_nodes.push(BrokerNode { host: host.clone(), pos });
                     idx
                 });
                 for exchange_link in exchange_links {
@@ -1635,25 +1513,14 @@ impl MyApp {
                     } else {
                         node.info.broker_topic_prefix.clone()
                     };
-                    if !external_broker_edges.insert((
-                        broker_idx,
-                        exchange_idx,
-                        label.clone(),
-                        outgoing,
-                    )) {
+                    if !external_broker_edges.insert((broker_idx, exchange_idx, label.clone(), outgoing)) {
                         continue;
                     }
                     self.exchange_nodes[exchange_idx].external_broker = true;
                     let (start, end) = if outgoing {
-                        (
-                            GraphEndpoint::Exchange(exchange_idx),
-                            GraphEndpoint::Broker(broker_idx),
-                        )
+                        (GraphEndpoint::Exchange(exchange_idx), GraphEndpoint::Broker(broker_idx))
                     } else {
-                        (
-                            GraphEndpoint::Broker(broker_idx),
-                            GraphEndpoint::Exchange(exchange_idx),
-                        )
+                        (GraphEndpoint::Broker(broker_idx), GraphEndpoint::Exchange(exchange_idx))
                     };
                     self.edges.push(Edge {
                         start,
@@ -1760,16 +1627,10 @@ fn infer_broker_storage_reads(nodes: &[Node], edges: &[Edge], storage_nodes: &mu
     for edge in edges {
         match (edge.start, edge.end) {
             (GraphEndpoint::Config(config_idx), GraphEndpoint::Exchange(exchange_idx)) => {
-                publishers_by_exchange
-                    .entry(exchange_idx)
-                    .or_default()
-                    .push(config_idx);
+                publishers_by_exchange.entry(exchange_idx).or_default().push(config_idx);
             }
             (GraphEndpoint::Exchange(exchange_idx), GraphEndpoint::Config(config_idx)) => {
-                subscribers_by_exchange
-                    .entry(exchange_idx)
-                    .or_default()
-                    .push(config_idx);
+                subscribers_by_exchange.entry(exchange_idx).or_default().push(config_idx);
             }
             _ => {}
         }
@@ -1785,12 +1646,9 @@ fn infer_broker_storage_reads(nodes: &[Node], edges: &[Edge], storage_nodes: &mu
             // A publisher with output storage serves that output to the next
             // consumer. If it has no output store, pass its known input storage
             // through instead (for storage-less relays such as winnow/shovel).
-            let source_has_output_storage = storage_nodes.iter().any(|storage| {
-                storage
-                    .writers
-                    .iter()
-                    .any(|link| link.config_idx == source_idx)
-            });
+            let source_has_output_storage = storage_nodes
+                .iter()
+                .any(|storage| storage.writers.iter().any(|link| link.config_idx == source_idx));
             for &target_idx in subscriber_indices {
                 let target = &nodes[target_idx].info;
                 if source.post_broker_id.is_none() || source.post_broker_id != target.broker_id {
@@ -1804,15 +1662,9 @@ fn infer_broker_storage_reads(nodes: &[Node], edges: &[Edge], storage_nodes: &mu
                     .unwrap_or_else(|| source.write_protocol.clone());
                 for (storage_idx, storage) in storage_nodes.iter().enumerate() {
                     let source_uses_storage = if source_has_output_storage {
-                        storage
-                            .writers
-                            .iter()
-                            .any(|link| link.config_idx == source_idx)
+                        storage.writers.iter().any(|link| link.config_idx == source_idx)
                     } else {
-                        storage
-                            .readers
-                            .iter()
-                            .any(|link| link.config_idx == source_idx)
+                        storage.readers.iter().any(|link| link.config_idx == source_idx)
                     };
                     if source_uses_storage {
                         inferred_reads.push((storage_idx, target_idx, protocol.clone()));
@@ -1903,18 +1755,8 @@ fn apply_hierarchical_layout(
     }
     for (storage_idx_offset, storage) in storage_nodes.iter().enumerate() {
         let storage_idx = storage_offset + storage_idx_offset;
-        directed_edges.extend(
-            storage
-                .writers
-                .iter()
-                .map(|link| (link.config_idx, storage_idx)),
-        );
-        directed_edges.extend(
-            storage
-                .readers
-                .iter()
-                .map(|link| (storage_idx, link.config_idx)),
-        );
+        directed_edges.extend(storage.writers.iter().map(|link| (link.config_idx, storage_idx)));
+        directed_edges.extend(storage.readers.iter().map(|link| (storage_idx, link.config_idx)));
     }
     let ranks = hierarchical_ranks(vertex_count, &directed_edges);
     let layers = hierarchical_layer_order(vertex_count, &ranks, &directed_edges);
@@ -1927,11 +1769,7 @@ fn apply_hierarchical_layout(
                 .iter()
                 .map(|exchange| estimated_exchange_node_size(&exchange.name)),
         )
-        .chain(
-            broker_nodes
-                .iter()
-                .map(|broker| estimated_broker_node_size(&broker.host)),
-        )
+        .chain(broker_nodes.iter().map(|broker| estimated_broker_node_size(&broker.host)))
         .chain(std::iter::repeat(egui::vec2(140.0, 64.0)).take(storage_nodes.len()))
         .collect();
     let layer_count = ranks.iter().copied().max().unwrap_or(0) + 1;
@@ -1999,14 +1837,7 @@ fn apply_hierarchical_layout(
                 center.x += shift;
                 bounds = egui::Rect::from_center_size(center, sizes[idx]);
             }
-            set_vertex_position(
-                idx,
-                center,
-                nodes,
-                exchange_nodes,
-                broker_nodes,
-                storage_nodes,
-            );
+            set_vertex_position(idx, center, nodes, exchange_nodes, broker_nodes, storage_nodes);
             occupied.push(bounds);
             changed = true;
         }
@@ -2014,11 +1845,7 @@ fn apply_hierarchical_layout(
     changed
 }
 
-fn hierarchical_layer_order(
-    vertex_count: usize,
-    ranks: &[usize],
-    edges: &[(usize, usize)],
-) -> Vec<Vec<usize>> {
+fn hierarchical_layer_order(vertex_count: usize, ranks: &[usize], edges: &[(usize, usize)]) -> Vec<Vec<usize>> {
     let layer_count = ranks.iter().copied().max().unwrap_or(0) + 1;
     let mut layers = vec![Vec::new(); layer_count];
     for (node, &rank) in ranks.iter().enumerate() {
@@ -2036,23 +1863,11 @@ fn hierarchical_layer_order(
     }
     for _ in 0..8 {
         for layer_idx in 1..layer_count {
-            reorder_layer_by_barycenter(
-                &mut layers[layer_idx],
-                &mut position_in_layer,
-                ranks,
-                edges,
-                true,
-            );
+            reorder_layer_by_barycenter(&mut layers[layer_idx], &mut position_in_layer, ranks, edges, true);
         }
         if layer_count > 1 {
             for layer_idx in (0..layer_count - 1).rev() {
-                reorder_layer_by_barycenter(
-                    &mut layers[layer_idx],
-                    &mut position_in_layer,
-                    ranks,
-                    edges,
-                    false,
-                );
+                reorder_layer_by_barycenter(&mut layers[layer_idx], &mut position_in_layer, ranks, edges, false);
             }
         }
     }
@@ -2089,16 +1904,12 @@ fn reorder_layer_by_barycenter(
         }
     }
 
-    layer.sort_by(
-        |left, right| match (order_keys[*left], order_keys[*right]) {
-            (Some(left), Some(right)) => left
-                .partial_cmp(&right)
-                .unwrap_or(std::cmp::Ordering::Equal),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        },
-    );
+    layer.sort_by(|left, right| match (order_keys[*left], order_keys[*right]) {
+        (Some(left), Some(right)) => left.partial_cmp(&right).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
     for (position, &node) in layer.iter().enumerate() {
         position_in_layer[node] = position;
     }
@@ -2137,16 +1948,11 @@ fn set_vertex_position(
     } else if index < nodes.len() + exchange_nodes.len() + broker_nodes.len() {
         broker_nodes[index - nodes.len() - exchange_nodes.len()].pos = position;
     } else {
-        storage_nodes[index - nodes.len() - exchange_nodes.len() - broker_nodes.len()].pos =
-            position;
+        storage_nodes[index - nodes.len() - exchange_nodes.len() - broker_nodes.len()].pos = position;
     }
 }
 
-fn graph_endpoint_index(
-    endpoint: GraphEndpoint,
-    exchange_offset: usize,
-    broker_offset: usize,
-) -> usize {
+fn graph_endpoint_index(endpoint: GraphEndpoint, exchange_offset: usize, broker_offset: usize) -> usize {
     match endpoint {
         GraphEndpoint::Config(index) => index,
         GraphEndpoint::Exchange(index) => exchange_offset + index,
@@ -2232,9 +2038,7 @@ fn hierarchical_ranks(vertex_count: usize, edges: &[(usize, usize)]) -> Vec<usiz
         }
         let source_component = component[from];
         let target_component = component[to];
-        if source_component != target_component
-            && component_edges[source_component].insert(target_component)
-        {
+        if source_component != target_component && component_edges[source_component].insert(target_component) {
             indegree[target_component] += 1;
         }
     }
@@ -2256,10 +2060,7 @@ fn hierarchical_ranks(vertex_count: usize, edges: &[(usize, usize)]) -> Vec<usiz
         }
     }
 
-    component
-        .into_iter()
-        .map(|component| component_ranks[component])
-        .collect()
+    component.into_iter().map(|component| component_ranks[component]).collect()
 }
 
 fn should_read_post_base_dir(component: &str, is_configured: bool) -> bool {
@@ -2285,13 +2086,7 @@ fn normalize_storage_path(directory: &str) -> String {
         let expanded = if directory == "~" || directory.starts_with("~/") {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
-                .map(|home| {
-                    if directory == "~" {
-                        home
-                    } else {
-                        home.join(&directory[2..])
-                    }
-                })
+                .map(|home| if directory == "~" { home } else { home.join(&directory[2..]) })
                 .unwrap_or_else(|| path.to_path_buf())
         } else {
             path.to_path_buf()
@@ -2337,9 +2132,7 @@ fn qualify_remote_storage_path(namespace: &str, path: &str) -> String {
     if qualified.contains("${") {
         return qualified;
     }
-    url::Url::parse(&qualified)
-        .map(|url| url.to_string())
-        .unwrap_or(qualified)
+    url::Url::parse(&qualified).map(|url| url.to_string()).unwrap_or(qualified)
 }
 
 fn storage_protocol_label(setting: Option<(&str, &str)>) -> String {
@@ -2376,10 +2169,7 @@ fn post_base_url_prefix_label(value: &str) -> String {
             } else {
                 format!("{}@", url.username())
             };
-            let authority = url
-                .port()
-                .map(|port| format!("{}:{}", host, port))
-                .unwrap_or(host);
+            let authority = url.port().map(|port| format!("{}:{}", host, port)).unwrap_or(host);
             return format!("{}://{}{} ...", url.scheme(), user, authority);
         }
         return "file:".to_string();
@@ -2404,16 +2194,8 @@ fn post_base_url_prefix_label(value: &str) -> String {
 
 fn broker_identity(broker: &crate::broker::Broker) -> String {
     let scheme = broker.url.scheme().to_ascii_lowercase();
-    let host = broker
-        .url
-        .host_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let host = if host.contains(':') {
-        format!("[{}]", host)
-    } else {
-        host
-    };
+    let host = broker.url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let host = if host.contains(':') { format!("[{}]", host) } else { host };
     let port = broker
         .url
         .port_or_known_default()
@@ -2423,10 +2205,7 @@ fn broker_identity(broker: &crate::broker::Broker) -> String {
 }
 
 fn broker_host_identity(identity: &str) -> Option<String> {
-    url::Url::parse(identity)
-        .ok()?
-        .host_str()
-        .map(str::to_ascii_lowercase)
+    url::Url::parse(identity).ok()?.host_str().map(str::to_ascii_lowercase)
 }
 
 fn external_broker_color() -> egui::Color32 {
@@ -2455,10 +2234,7 @@ fn draw_storage_link(
         let mut distance = 0.0;
         while distance < length {
             let dash_end = (distance + dash_length).min(length);
-            painter.line_segment(
-                [start + direction * distance, start + direction * dash_end],
-                stroke,
-            );
+            painter.line_segment([start + direction * distance, start + direction * dash_end], stroke);
             distance += dash_length + gap_length;
         }
     } else {
@@ -2476,9 +2252,7 @@ fn draw_storage_link(
 }
 
 fn storage_link_color(link: &StorageLink) -> egui::Color32 {
-    if link.inferred
-        && (link.protocol.starts_with("http://") || link.protocol.starts_with("https://"))
-    {
+    if link.inferred && (link.protocol.starts_with("http://") || link.protocol.starts_with("https://")) {
         egui::Color32::from_rgb(45, 115, 220)
     } else {
         egui::Color32::BLACK
@@ -2497,11 +2271,7 @@ fn place_edge_label(
 ) {
     let galley = painter.layout_no_wrap(text.to_string(), font, color);
     let size = galley.size();
-    let min_x = if left_aligned {
-        anchor.x
-    } else {
-        anchor.x - size.x
-    };
+    let min_x = if left_aligned { anchor.x } else { anchor.x - size.x };
     let base_rect = egui::Rect::from_min_size(egui::pos2(min_x, anchor.y - size.y), size);
     let step = (size.y + 4.0 * zoom).max(10.0);
     let rect = find_non_overlapping_label_rect(base_rect, occupied, step);
@@ -2510,11 +2280,7 @@ fn place_edge_label(
     painter.galley(rect.min, galley, color);
 }
 
-fn find_non_overlapping_label_rect(
-    base: egui::Rect,
-    occupied: &[egui::Rect],
-    step: f32,
-) -> egui::Rect {
+fn find_non_overlapping_label_rect(base: egui::Rect, occupied: &[egui::Rect], step: f32) -> egui::Rect {
     let mut lane = 0;
     loop {
         let offsets = if lane == 0 {
@@ -2633,7 +2399,8 @@ impl eframe::App for MyApp {
                     );
                     save_layout = true;
                 }
-                let show_storage_response = ui.checkbox(&mut self.show_storage, "Show Storage")
+                let show_storage_response = ui
+                    .checkbox(&mut self.show_storage, "Show Storage")
                     .on_hover_text("Hide storage cylinders and their vectors; keep broker/post_broker vectors visible");
                 if show_storage_response.changed() {
                     save_layout = true;
@@ -2646,10 +2413,12 @@ impl eframe::App for MyApp {
                 } else {
                     "Storage hidden; broker vectors remain. Right-click clears; middle-drag pans."
                 });
-                
+
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let config_dir = crate::config::paths::get_user_config_dir();
-                    ui.label(egui::RichText::new(format!("Config Dir: {}", config_dir.display())).color(egui::Color32::DARK_GRAY));
+                    ui.label(
+                        egui::RichText::new(format!("Config Dir: {}", config_dir.display())).color(egui::Color32::DARK_GRAY),
+                    );
                 });
             });
 
@@ -2662,9 +2431,7 @@ impl eframe::App for MyApp {
                 self.group_drag_active = false;
             }
             if response.dragged_by(egui::PointerButton::Primary) {
-                if let (Some(start), Some(pointer)) =
-                    (self.selection_start, response.interact_pointer_pos())
-                {
+                if let (Some(start), Some(pointer)) = (self.selection_start, response.interact_pointer_pos()) {
                     self.selection_rect = Some(egui::Rect::from_two_pos(start, pointer));
                 }
             }
@@ -2697,9 +2464,7 @@ impl eframe::App for MyApp {
                 }
             }
 
-            let to_screen = |pos: egui::Pos2| {
-                (pos.to_vec2() * self.zoom + self.offset).to_pos2()
-            };
+            let to_screen = |pos: egui::Pos2| (pos.to_vec2() * self.zoom + self.offset).to_pos2();
 
             // Draw the exchange-mediated message flow.
             for edge in &self.edges {
@@ -2769,32 +2534,28 @@ impl eframe::App for MyApp {
             let mut storage_rects = Vec::new();
             for node in &mut self.nodes {
                 let screen_pos = to_screen(node.pos);
-                
+
                 let font_id_name = egui::FontId::proportional(14.0 * self.zoom);
                 let font_id_comp = egui::FontId::proportional(10.0 * self.zoom);
-                
-                let name_galley = painter.layout_no_wrap(
-                    node.info.name.clone(),
-                    font_id_name.clone(),
-                    egui::Color32::BLACK,
-                );
-                
+
+                let name_galley = painter.layout_no_wrap(node.info.name.clone(), font_id_name.clone(), egui::Color32::BLACK);
+
                 let comp_galley = painter.layout_no_wrap(
                     node.info.component.clone(),
                     font_id_comp.clone(),
                     egui::Color32::from_gray(50),
                 );
-                
+
                 let padding = egui::vec2(15.0 * self.zoom, 10.0 * self.zoom);
                 let text_width = name_galley.size().x.max(comp_galley.size().x);
                 let text_height = name_galley.size().y + comp_galley.size().y + (5.0 * self.zoom);
-                
+
                 let rect_size = egui::vec2(text_width, text_height) + padding * 2.0;
                 let rect = egui::Rect::from_center_size(screen_pos, rect_size);
                 let rounding = 5.0 * self.zoom;
                 let config_key = node.info.file_path.clone();
                 config_rects.push((config_key.clone(), rect));
-                
+
                 let node_id = ui.id().with(&node.info.name);
                 let node_resp = ui.interact(rect, node_id, egui::Sense::click_and_drag());
 
@@ -2832,11 +2593,11 @@ impl eframe::App for MyApp {
                                     Ok(output) => {
                                         self.save_status = Some(format!("{} completed: {}", _action, output));
                                         self.needs_refresh = true;
-                                    },
+                                    }
                                     Err(e) => {
                                         self.save_status = Some(format!("Error running {}: {}", _action, e));
                                         self.needs_refresh = true;
-                                    },
+                                    }
                                 }
                             }
 
@@ -2870,12 +2631,12 @@ impl eframe::App for MyApp {
                         node.pos += delta;
                     }
                 }
-                
+
                 if node_resp.drag_stopped() {
                     save_layout = true;
                     group_drag_finished |= self.group_drag_active;
                 }
-                
+
                 if node_resp.clicked() {
                     config_window_requested = Some((
                         node.info.file_path.clone(),
@@ -2893,9 +2654,17 @@ impl eframe::App for MyApp {
                         egui::Stroke::new(3.0 * self.zoom, egui::Color32::from_rgb(255, 190, 40)),
                     );
                 } else if node_resp.hovered() {
-                    painter.rect_stroke(rect.expand(2.0 * self.zoom), rounding + 2.0 * self.zoom, egui::Stroke::new(2.0 * self.zoom, egui::Color32::WHITE));
+                    painter.rect_stroke(
+                        rect.expand(2.0 * self.zoom),
+                        rounding + 2.0 * self.zoom,
+                        egui::Stroke::new(2.0 * self.zoom, egui::Color32::WHITE),
+                    );
                 } else {
-                    painter.rect_stroke(rect, rounding, egui::Stroke::new(1.0 * self.zoom, egui::Color32::from_gray(100)));
+                    painter.rect_stroke(
+                        rect,
+                        rounding,
+                        egui::Stroke::new(1.0 * self.zoom, egui::Color32::from_gray(100)),
+                    );
                 }
 
                 painter.text(
@@ -2913,16 +2682,13 @@ impl eframe::App for MyApp {
                     font_id_comp,
                     egui::Color32::from_gray(50),
                 );
-                
+
                 if node_resp.hovered() {
                     egui::show_tooltip(ctx, node_id.with("tooltip"), |ui| {
                         ui.label(format!("Component: {}", node.info.component));
                         ui.label(format!("State: {}", node.info.state));
                         ui.label(format!("Publishes to: {:?}", node.info.publisher_links));
-                        ui.label(format!(
-                            "Subscribes from: {:?}",
-                            node.info.subscription_links
-                        ));
+                        ui.label(format!("Subscribes from: {:?}", node.info.subscription_links));
                     });
                 }
             }
@@ -2998,11 +2764,7 @@ impl eframe::App for MyApp {
                 let size = estimated_broker_node_size(&broker.host) * self.zoom;
                 let rect = egui::Rect::from_center_size(screen_pos, size);
                 broker_rects.push((broker.host.clone(), rect));
-                let response = ui.interact(
-                    rect,
-                    ui.id().with(("broker", &broker.host)),
-                    egui::Sense::click_and_drag(),
-                );
+                let response = ui.interact(rect, ui.id().with(("broker", &broker.host)), egui::Sense::click_and_drag());
                 if response.drag_started() {
                     self.group_drag_active = self.selected_brokers.contains(&broker.host);
                 }
@@ -3046,130 +2808,126 @@ impl eframe::App for MyApp {
             }
 
             if self.show_storage {
-            // Draw shared storage locations as cylinders.
-            for storage in &mut self.storage_nodes {
-                let screen_pos = to_screen(storage.pos);
-                let size = egui::vec2(140.0 * self.zoom, 64.0 * self.zoom);
-                let rect = egui::Rect::from_center_size(screen_pos, size);
-                let storage_key = storage.path.clone();
-                storage_rects.push((storage_key.clone(), rect));
-                let response = ui.interact(
-                    rect.expand(5.0 * self.zoom),
-                    ui.id().with(("storage", &storage_key)),
-                    egui::Sense::click_and_drag(),
-                );
-                if response.drag_started() {
-                    self.group_drag_active = self.selected_storage.contains(&storage_key);
-                }
-                if response.dragged() {
-                    let delta = response.drag_delta() / self.zoom;
-                    if self.group_drag_active {
-                        group_drag_delta.get_or_insert(delta);
+                // Draw shared storage locations as cylinders.
+                for storage in &mut self.storage_nodes {
+                    let screen_pos = to_screen(storage.pos);
+                    let size = egui::vec2(140.0 * self.zoom, 64.0 * self.zoom);
+                    let rect = egui::Rect::from_center_size(screen_pos, size);
+                    let storage_key = storage.path.clone();
+                    storage_rects.push((storage_key.clone(), rect));
+                    let response = ui.interact(
+                        rect.expand(5.0 * self.zoom),
+                        ui.id().with(("storage", &storage_key)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if response.drag_started() {
+                        self.group_drag_active = self.selected_storage.contains(&storage_key);
+                    }
+                    if response.dragged() {
+                        let delta = response.drag_delta() / self.zoom;
+                        if self.group_drag_active {
+                            group_drag_delta.get_or_insert(delta);
+                        } else {
+                            storage.pos += delta;
+                        }
+                    }
+                    if response.drag_stopped() {
+                        save_layout = true;
+                        group_drag_finished |= self.group_drag_active;
+                    }
+
+                    let body_color = egui::Color32::from_rgb(105, 155, 180);
+                    let is_selected = self.selected_storage.contains(&storage_key);
+                    let outline = if is_selected {
+                        egui::Stroke::new(3.0 * self.zoom, egui::Color32::from_rgb(255, 190, 40))
                     } else {
-                        storage.pos += delta;
+                        egui::Stroke::new(1.5 * self.zoom, egui::Color32::from_rgb(55, 85, 105))
+                    };
+                    let body = egui::Rect::from_min_max(
+                        screen_pos + egui::vec2(-size.x / 2.0, -size.y * 0.28),
+                        screen_pos + egui::vec2(size.x / 2.0, size.y * 0.28),
+                    );
+                    painter.rect_filled(body, 0.0, body_color);
+                    painter.rect_stroke(body, 0.0, outline);
+                    painter.add(egui::Shape::ellipse_filled(
+                        screen_pos + egui::vec2(0.0, size.y * 0.28),
+                        egui::vec2(size.x / 2.0, size.y * 0.22),
+                        body_color,
+                    ));
+                    painter.add(egui::Shape::ellipse_stroke(
+                        screen_pos + egui::vec2(0.0, size.y * 0.28),
+                        egui::vec2(size.x / 2.0, size.y * 0.22),
+                        outline,
+                    ));
+                    painter.add(egui::Shape::ellipse_filled(
+                        screen_pos + egui::vec2(0.0, -size.y * 0.28),
+                        egui::vec2(size.x / 2.0, size.y * 0.22),
+                        egui::Color32::from_rgb(145, 190, 210),
+                    ));
+                    painter.add(egui::Shape::ellipse_stroke(
+                        screen_pos + egui::vec2(0.0, -size.y * 0.28),
+                        egui::vec2(size.x / 2.0, size.y * 0.22),
+                        outline,
+                    ));
+
+                    let display_name = std::path::Path::new(&storage.path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(&storage.path);
+                    painter.text(
+                        screen_pos,
+                        egui::Align2::CENTER_CENTER,
+                        display_name,
+                        egui::FontId::proportional(11.0 * self.zoom),
+                        egui::Color32::BLACK,
+                    );
+                    if response.hovered() {
+                        egui::show_tooltip(ctx, response.id.with("storage_path"), |ui| {
+                            ui.label(format!("Directory: {}", storage.path));
+                            ui.label(format!("Read by {} config(s)", storage.readers.len()));
+                            ui.label(format!("Written by {} config(s)", storage.writers.len()));
+                        });
                     }
                 }
-                if response.drag_stopped() {
-                    save_layout = true;
-                    group_drag_finished |= self.group_drag_active;
-                }
 
-                let body_color = egui::Color32::from_rgb(105, 155, 180);
-                let is_selected = self.selected_storage.contains(&storage_key);
-                let outline = if is_selected {
-                    egui::Stroke::new(3.0 * self.zoom, egui::Color32::from_rgb(255, 190, 40))
-                } else {
-                    egui::Stroke::new(1.5 * self.zoom, egui::Color32::from_rgb(55, 85, 105))
-                };
-                let body = egui::Rect::from_min_max(
-                    screen_pos + egui::vec2(-size.x / 2.0, -size.y * 0.28),
-                    screen_pos + egui::vec2(size.x / 2.0, size.y * 0.28),
-                );
-                painter.rect_filled(body, 0.0, body_color);
-                painter.rect_stroke(body, 0.0, outline);
-                painter.add(egui::Shape::ellipse_filled(
-                    screen_pos + egui::vec2(0.0, size.y * 0.28),
-                    egui::vec2(size.x / 2.0, size.y * 0.22),
-                    body_color,
-                ));
-                painter.add(egui::Shape::ellipse_stroke(
-                    screen_pos + egui::vec2(0.0, size.y * 0.28),
-                    egui::vec2(size.x / 2.0, size.y * 0.22),
-                    outline,
-                ));
-                painter.add(egui::Shape::ellipse_filled(
-                    screen_pos + egui::vec2(0.0, -size.y * 0.28),
-                    egui::vec2(size.x / 2.0, size.y * 0.22),
-                    egui::Color32::from_rgb(145, 190, 210),
-                ));
-                painter.add(egui::Shape::ellipse_stroke(
-                    screen_pos + egui::vec2(0.0, -size.y * 0.28),
-                    egui::vec2(size.x / 2.0, size.y * 0.22),
-                    outline,
-                ));
-
-                let display_name = std::path::Path::new(&storage.path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(&storage.path);
-                painter.text(
-                    screen_pos,
-                    egui::Align2::CENTER_CENTER,
-                    display_name,
-                    egui::FontId::proportional(11.0 * self.zoom),
-                    egui::Color32::BLACK,
-                );
-                if response.hovered() {
-                    egui::show_tooltip(ctx, response.id.with("storage_path"), |ui| {
-                        ui.label(format!("Directory: {}", storage.path));
-                        ui.label(format!("Read by {} config(s)", storage.readers.len()));
-                        ui.label(format!("Written by {} config(s)", storage.writers.len()));
-                    });
+                // Label storage vectors without interfering with the green flow labels.
+                let storage_label_font = egui::FontId::proportional(10.0 * self.zoom);
+                for storage in &self.storage_nodes {
+                    let storage_pos = to_screen(storage.pos);
+                    for link in &storage.writers {
+                        let config_pos = to_screen(self.nodes[link.config_idx].pos);
+                        let delta = storage_pos - config_pos;
+                        place_edge_label(
+                            &painter,
+                            &link.protocol,
+                            storage_label_font.clone(),
+                            edge_text_color,
+                            config_pos + delta * 0.5 + egui::vec2(0.0, -4.0 * self.zoom),
+                            delta.x >= 0.0,
+                            self.zoom,
+                            &mut occupied_label_rects,
+                        );
+                    }
+                    for link in &storage.readers {
+                        let config_pos = to_screen(self.nodes[link.config_idx].pos);
+                        let delta = config_pos - storage_pos;
+                        place_edge_label(
+                            &painter,
+                            &link.protocol,
+                            storage_label_font.clone(),
+                            edge_text_color,
+                            storage_pos + delta * 0.5 + egui::vec2(0.0, -4.0 * self.zoom),
+                            delta.x >= 0.0,
+                            self.zoom,
+                            &mut occupied_label_rects,
+                        );
+                    }
                 }
             }
 
-            // Label storage vectors without interfering with the green flow labels.
-            let storage_label_font = egui::FontId::proportional(10.0 * self.zoom);
-            for storage in &self.storage_nodes {
-                let storage_pos = to_screen(storage.pos);
-                for link in &storage.writers {
-                    let config_pos = to_screen(self.nodes[link.config_idx].pos);
-                    let delta = storage_pos - config_pos;
-                    place_edge_label(
-                        &painter,
-                        &link.protocol,
-                        storage_label_font.clone(),
-                        edge_text_color,
-                        config_pos + delta * 0.5 + egui::vec2(0.0, -4.0 * self.zoom),
-                        delta.x >= 0.0,
-                        self.zoom,
-                        &mut occupied_label_rects,
-                    );
-                }
-                for link in &storage.readers {
-                    let config_pos = to_screen(self.nodes[link.config_idx].pos);
-                    let delta = config_pos - storage_pos;
-                    place_edge_label(
-                        &painter,
-                        &link.protocol,
-                        storage_label_font.clone(),
-                        edge_text_color,
-                        storage_pos + delta * 0.5 + egui::vec2(0.0, -4.0 * self.zoom),
-                        delta.x >= 0.0,
-                        self.zoom,
-                        &mut occupied_label_rects,
-                    );
-                }
-            }
-            }
-
-            if response.drag_stopped_by(egui::PointerButton::Primary)
-                && self.selection_start.is_some()
-            {
-                if let (Some(start), Some(pointer)) =
-                    (self.selection_start, response.interact_pointer_pos())
-                {
+            if response.drag_stopped_by(egui::PointerButton::Primary) && self.selection_start.is_some() {
+                if let (Some(start), Some(pointer)) = (self.selection_start, response.interact_pointer_pos()) {
                     self.selection_rect = Some(egui::Rect::from_two_pos(start, pointer));
                 }
                 if let Some(selection) = self.selection_rect {
@@ -3199,11 +2957,7 @@ impl eframe::App for MyApp {
             }
 
             if let Some(selection) = self.selection_rect {
-                painter.rect_filled(
-                    selection,
-                    0.0,
-                    egui::Color32::from_rgba_unmultiplied(55, 125, 220, 32),
-                );
+                painter.rect_filled(selection, 0.0, egui::Color32::from_rgba_unmultiplied(55, 125, 220, 32));
                 painter.rect_stroke(
                     selection,
                     0.0,
@@ -3240,7 +2994,6 @@ impl eframe::App for MyApp {
                             &mut occupied_label_rects,
                         );
                     }
-
                 }
             }
         });
@@ -3282,31 +3035,19 @@ impl eframe::App for MyApp {
                 positions.insert(node.info.name.clone(), (node.pos.x, node.pos.y));
             }
             for exchange in &self.exchange_nodes {
-                positions.insert(
-                    format!("exchange:{}", exchange.name),
-                    (exchange.pos.x, exchange.pos.y),
-                );
+                positions.insert(format!("exchange:{}", exchange.name), (exchange.pos.x, exchange.pos.y));
             }
             for broker in &self.broker_nodes {
-                positions.insert(
-                    format!("broker:{}", broker.host),
-                    (broker.pos.x, broker.pos.y),
-                );
+                positions.insert(format!("broker:{}", broker.host), (broker.pos.x, broker.pos.y));
             }
             for storage in &self.storage_nodes {
-                positions.insert(
-                    format!("storage:{}", storage.path),
-                    (storage.pos.x, storage.pos.y),
-                );
+                positions.insert(format!("storage:{}", storage.path), (storage.pos.x, storage.pos.y));
             }
             positions.insert(
                 SHOW_STORAGE_POSITION_KEY.to_string(),
                 (if self.show_storage { 1.0 } else { 0.0 }, 0.0),
             );
-            positions.insert(
-                GRAPH_VIEW_OFFSET_KEY.to_string(),
-                (self.offset.x, self.offset.y),
-            );
+            positions.insert(GRAPH_VIEW_OFFSET_KEY.to_string(), (self.offset.x, self.offset.y));
             positions.insert(GRAPH_VIEW_ZOOM_KEY.to_string(), (self.zoom, 0.0));
             positions.insert(
                 HIERARCHICAL_LAYOUT_VERSION_KEY.to_string(),
@@ -3337,18 +3078,13 @@ impl eframe::App for MyApp {
             }
             let is_running = self.nodes.iter().any(|n| {
                 n.info.name == editor.node_name
-                    && matches!(
-                        n.info.state.as_str(),
-                        "run" | "running" | "standby" | "wVip" | "waitVip"
-                    )
+                    && matches!(n.info.state.as_str(), "run" | "running" | "standby" | "wVip" | "waitVip")
             });
             if is_running {
                 any_running = true;
             }
 
-            if editor.last_log_fetch_time < 0.0
-                || (is_running && now_time - editor.last_log_fetch_time >= 0.5)
-            {
+            if editor.last_log_fetch_time < 0.0 || (is_running && now_time - editor.last_log_fetch_time >= 0.5) {
                 editor.last_log_fetch_time = now_time;
                 paths_to_fetch.push(path.clone());
             }
@@ -3375,9 +3111,10 @@ impl eframe::App for MyApp {
             if !editor.is_open {
                 continue;
             }
-            let is_running = self.nodes.iter().any(|n| {
-                n.info.name == editor.node_name && (n.info.state == "run" || n.info.state == "wVip")
-            });
+            let is_running = self
+                .nodes
+                .iter()
+                .any(|n| n.info.name == editor.node_name && (n.info.state == "run" || n.info.state == "wVip"));
 
             let mut is_open = editor.is_open;
             let title = match editor.mode {
@@ -3403,15 +3140,12 @@ impl eframe::App for MyApp {
 
                             #[cfg(not(target_arch = "wasm32"))]
                             {
-                                match pollster::block_on(
-                                    backend.write_file(&path_str, &content_str),
-                                ) {
+                                match pollster::block_on(backend.write_file(&path_str, &content_str)) {
                                     Err(e) => {
                                         editor.save_status = Some(format!("Error saving: {}", e));
                                     }
                                     Ok(()) => {
-                                        editor.save_status =
-                                            Some("Saved successfully!".to_string());
+                                        editor.save_status = Some("Saved successfully!".to_string());
                                         if open_show_paths.contains(&path_str) {
                                             show_refresh_requested = Some((
                                                 path_str.clone(),
@@ -3436,23 +3170,15 @@ impl eframe::App for MyApp {
                                 wasm_bindgen_futures::spawn_local(async move {
                                     let res = backend.write_file(&path_str, &content_str).await;
                                     if refresh_show && res.is_ok() {
-                                        let show_res =
-                                            backend.execute_action("show", &show_path).await;
+                                        let show_res = backend.execute_action("show", &show_path).await;
                                         if let Ok(mut guard) = loader.lock() {
                                             *guard = Some(show_res.map(|content| {
-                                                (
-                                                    show_path,
-                                                    content,
-                                                    show_name,
-                                                    show_component,
-                                                    ConfigWindowMode::Show,
-                                                )
+                                                (show_path, content, show_name, show_component, ConfigWindowMode::Show)
                                             }));
                                         }
                                     }
                                     if let Ok(mut guard) = saver.lock() {
-                                        *guard =
-                                            Some(res.map(|_| "Saved successfully!".to_string()));
+                                        *guard = Some(res.map(|_| "Saved successfully!".to_string()));
                                     }
                                     ctx_clone.request_repaint();
                                 });
@@ -3461,10 +3187,7 @@ impl eframe::App for MyApp {
                         if ui.button("Close").clicked() {
                             editor.is_open = false;
                         }
-                        ui.label(
-                            egui::RichText::new(format!("File: {}", editor.file_path))
-                                .color(egui::Color32::DARK_GRAY),
-                        );
+                        ui.label(egui::RichText::new(format!("File: {}", editor.file_path)).color(egui::Color32::DARK_GRAY));
                         if let Some(status) = &editor.save_status {
                             ui.label(status);
                         }
@@ -3500,9 +3223,7 @@ impl eframe::App for MyApp {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("Log Output (tail -f):").strong());
                             if is_running {
-                                ui.label(
-                                    egui::RichText::new("● Running").color(egui::Color32::GREEN),
-                                );
+                                ui.label(egui::RichText::new("● Running").color(egui::Color32::GREEN));
                             } else {
                                 ui.label(egui::RichText::new("Stopped").color(egui::Color32::GRAY));
                             }
@@ -3517,11 +3238,7 @@ impl eframe::App for MyApp {
                             .max_height(pane_height)
                             .show(ui, |ui| {
                                 if editor.log_lines.is_empty() {
-                                    ui.label(
-                                        egui::RichText::new("(No log content)")
-                                            .italics()
-                                            .color(egui::Color32::GRAY),
-                                    );
+                                    ui.label(egui::RichText::new("(No log content)").italics().color(egui::Color32::GRAY));
                                 } else {
                                     let mut log_str = editor.log_lines.join("\n");
                                     ui.add(
@@ -3543,12 +3260,7 @@ impl eframe::App for MyApp {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, name, component)) = show_refresh_requested {
             let show_key = config_window_key(&path, ConfigWindowMode::Show);
-            if self
-                .open_editors
-                .get(&show_key)
-                .map(|editor| editor.is_open)
-                .unwrap_or(false)
-            {
+            if self.open_editors.get(&show_key).map(|editor| editor.is_open).unwrap_or(false) {
                 self.open_config_window(path, name, component, ConfigWindowMode::Show, ctx);
             }
         }
@@ -3664,10 +3376,7 @@ mod tests {
         async fn load_positions(&self) -> HashMap<String, (f32, f32)> {
             HashMap::new()
         }
-        async fn save_positions(
-            &self,
-            _positions: HashMap<String, (f32, f32)>,
-        ) -> Result<(), String> {
+        async fn save_positions(&self, _positions: HashMap<String, (f32, f32)>) -> Result<(), String> {
             Ok(())
         }
         async fn execute_action(&self, _action: &str, _target: &str) -> Result<String, String> {
@@ -3722,39 +3431,38 @@ mod tests {
 
     #[test]
     fn message_flow_edges_are_mediated_by_exchange_nodes() {
-        let config = |name: &str,
-                      component: &str,
-                      publisher_links: Vec<(&str, &str)>,
-                      subscription_links: Vec<(&str, &str)>| ConfigInfo {
-            name: name.to_string(),
-            component: component.to_string(),
-            publisher_links: publisher_links
-                .into_iter()
-                .map(|(exchange, topic)| ExchangeLink {
-                    exchange: exchange.to_string(),
-                    topic: topic.to_string(),
-                })
-                .collect(),
-            subscription_links: subscription_links
-                .into_iter()
-                .map(|(exchange, topic)| ExchangeLink {
-                    exchange: exchange.to_string(),
-                    topic: topic.to_string(),
-                })
-                .collect(),
-            file_path: format!("/tmp/{}.conf", name),
-            broker_id: None,
-            post_broker_id: None,
-            reference_broker_hosts: Vec::new(),
-            broker_topic_prefix: String::new(),
-            post_base_url: None,
-            directory: None,
-            paths: Vec::new(),
-            path_replacements: Vec::new(),
-            post_base_dir: None,
-            read_protocol: "file:".to_string(),
-            write_protocol: "file:".to_string(),
-            state: "stop".to_string(),
+        let config = |name: &str, component: &str, publisher_links: Vec<(&str, &str)>, subscription_links: Vec<(&str, &str)>| {
+            ConfigInfo {
+                name: name.to_string(),
+                component: component.to_string(),
+                publisher_links: publisher_links
+                    .into_iter()
+                    .map(|(exchange, topic)| ExchangeLink {
+                        exchange: exchange.to_string(),
+                        topic: topic.to_string(),
+                    })
+                    .collect(),
+                subscription_links: subscription_links
+                    .into_iter()
+                    .map(|(exchange, topic)| ExchangeLink {
+                        exchange: exchange.to_string(),
+                        topic: topic.to_string(),
+                    })
+                    .collect(),
+                file_path: format!("/tmp/{}.conf", name),
+                broker_id: None,
+                post_broker_id: None,
+                reference_broker_hosts: Vec::new(),
+                broker_topic_prefix: String::new(),
+                post_base_url: None,
+                directory: None,
+                paths: Vec::new(),
+                path_replacements: Vec::new(),
+                post_base_dir: None,
+                read_protocol: "file:".to_string(),
+                write_protocol: "file:".to_string(),
+                state: "stop".to_string(),
+            }
         };
         let mut app = MyApp::new(Arc::new(DummyBackend));
         app.build_graph(
@@ -3780,88 +3488,50 @@ mod tests {
         );
         assert_eq!(app.edges.len(), 4);
         assert!(app.edges.iter().any(|edge| {
-            edge.start == GraphEndpoint::Config(0)
-                && edge.end == GraphEndpoint::Exchange(0)
-                && edge.label == "v03.post"
+            edge.start == GraphEndpoint::Config(0) && edge.end == GraphEndpoint::Exchange(0) && edge.label == "v03.post"
         }));
         assert!(app.edges.iter().any(|edge| {
-            edge.start == GraphEndpoint::Exchange(0)
-                && edge.end == GraphEndpoint::Config(1)
-                && edge.label == "v03.post.#"
+            edge.start == GraphEndpoint::Exchange(0) && edge.end == GraphEndpoint::Config(1) && edge.label == "v03.post.#"
         }));
         assert!(app.edges.iter().any(|edge| {
-            edge.start == GraphEndpoint::Exchange(1)
-                && edge.end == GraphEndpoint::Config(1)
-                && edge.label == "v03.alert.#"
+            edge.start == GraphEndpoint::Exchange(1) && edge.end == GraphEndpoint::Config(1) && edge.label == "v03.alert.#"
         }));
-        assert!(app.edges.iter().any(|edge| {
-            edge.start == GraphEndpoint::Exchange(1) && edge.end == GraphEndpoint::Config(2)
-        }));
+        assert!(app
+            .edges
+            .iter()
+            .any(|edge| { edge.start == GraphEndpoint::Exchange(1) && edge.end == GraphEndpoint::Config(2) }));
         assert!(app.edges.iter().all(|edge| {
             matches!(
                 (edge.start, edge.end),
-                (GraphEndpoint::Config(_), GraphEndpoint::Exchange(_))
-                    | (GraphEndpoint::Exchange(_), GraphEndpoint::Config(_))
+                (GraphEndpoint::Config(_), GraphEndpoint::Exchange(_)) | (GraphEndpoint::Exchange(_), GraphEndpoint::Config(_))
             )
         }));
     }
 
     #[test]
     fn foreign_broker_hosts_get_shared_circular_nodes_with_directed_edges() {
-        let mut regular_broker = graph_config(
-            "regular",
-            "subscribe",
-            None,
-            Some("input"),
-            None,
-            None,
-            None,
-            None,
-        );
+        let mut regular_broker = graph_config("regular", "subscribe", None, Some("input"), None, None, None, None);
         regular_broker.broker_id = Some("amqp://outside-broker:5672/vhost".to_string());
         regular_broker.reference_broker_hosts = vec!["localhost".to_string()];
         regular_broker.broker_topic_prefix = "v03.incoming".to_string();
 
-        let mut duplicate_regular_link = graph_config(
-            "regular_duplicate",
-            "subscribe",
-            None,
-            Some("input"),
-            None,
-            None,
-            None,
-            None,
-        );
+        let mut duplicate_regular_link =
+            graph_config("regular_duplicate", "subscribe", None, Some("input"), None, None, None, None);
         duplicate_regular_link.broker_id = Some("amqps://outside-broker:5671/vhost".to_string());
         duplicate_regular_link.reference_broker_hosts = vec!["localhost".to_string()];
         duplicate_regular_link.broker_topic_prefix = "v03.incoming".to_string();
 
-        let mut post_broker =
-            graph_config("post", "post", Some("output"), None, None, None, None, None);
+        let mut post_broker = graph_config("post", "post", Some("output"), None, None, None, None, None);
         post_broker.post_broker_id = Some("amqps://outside-broker:5671/vhost".to_string());
         post_broker.reference_broker_hosts = vec!["LOCALHOST".to_string()];
 
-        let mut local_broker = graph_config(
-            "local",
-            "subscribe",
-            None,
-            Some("local"),
-            None,
-            None,
-            None,
-            None,
-        );
+        let mut local_broker = graph_config("local", "subscribe", None, Some("local"), None, None, None, None);
         local_broker.broker_id = Some("amqps://localhost:5671/vhost".to_string());
         local_broker.reference_broker_hosts = vec!["localhost".to_string()];
 
         let mut app = MyApp::new(Arc::new(DummyBackend));
         app.build_graph(
-            vec![
-                regular_broker,
-                duplicate_regular_link,
-                post_broker,
-                local_broker,
-            ],
+            vec![regular_broker, duplicate_regular_link, post_broker, local_broker],
             HashMap::new(),
         );
 
@@ -3879,24 +3549,23 @@ mod tests {
             1
         );
         assert!(app.edges.iter().any(|edge| {
-            edge.start == GraphEndpoint::Exchange(1)
-                && edge.end == GraphEndpoint::Broker(0)
-                && edge.label == "v03.post"
+            edge.start == GraphEndpoint::Exchange(1) && edge.end == GraphEndpoint::Broker(0) && edge.label == "v03.post"
         }));
-        assert!(app.edges.iter().any(|edge| {
-            edge.start == GraphEndpoint::Exchange(0) && edge.end == GraphEndpoint::Config(0)
-        }));
-        assert!(app.edges.iter().any(|edge| {
-            edge.start == GraphEndpoint::Config(2) && edge.end == GraphEndpoint::Exchange(1)
-        }));
+        assert!(app
+            .edges
+            .iter()
+            .any(|edge| { edge.start == GraphEndpoint::Exchange(0) && edge.end == GraphEndpoint::Config(0) }));
+        assert!(app
+            .edges
+            .iter()
+            .any(|edge| { edge.start == GraphEndpoint::Config(2) && edge.end == GraphEndpoint::Exchange(1) }));
         assert!(app.exchange_nodes[0].external_broker);
         assert!(app.exchange_nodes[1].external_broker);
         assert!(!app.exchange_nodes[2].external_broker);
         assert!(app.edges.iter().all(|edge| {
             !matches!(
                 (edge.start, edge.end),
-                (GraphEndpoint::Broker(_), GraphEndpoint::Config(_))
-                    | (GraphEndpoint::Config(_), GraphEndpoint::Broker(_))
+                (GraphEndpoint::Broker(_), GraphEndpoint::Config(_)) | (GraphEndpoint::Config(_), GraphEndpoint::Broker(_))
             )
         }));
     }
@@ -3905,45 +3574,24 @@ mod tests {
     fn config_graph_links_come_from_resolved_publishers_and_bindings() {
         let mut config = crate::Config::new();
         config.apply_component_defaults("subscribe");
-        config
-            .parse_string("topicPrefix v03", "resolved.conf")
-            .unwrap();
+        config.parse_string("topicPrefix v03", "resolved.conf").unwrap();
         config
             .parse_string("broker amqp://reader@localhost/", "resolved.conf")
             .unwrap();
-        config
-            .parse_string("exchange input_one", "resolved.conf")
-            .unwrap();
-        config
-            .parse_string("subtopic one.#", "resolved.conf")
-            .unwrap();
-        config
-            .parse_string("exchange input_two", "resolved.conf")
-            .unwrap();
-        config
-            .parse_string("subtopic two.#", "resolved.conf")
-            .unwrap();
+        config.parse_string("exchange input_one", "resolved.conf").unwrap();
+        config.parse_string("subtopic one.#", "resolved.conf").unwrap();
+        config.parse_string("exchange input_two", "resolved.conf").unwrap();
+        config.parse_string("subtopic two.#", "resolved.conf").unwrap();
         config
             .parse_string("post_broker amqp://writer@localhost/", "resolved.conf")
             .unwrap();
-        config
-            .parse_string("post_exchange output_resolved", "resolved.conf")
-            .unwrap();
-        config
-            .parse_string("post_topicPrefix v03.alert", "resolved.conf")
-            .unwrap();
+        config.parse_string("post_exchange output_resolved", "resolved.conf").unwrap();
+        config.parse_string("post_topicPrefix v03.alert", "resolved.conf").unwrap();
         config.finalize().unwrap();
         config.admin = Some(crate::broker::Broker::parse("amqp://admin@admin.example/").unwrap());
-        config.feeder =
-            Some(crate::broker::Broker::parse("amqp://feeder@feeder.example/").unwrap());
+        config.feeder = Some(crate::broker::Broker::parse("amqp://feeder@feeder.example/").unwrap());
 
-        let info = config_info_from_config(
-            &config,
-            "/tmp/resolved.conf",
-            "subscribe",
-            "stop".to_string(),
-            None,
-        );
+        let info = config_info_from_config(&config, "/tmp/resolved.conf", "subscribe", "stop".to_string(), None);
         assert_eq!(
             info.subscription_links,
             vec![
@@ -4001,9 +3649,7 @@ mod tests {
         let node_rects: Vec<_> = app
             .nodes
             .iter()
-            .map(|node| {
-                egui::Rect::from_center_size(node.pos, estimated_config_node_size(&node.info))
-            })
+            .map(|node| egui::Rect::from_center_size(node.pos, estimated_config_node_size(&node.info)))
             .collect();
         for i in 0..node_rects.len() {
             for j in i + 1..node_rects.len() {
@@ -4024,9 +3670,7 @@ mod tests {
             .map(|storage| egui::Rect::from_center_size(storage.pos, egui::vec2(140.0, 64.0)))
             .collect();
         for node_rect in &node_rects {
-            assert!(storage_rects
-                .iter()
-                .all(|rect| !rect.intersects(*node_rect)));
+            assert!(storage_rects.iter().all(|rect| !rect.intersects(*node_rect)));
         }
         for i in 0..storage_rects.len() {
             for j in i + 1..storage_rects.len() {
@@ -4037,10 +3681,7 @@ mod tests {
 
     #[test]
     fn hierarchical_layout_places_downstream_components_below_sources() {
-        assert_eq!(
-            hierarchical_ranks(4, &[(0, 1), (1, 2), (2, 0), (2, 3)]),
-            vec![0, 0, 0, 1]
-        );
+        assert_eq!(hierarchical_ranks(4, &[(0, 1), (1, 2), (2, 0), (2, 3)]), vec![0, 0, 0, 1]);
         assert_eq!(hierarchical_ranks(3, &[(0, 1), (1, 2)]), vec![0, 1, 2]);
     }
 
@@ -4258,30 +3899,21 @@ mod tests {
             .iter()
             .find(|storage| storage.path == normalize_storage_path("/tmp/upstream-input"))
             .unwrap();
-        assert!(
-            upstream_input
-                .readers
-                .iter()
-                .any(|link| link.config_idx == 1 && link.inferred)
-        );
-        assert!(
-            !upstream_input
-                .readers
-                .iter()
-                .any(|link| link.config_idx == 2)
-        );
+        assert!(upstream_input
+            .readers
+            .iter()
+            .any(|link| link.config_idx == 1 && link.inferred));
+        assert!(!upstream_input.readers.iter().any(|link| link.config_idx == 2));
 
         let download_output = app
             .storage_nodes
             .iter()
             .find(|storage| storage.path == normalize_storage_path("/tmp/download-output"))
             .unwrap();
-        assert!(
-            download_output
-                .readers
-                .iter()
-                .any(|link| link.config_idx == 2 && link.inferred)
-        );
+        assert!(download_output
+            .readers
+            .iter()
+            .any(|link| link.config_idx == 2 && link.inferred));
     }
 
     #[test]
@@ -4330,18 +3962,14 @@ mod tests {
             .iter()
             .find(|storage| storage.path == normalize_storage_path("/tmp/upstream-input"))
             .unwrap();
-        assert!(
-            upstream_input
-                .readers
-                .iter()
-                .any(|link| link.config_idx == 1 && link.inferred)
-        );
-        assert!(
-            upstream_input
-                .readers
-                .iter()
-                .any(|link| link.config_idx == 2 && link.inferred)
-        );
+        assert!(upstream_input
+            .readers
+            .iter()
+            .any(|link| link.config_idx == 1 && link.inferred));
+        assert!(upstream_input
+            .readers
+            .iter()
+            .any(|link| link.config_idx == 2 && link.inferred));
     }
 
     #[test]
@@ -4408,10 +4036,7 @@ mod tests {
         };
 
         app.build_graph(
-            vec![
-                config("cpost_reader", "cpost"),
-                config("sarra_ignored", "sarra"),
-            ],
+            vec![config("cpost_reader", "cpost"), config("sarra_ignored", "sarra")],
             HashMap::new(),
         );
 
@@ -4492,10 +4117,7 @@ mod tests {
     #[test]
     fn storage_protocol_labels_identify_local_and_sftp_access() {
         assert_eq!(storage_protocol_label(None), "file:");
-        assert_eq!(
-            storage_protocol_label(Some(("pollUrl", "file:///data/in"))),
-            "file:"
-        );
+        assert_eq!(storage_protocol_label(Some(("pollUrl", "file:///data/in"))), "file:");
         assert_eq!(
             storage_protocol_label(Some(("sendTo", "sftp://alice:secret@example.com/out"))),
             "sendTo sftp://alice@example.com/out"
@@ -4566,20 +4188,14 @@ mod tests {
         let states = parse_python_dump_states(output).unwrap();
 
         assert_eq!(states.get("subscribe/active").map(String::as_str), Some("running"));
-        assert_eq!(
-            states.get("subscribe/disabled_flow").map(String::as_str),
-            Some("disabled")
-        );
+        assert_eq!(states.get("subscribe/disabled_flow").map(String::as_str), Some("disabled"));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn python_backend_log_path_uses_sr3_cache_tree() {
         let backend = Sr3Backend::new(std::path::PathBuf::from("/home/test/.config/sr3"));
-        let expected = backend
-            .cache_dir()
-            .join("log")
-            .join("subscribe_rabbitmq_f31_01.log");
+        let expected = backend.cache_dir().join("log").join("subscribe_rabbitmq_f31_01.log");
 
         assert_eq!(
             std::path::PathBuf::from(backend.log_file_path("subscribe", "rabbitmq_f31", 1)),
@@ -4589,29 +4205,19 @@ mod tests {
 
     #[test]
     fn ssh_config_dir_uses_agent_auth_and_remote_path() {
-        let backend =
-            SshBackend::from_config_dir("ssh://peter@example.test:2222/home/peter/.config/sr3rs")
-                .unwrap();
+        let backend = SshBackend::from_config_dir("ssh://peter@example.test:2222/home/peter/.config/sr3rs").unwrap();
 
         assert_eq!(backend.destination, "peter@example.test");
         assert_eq!(backend.port, Some(2222));
-        assert_eq!(
-            backend.remote_config_dir.as_deref(),
-            Some("/home/peter/.config/sr3rs")
-        );
+        assert_eq!(backend.remote_config_dir.as_deref(), Some("/home/peter/.config/sr3rs"));
         assert_eq!(backend.storage_namespace, "ssh://example.test:2222");
         let command = backend.sr3rs_command(&["show"]);
         assert!(command.contains("$HOME/.cargo/bin/sr3rs"));
         assert!(command.contains("--configDir"));
         let default_backend = SshBackend::from_config_dir("ssh://example.test").unwrap();
         assert_eq!(default_backend.remote_config_dir, None);
-        assert!(!default_backend
-            .sr3rs_command(&["status"])
-            .contains("--configDir"));
-        assert!(SshBackend::from_config_dir(
-            "ssh://peter:secret@example.test/home/peter/.config/sr3rs"
-        )
-        .is_err());
+        assert!(!default_backend.sr3rs_command(&["status"]).contains("--configDir"));
+        assert!(SshBackend::from_config_dir("ssh://peter:secret@example.test/home/peter/.config/sr3rs").is_err());
     }
 
     #[test]
@@ -4664,11 +4270,7 @@ mod tests {
         assert_eq!(cpost.post_base_dir.as_deref(), Some("/shared/output"));
         assert_eq!(cpost.path_replacements, vec!["/incoming/,/outgoing/"]);
         assert_eq!(
-            parsed
-                .get("/remote/post/writer.conf")
-                .unwrap()
-                .directory
-                .as_deref(),
+            parsed.get("/remote/post/writer.conf").unwrap().directory.as_deref(),
             Some("/shared/output")
         );
     }
@@ -4774,10 +4376,7 @@ mod tests {
             async fn load_positions(&self) -> HashMap<String, (f32, f32)> {
                 HashMap::new()
             }
-            async fn save_positions(
-                &self,
-                _positions: HashMap<String, (f32, f32)>,
-            ) -> Result<(), String> {
+            async fn save_positions(&self, _positions: HashMap<String, (f32, f32)>) -> Result<(), String> {
                 Ok(())
             }
             async fn execute_action(&self, _action: &str, _target: &str) -> Result<String, String> {

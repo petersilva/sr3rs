@@ -3,8 +3,8 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use crate::flow::Worklist;
 use crate::flow::flowcb::FlowCB;
+use crate::flow::Worklist;
 use async_trait::async_trait;
 
 pub struct NameOnlyPlugin {
@@ -13,7 +13,9 @@ pub struct NameOnlyPlugin {
 
 impl NameOnlyPlugin {
     pub fn new() -> Self {
-        Self { name: "nodupe.name_only".to_string() }
+        Self {
+            name: "nodupe.name_only".to_string(),
+        }
     }
 }
 
@@ -28,9 +30,10 @@ impl FlowCB for NameOnlyPlugin {
             let parts: Vec<&str> = m.rel_path.split('/').collect();
             let file_name = parts.last().copied().unwrap_or(m.rel_path.as_str());
 
-            m.delete_on_post.insert("_nodupe_override_path".to_string(), file_name.to_string());
-            m.delete_on_post.insert("_nodupe_override_key".to_string(), file_name.to_string());
-            
+            m.delete_on_post
+                .insert("_nodupe_override_path".to_string(), file_name.to_string());
+            m.delete_on_post
+                .insert("_nodupe_override_key".to_string(), file_name.to_string());
         }
         Ok(())
     }
@@ -42,7 +45,9 @@ pub struct PathOnlyPlugin {
 
 impl PathOnlyPlugin {
     pub fn new() -> Self {
-        Self { name: "nodupe.path_only".to_string() }
+        Self {
+            name: "nodupe.path_only".to_string(),
+        }
     }
 }
 
@@ -54,7 +59,8 @@ impl FlowCB for PathOnlyPlugin {
 
     async fn after_accept(&self, wl: &mut Worklist) -> anyhow::Result<()> {
         for m in &mut wl.incoming {
-            m.delete_on_post.insert("_nodupe_override_key".to_string(), m.rel_path.clone());
+            m.delete_on_post
+                .insert("_nodupe_override_key".to_string(), m.rel_path.clone());
         }
         Ok(())
     }
@@ -66,7 +72,9 @@ pub struct DataOnlyPlugin {
 
 impl DataOnlyPlugin {
     pub fn new() -> Self {
-        Self { name: "nodupe.data_only".to_string() }
+        Self {
+            name: "nodupe.data_only".to_string(),
+        }
     }
 }
 
@@ -78,7 +86,8 @@ impl FlowCB for DataOnlyPlugin {
 
     async fn after_accept(&self, wl: &mut Worklist) -> anyhow::Result<()> {
         for m in &mut wl.incoming {
-            m.delete_on_post.insert("_nodupe_override_path".to_string(), "data".to_string());
+            m.delete_on_post
+                .insert("_nodupe_override_path".to_string(), "data".to_string());
         }
         Ok(())
     }
@@ -87,8 +96,8 @@ impl FlowCB for DataOnlyPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::Message;
     use crate::flow::Worklist;
+    use crate::message::Message;
 
     fn make_message() -> Message {
         let mut m = Message::new("https://NotARealURL", "ThisIsAPath/To/A/File.txt");
@@ -102,12 +111,13 @@ mod tests {
     async fn test_name_only_after_accept() {
         let plugin = NameOnlyPlugin::new();
         let mut wl = Worklist::new();
-        
+
         let mut m1 = make_message();
-        m1.delete_on_post.insert("_nodupe_override_path".to_string(), "existing".to_string());
-        
+        m1.delete_on_post
+            .insert("_nodupe_override_path".to_string(), "existing".to_string());
+
         let m2 = make_message();
-        
+
         wl.incoming.push(m1);
         wl.incoming.push(m2);
 
@@ -115,43 +125,56 @@ mod tests {
 
         assert_eq!(wl.incoming.len(), 2);
         assert_eq!(wl.incoming[0].delete_on_post.get("_nodupe_override_key").unwrap(), "File.txt");
-        assert_eq!(wl.incoming[0].delete_on_post.get("_nodupe_override_path").unwrap(), "File.txt");
-        
+        assert_eq!(
+            wl.incoming[0].delete_on_post.get("_nodupe_override_path").unwrap(),
+            "File.txt"
+        );
+
         assert_eq!(wl.incoming[1].delete_on_post.get("_nodupe_override_key").unwrap(), "File.txt");
-        assert_eq!(wl.incoming[1].delete_on_post.get("_nodupe_override_path").unwrap(), "File.txt");
-        
+        assert_eq!(
+            wl.incoming[1].delete_on_post.get("_nodupe_override_path").unwrap(),
+            "File.txt"
+        );
     }
 
     #[tokio::test]
     async fn test_path_only_after_accept() {
         let plugin = PathOnlyPlugin::new();
         let mut wl = Worklist::new();
-        
+
         let mut m1 = make_message();
-        m1.delete_on_post.insert("_nodupe_override_key".to_string(), "existing".to_string());
-        
+        m1.delete_on_post
+            .insert("_nodupe_override_key".to_string(), "existing".to_string());
+
         let m2 = make_message();
-        
+
         wl.incoming.push(m1);
         wl.incoming.push(m2);
 
         plugin.after_accept(&mut wl).await.unwrap();
 
         assert_eq!(wl.incoming.len(), 2);
-        assert_eq!(wl.incoming[0].delete_on_post.get("_nodupe_override_key").unwrap(), "ThisIsAPath/To/A/File.txt");
-        assert_eq!(wl.incoming[1].delete_on_post.get("_nodupe_override_key").unwrap(), "ThisIsAPath/To/A/File.txt");
+        assert_eq!(
+            wl.incoming[0].delete_on_post.get("_nodupe_override_key").unwrap(),
+            "ThisIsAPath/To/A/File.txt"
+        );
+        assert_eq!(
+            wl.incoming[1].delete_on_post.get("_nodupe_override_key").unwrap(),
+            "ThisIsAPath/To/A/File.txt"
+        );
     }
 
     #[tokio::test]
     async fn test_data_only_after_accept() {
         let plugin = DataOnlyPlugin::new();
         let mut wl = Worklist::new();
-        
+
         let mut m1 = make_message();
-        m1.delete_on_post.insert("_nodupe_override_path".to_string(), "existing".to_string());
-        
+        m1.delete_on_post
+            .insert("_nodupe_override_path".to_string(), "existing".to_string());
+
         let m2 = make_message();
-        
+
         wl.incoming.push(m1);
         wl.incoming.push(m2);
 

@@ -3,11 +3,11 @@
 // Copyright (C) Peter Silva, 2026
 //
 
+use crate::config::ConfigError;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use url::Url;
-use crate::config::ConfigError;
-use serde::{Serialize, Deserialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Credential {
@@ -30,8 +30,8 @@ pub struct Credential {
 }
 
 mod url_serde {
+    use serde::{self, Deserialize, Deserializer, Serializer};
     use url::Url;
-    use serde::{self, Deserialize, Serializer, Deserializer};
 
     pub fn serialize<S>(url: &Url, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -82,8 +82,10 @@ impl Credential {
             let options_part = &line[parts[0].len()..].trim();
             for opt in options_part.split(',') {
                 let opt = opt.trim();
-                if opt.is_empty() { continue; }
-                
+                if opt.is_empty() {
+                    continue;
+                }
+
                 let kv: Vec<&str> = opt.splitn(2, '=').collect();
                 let key = kv[0].trim();
                 let val = if kv.len() > 1 { Some(kv[1].trim()) } else { None };
@@ -160,7 +162,7 @@ impl CredentialDb {
     pub fn get(&self, url_str: &str) -> Option<&Credential> {
         let url = Url::parse(url_str).ok()?;
         let key = self.make_key(&url);
-        
+
         // Try exact match first
         if let Some(cred) = self.credentials.get(&key) {
             return Some(cred);
@@ -169,20 +171,38 @@ impl CredentialDb {
         // SR3 matching logic: find first that matches scheme, host, port, user
         for cred in self.credentials.values() {
             let u = &cred.url;
-            if url.scheme() != u.scheme() { continue; }
-            if url.host_str() != u.host_str() { continue; }
-            if url.port() != u.port() { continue; }
-            if url.username() != u.username() {
-                if !url.username().is_empty() { continue; }
+            if url.scheme() != u.scheme() {
+                continue;
             }
-            
+            if url.host_str() != u.host_str() {
+                continue;
+            }
+            if url.port() != u.port() {
+                continue;
+            }
+            if url.username() != u.username() {
+                if !url.username().is_empty() {
+                    continue;
+                }
+            }
+
             // For AMQP, check vhost (path)
             if url.scheme().starts_with("amqp") {
                 let p1 = url.path();
                 let p2 = u.path();
-                let v1 = if p1 == "/" || p1 == "/%2f" || p1.is_empty() { "/" } else { p1.trim_matches('/') };
-                let v2 = if p2 == "/" || p2 == "/%2f" || p2.is_empty() { "/" } else { p2.trim_matches('/') };
-                if v1 != v2 { continue; }
+                let v1 = if p1 == "/" || p1 == "/%2f" || p1.is_empty() {
+                    "/"
+                } else {
+                    p1.trim_matches('/')
+                };
+                let v2 = if p2 == "/" || p2 == "/%2f" || p2.is_empty() {
+                    "/"
+                } else {
+                    p2.trim_matches('/')
+                };
+                if v1 != v2 {
+                    continue;
+                }
             }
 
             return Some(cred);

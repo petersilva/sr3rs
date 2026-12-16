@@ -3,38 +3,34 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use std::path::{Path, PathBuf};
-use std::collections::HashMap;
-use crate::filter::Filter;
 use crate::broker::Broker;
+use crate::filter::Filter;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
-use serde::{Serialize, Deserialize};
 
-pub mod variable_expansion;
 pub mod convert;
 pub mod credentials;
-pub mod subscription;
-pub mod publisher;
 pub mod paths;
+pub mod publisher;
 pub mod state;
+pub mod subscription;
+pub mod variable_expansion;
 
 #[cfg(test)]
 mod config_test;
 
-use credentials::{CredentialDb, Credential};
-use subscription::{Subscription, Binding};
+use credentials::{Credential, CredentialDb};
 use publisher::Publisher;
+use subscription::{Binding, Subscription};
 
 #[derive(Error, Debug)]
 pub enum ConfigError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Parse error in {file}:{line}: {message}")]
-    ParseContext {
-        file: String,
-        line: usize,
-        message: String,
-    },
+    ParseContext { file: String, line: usize, message: String },
     #[error("Parse error: {0}")]
     Parse(String),
     #[error("Regex error: {0}")]
@@ -115,12 +111,12 @@ pub struct Config {
 
     pub log_level: String,
     pub buffer_size: u64,
-    
+
     #[serde(skip)]
     pub credentials: CredentialDb,
     pub subscriptions: Vec<Subscription>,
     pub publishers: Vec<Publisher>,
-    
+
     // Post (publishing) options
     pub post_broker: Option<Broker>,
     pub post_exchange: Option<String>,
@@ -327,11 +323,7 @@ impl Config {
         let config_dir = paths::get_user_config_dir();
         let credentials_path = config_dir.join("credentials.conf");
         if let Err(e) = cfg.credentials.load(&credentials_path) {
-            log::warn!(
-                "Failed to load credentials from {}: {}",
-                credentials_path.display(),
-                e
-            );
+            log::warn!("Failed to load credentials from {}: {}", credentials_path.display(), e);
         }
         cfg.load_global_defaults_in(&config_dir);
         cfg
@@ -361,7 +353,7 @@ impl Config {
             self.apply_component_defaults(&comp);
         }
         let path = self.resolve_config_path(input_path)?;
-        
+
         // Clear before reloading to avoid duplicates
         self.subscriptions.clear();
         self.publishers.clear();
@@ -370,7 +362,7 @@ impl Config {
         if let Some(stem) = path.file_stem() {
             let configname = stem.to_string_lossy().to_string();
             self.configname = Some(configname.clone());
-            
+
             // Load state now that we have component and configname
             let state = state::State::load_or_create(self.host_dir.as_deref(), &self.component, &configname);
             self.rand4 = state.rand4;
@@ -390,10 +382,10 @@ impl Config {
 
     fn resolve_config_path(&self, input: &str) -> Result<PathBuf, ConfigError> {
         let mut try_paths = Vec::new();
-        
+
         try_paths.push(PathBuf::from(input));
         try_paths.push(PathBuf::from(format!("{}.conf", input)));
-        
+
         let config_dir = paths::get_user_config_dir();
         try_paths.push(config_dir.join(input));
         try_paths.push(config_dir.join(format!("{}.conf", input)));
@@ -417,7 +409,9 @@ impl Config {
 
     fn get_component_default_inc_content(component: &str) -> Option<&'static str> {
         match component {
-            "poll" => Some("# Component defaults for poll\nnodupe_ttl 7h\nfileAgeMax 30d\npermDefault 400\nsleep 5\nreject .*\\.tmp$\n"),
+            "poll" => Some(
+                "# Component defaults for poll\nnodupe_ttl 7h\nfileAgeMax 30d\npermDefault 400\nsleep 5\nreject .*\\.tmp$\n",
+            ),
             "subscribe" => Some("# Component defaults for subscribe\ndownload on\nmirror off\n"),
             "sarra" => Some("# Component defaults for sarra\ndownload on\n"),
             "sender" => Some("# Component defaults for sender\ndownload on\n"),
@@ -462,14 +456,18 @@ impl Config {
 
         if default_inc_path.exists() {
             if let Err(e) = self.read_file(default_inc_path.to_str().unwrap()) {
-                log::warn!("Failed to load component default config {}: {}", default_inc_path.display(), e);
+                log::warn!(
+                    "Failed to load component default config {}: {}",
+                    default_inc_path.display(),
+                    e
+                );
             }
         }
     }
 
     pub fn apply_component_defaults(&mut self, component: &str) {
         self.component = component.to_string();
-        
+
         // Clear before reloading to avoid duplicates
         self.subscriptions.clear();
         self.publishers.clear();
@@ -510,14 +508,14 @@ impl Config {
                 self.flow_callbacks.push("file".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
-            }            
+            }
             "watch" => {
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("file".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
             }
-            "shovel" | "cpump" | "report"  => {
+            "shovel" | "cpump" | "report" => {
                 self.flow_callbacks.push("nodupe".to_string());
                 self.flow_callbacks.push("log".to_string());
                 self.flow_callbacks.push("retry".to_string());
@@ -548,7 +546,10 @@ impl Config {
         }
         vars.insert("RAND4".to_string(), self.rand4.clone());
         vars.insert("RAND8".to_string(), self.rand8.clone());
-        vars.insert("USER".to_string(), std::env::var("USER").unwrap_or_else(|_| "unknown".to_string()));
+        vars.insert(
+            "USER".to_string(),
+            std::env::var("USER").unwrap_or_else(|_| "unknown".to_string()),
+        );
         vars.insert("HOSTNAME".to_string(), "localhost".to_string());
 
         for (line_no, line) in content.lines().enumerate() {
@@ -664,7 +665,8 @@ impl Config {
                         if self.broker.is_some() && self.broker_unresolved {
                             log::debug!(
                                 "{}:{}: resolving pending broker with the default topic before replacing it",
-                                filename, line_no
+                                filename,
+                                line_no
                             );
                             self.parse_subscription(None, None);
                         }
@@ -731,21 +733,27 @@ impl Config {
                 }
                 "accept" => {
                     if let Some(ref val) = v {
-                        self.masks.push(Filter::new(val, true, self.directory.clone(), self.mirror).map_err(|e| ConfigError::ParseContext {
-                            file: filename.to_string(),
-                            line: line_no,
-                            message: format!("Accept error: {}", e),
-                        })?);
+                        self.masks
+                            .push(Filter::new(val, true, self.directory.clone(), self.mirror).map_err(|e| {
+                                ConfigError::ParseContext {
+                                    file: filename.to_string(),
+                                    line: line_no,
+                                    message: format!("Accept error: {}", e),
+                                }
+                            })?);
                     }
                     Ok(())
                 }
                 "reject" => {
                     if let Some(ref val) = v {
-                        self.masks.push(Filter::new(val, false, self.directory.clone(), self.mirror).map_err(|e| ConfigError::ParseContext {
-                            file: filename.to_string(),
-                            line: line_no,
-                            message: format!("Reject error: {}", e),
-                        })?);
+                        self.masks
+                            .push(Filter::new(val, false, self.directory.clone(), self.mirror).map_err(|e| {
+                                ConfigError::ParseContext {
+                                    file: filename.to_string(),
+                                    line: line_no,
+                                    message: format!("Reject error: {}", e),
+                                }
+                            })?);
                     }
                     Ok(())
                 }
@@ -1212,7 +1220,8 @@ impl Config {
                     }
                     Ok(())
                 }
-                "set" | "logEvents" | "logMessageDump" | "events" | "fileEvents" | "accelFtpgetCommand" | "accelFtpputCommand" | "mdelay" | "retry_refilter" | "debug" | "sum" => {
+                "set" | "logEvents" | "logMessageDump" | "events" | "fileEvents" | "accelFtpgetCommand"
+                | "accelFtpputCommand" | "mdelay" | "retry_refilter" | "debug" | "sum" => {
                     if let Some(ref val) = v {
                         self.options.insert(k.to_string(), val.to_string());
                     } else if k == "debug" {
@@ -1259,21 +1268,21 @@ impl Config {
 
         let exchange = self.resolve_exchange();
         self.parse_subscription(Some(exchange), Some(full_topic));
-        
+
         Ok(())
     }
 
     fn parse_subscription(&mut self, exchange: Option<String>, topic: Option<String>) {
         if let Some(broker) = &self.broker {
             let resolved_queue_name = self.resolve_queue_name();
-            
+
             let mut clean_broker_url = broker.url.clone();
             let _ = clean_broker_url.set_password(None);
             if clean_broker_url.scheme().starts_with("amqp") && clean_broker_url.path().is_empty() {
                 let _ = clean_broker_url.set_path("/");
             }
             let broker_url_str = clean_broker_url.to_string();
-            
+
             let exchange = exchange.unwrap_or_else(|| self.resolve_exchange());
             let topic = topic.unwrap_or_else(|| {
                 let parts_vec = if let Some(ref ptp) = self.post_topic_prefix {
@@ -1303,7 +1312,11 @@ impl Config {
                     let sub_url_str = clean_sub_url.to_string();
 
                     if sub_url_str == broker_url_str && sub.queue.name == resolved_queue_name {
-                        if !sub.bindings.iter().any(|b| b.topic == topic && b.exchange.as_deref() == Some(&exchange)) {
+                        if !sub
+                            .bindings
+                            .iter()
+                            .any(|b| b.topic == topic && b.exchange.as_deref() == Some(&exchange))
+                        {
                             sub.bindings.push(Binding {
                                 exchange: Some(exchange.clone()),
                                 topic: topic.clone(),
@@ -1312,8 +1325,7 @@ impl Config {
                         sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
                         sub.queue.prefetch = self.prefetch;
                         sub.queue.queue_type = self.queue_type.clone();
-                        sub.queue.message_count_in_flight_receive_max =
-                            self.message_count_in_flight_receive_max;
+                        sub.queue.message_count_in_flight_receive_max = self.message_count_in_flight_receive_max;
                         sub.queue.declare = self.queue_declare;
                         sub.queue.bind = self.queue_bind;
                         found = true;
@@ -1321,7 +1333,6 @@ impl Config {
                     }
                 }
             }
-
 
             if !found {
                 let cred = Credential::new(broker.url.clone());
@@ -1335,8 +1346,7 @@ impl Config {
                 new_sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
                 new_sub.queue.prefetch = self.prefetch;
                 new_sub.queue.queue_type = self.queue_type.clone();
-                new_sub.queue.message_count_in_flight_receive_max =
-                    self.message_count_in_flight_receive_max;
+                new_sub.queue.message_count_in_flight_receive_max = self.message_count_in_flight_receive_max;
                 new_sub.queue.declare = self.queue_declare;
                 new_sub.queue.bind = self.queue_bind;
                 self.subscriptions.push(new_sub);
@@ -1351,17 +1361,20 @@ impl Config {
         if let Some(broker) = &self.post_broker {
             let cred = Credential::new(broker.url.clone());
             let exchanges = self.resolve_post_exchanges();
-            let topic_prefix = self.post_topic_prefix.clone()
+            let topic_prefix = self
+                .post_topic_prefix
+                .clone()
                 .or_else(|| Some(self.topic_prefix.clone()))
                 .unwrap();
             // Match sr3's publisher.py: an explicit post_format wins, otherwise
             // only a leading v02/v03 topic prefix selects the format.
-            let format = self.post_format.clone().unwrap_or_else(|| {
-                match topic_prefix.first().map(|s| s.as_str()) {
+            let format = self
+                .post_format
+                .clone()
+                .unwrap_or_else(|| match topic_prefix.first().map(|s| s.as_str()) {
                     Some(f) if f == "v02" || f == "v03" => f.to_string(),
                     _ => "v03".to_string(),
-                }
-            });
+                });
 
             if self.component == "sender" {
                 if self.post_base_url.is_none() {
@@ -1387,20 +1400,19 @@ impl Config {
     }
 
     pub fn resolve_post_exchanges(&self) -> Vec<String> {
-        let mut exchange_root = self.post_exchange.clone()
-            .unwrap_or_else(|| {
-                if let Some(broker) = &self.post_broker {
-                    if broker.url.scheme().starts_with("amqp") {
-                        if let Some(user) = &broker.user {
-                            if user != "anonymous" {
-                                return format!("xs_{}", user);
-                            }
+        let mut exchange_root = self.post_exchange.clone().unwrap_or_else(|| {
+            if let Some(broker) = &self.post_broker {
+                if broker.url.scheme().starts_with("amqp") {
+                    if let Some(user) = &broker.user {
+                        if user != "anonymous" {
+                            return format!("xs_{}", user);
                         }
-                        return "xpublic".to_string();
                     }
+                    return "xpublic".to_string();
                 }
-                "default".to_string()
-            });
+            }
+            "default".to_string()
+        });
 
         if let Some(suffix) = &self.post_exchange_suffix {
             exchange_root = format!("{}_{}", exchange_root, suffix);
@@ -1450,7 +1462,10 @@ impl Config {
                 }
 
                 if self.post_exchange_split > 1 {
-                    let instance_no = self.no.or_else(|| self.options.get("no").and_then(|v| v.parse().ok())).unwrap_or(0);
+                    let instance_no = self
+                        .no
+                        .or_else(|| self.options.get("no").and_then(|v| v.parse().ok()))
+                        .unwrap_or(0);
                     if instance_no > 0 {
                         base_ex = format!("{}{:02}", base_ex, instance_no % self.post_exchange_split);
                     }
@@ -1477,7 +1492,10 @@ impl Config {
                 }
 
                 if self.exchange_split > 1 {
-                    let instance_no = self.no.or_else(|| self.options.get("no").and_then(|v| v.parse().ok())).unwrap_or(0);
+                    let instance_no = self
+                        .no
+                        .or_else(|| self.options.get("no").and_then(|v| v.parse().ok()))
+                        .unwrap_or(0);
                     if instance_no > 0 {
                         base_ex = format!("{}{:02}", base_ex, instance_no % self.exchange_split);
                     }
@@ -1491,17 +1509,23 @@ impl Config {
     fn resolve_queue_name(&self) -> String {
         let mut vars = HashMap::new();
         if let Some(broker) = &self.broker {
-            vars.insert("BROKER_USER".to_string(), broker.user.clone().unwrap_or_else(|| "anonymous".to_string()));
+            vars.insert(
+                "BROKER_USER".to_string(),
+                broker.user.clone().unwrap_or_else(|| "anonymous".to_string()),
+            );
         } else {
             vars.insert("BROKER_USER".to_string(), "anonymous".to_string());
         }
         vars.insert("COMPONENT".to_string(), self.component.clone());
-        vars.insert("CONFIG".to_string(), self.configname.clone().unwrap_or_else(|| "unknown".to_string()));
-        
+        vars.insert(
+            "CONFIG".to_string(),
+            self.configname.clone().unwrap_or_else(|| "unknown".to_string()),
+        );
+
         let user = std::env::var("USER").unwrap_or_else(|_| "unknown".to_string());
         let hostname = "localhost".to_string();
         let queue_share = format!("{}_{}", user, hostname);
-        
+
         vars.insert("QUEUESHARE".to_string(), queue_share);
         vars.insert("HOSTNAME".to_string(), hostname);
         vars.insert("USER".to_string(), user);
@@ -1590,9 +1614,7 @@ impl Config {
             )));
         }
         for sub in &self.subscriptions {
-            if !(1..=u16::MAX as u32)
-                .contains(&sub.queue.message_count_in_flight_receive_max)
-            {
+            if !(1..=u16::MAX as u32).contains(&sub.queue.message_count_in_flight_receive_max) {
                 return Err(ConfigError::Parse(format!(
                     "messageCountInFlightReceiveMax for queue {} must be between 1 and {}, got {}",
                     sub.queue.name,
@@ -1603,9 +1625,7 @@ impl Config {
         }
 
         if self.statehost {
-            self.host_dir = hostname::get()
-                .ok()
-                .map(|h| h.to_string_lossy().to_string());
+            self.host_dir = hostname::get().ok().map(|h| h.to_string_lossy().to_string());
         }
 
         if self.post_base_dir.is_none() {
@@ -1621,7 +1641,9 @@ impl Config {
                     }
                 }
             }
-            if self.post_base_dir.is_none() && (self.download || ["subscribe", "post", "watch", "cpost", "cpump"].contains(&self.component.as_str())) {
+            if self.post_base_dir.is_none()
+                && (self.download || ["subscribe", "post", "watch", "cpost", "cpump"].contains(&self.component.as_str()))
+            {
                 self.post_base_dir = Some(self.directory.clone());
             }
         }
@@ -1651,8 +1673,12 @@ impl Config {
         }
 
         if self.message_count_max > 0 && self.batch > self.message_count_max {
-            log::info!("{}/{} overriding batch for consistency with messageCountMax: {}", 
-                self.component, self.configname.as_deref().unwrap_or("unknown"), self.message_count_max);
+            log::info!(
+                "{}/{} overriding batch for consistency with messageCountMax: {}",
+                self.component,
+                self.configname.as_deref().unwrap_or("unknown"),
+                self.message_count_max
+            );
             self.batch = self.message_count_max;
         }
 
@@ -1670,11 +1696,8 @@ impl Config {
                 self.post_base_url = self.send_to.clone();
             }
             if self.post_base_dir.clone().unwrap().to_str() == Some(".") {
-                self.post_base_dir = std::env::home_dir().map(|home| {
-                    home.strip_prefix(Path::new("/"))
-                        .unwrap_or(&home)
-                        .to_path_buf()
-                });
+                self.post_base_dir =
+                    std::env::home_dir().map(|home| home.strip_prefix(Path::new("/")).unwrap_or(&home).to_path_buf());
             }
         }
 
@@ -1682,11 +1705,13 @@ impl Config {
             let broker_url = self.post_broker.as_ref().unwrap().url.to_string();
             if broker_url.contains('$') {
                 let expanded = variable_expansion::expand_variables(&broker_url, &vars);
-                self.post_broker = Some(Broker::parse(&expanded).map_err(|e| ConfigError::Parse(format!("post_broker finalize error: {}", e)))?);
+                self.post_broker = Some(
+                    Broker::parse(&expanded).map_err(|e| ConfigError::Parse(format!("post_broker finalize error: {}", e)))?,
+                );
             }
             // If we copied post_broker to broker, update it now that it is expanded
             if self.component == "poll" && !self.vip.is_empty() {
-                 self.broker = self.post_broker.clone();
+                self.broker = self.post_broker.clone();
             }
             self.parse_publisher();
         }
@@ -1695,7 +1720,8 @@ impl Config {
             let broker_url = self.broker.as_ref().unwrap().url.to_string();
             if broker_url.contains('$') {
                 let expanded = variable_expansion::expand_variables(&broker_url, &vars);
-                self.broker = Some(Broker::parse(&expanded).map_err(|e| ConfigError::Parse(format!("broker finalize error: {}", e)))?);
+                self.broker =
+                    Some(Broker::parse(&expanded).map_err(|e| ConfigError::Parse(format!("broker finalize error: {}", e)))?);
             }
             // Bind the broker even when other subscriptions already exist, as long as no
             // subtopic/topic has resolved it. Matches the flush done on a repeated `broker`.
@@ -1769,13 +1795,21 @@ impl Config {
 
         if self.component == "poll" {
             if !self.subscriptions.is_empty() && !self.publishers.is_empty() {
-                let sx = self.subscriptions[0].bindings.get(0).and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
+                let sx = self.subscriptions[0]
+                    .bindings
+                    .get(0)
+                    .and_then(|b| b.exchange.as_deref())
+                    .unwrap_or("xpublic");
                 let px = self.publishers[0].exchange.get(0).map(|s| s.as_str()).unwrap_or("xpublic");
-                
+
                 if sx != px {
                     log::warn!("post_exchange: {} is different from exchange: {}. The settings need for multiple instances to share a poll.", px, sx);
                 } else {
-                    log::debug!("Good! post_exchange: {} and exchange: {} match so multiple instances to share a poll.", px, sx);
+                    log::debug!(
+                        "Good! post_exchange: {} and exchange: {} match so multiple instances to share a poll.",
+                        px,
+                        sx
+                    );
                 }
             }
         }
@@ -1806,7 +1840,10 @@ impl Config {
             self.flow_callbacks.insert(0, "nodupe".to_string());
         }
 
-        let nodupe_pos = self.flow_callbacks.iter().position(|c| c == "nodupe" || c.starts_with("nodupe."));
+        let nodupe_pos = self
+            .flow_callbacks
+            .iter()
+            .position(|c| c == "nodupe" || c.starts_with("nodupe."));
         let insert_idx = nodupe_pos.map(|i| i + 1).unwrap_or(0);
 
         if !self.flow_callbacks.iter().any(|c| c == "log" || c.ends_with(".Log")) {
@@ -1856,7 +1893,12 @@ pub fn parse_duration(s: &str) -> std::time::Duration {
 
     let (num_str, unit) = if s_lower.ends_with("ms") {
         (&s_lower[..s_lower.len() - 2], "ms")
-    } else if s_lower.ends_with('s') || s_lower.ends_with('m') || s_lower.ends_with('h') || s_lower.ends_with('d') || s_lower.ends_with('w') {
+    } else if s_lower.ends_with('s')
+        || s_lower.ends_with('m')
+        || s_lower.ends_with('h')
+        || s_lower.ends_with('d')
+        || s_lower.ends_with('w')
+    {
         (&s_lower[..s_lower.len() - 1], &s_lower[s_lower.len() - 1..])
     } else {
         (s_lower.as_str(), "s")
@@ -1890,24 +1932,26 @@ fn split_topic_prefix(v: &str) -> Vec<String> {
 }
 
 fn parse_count(s: &str) -> u32 {
-    if s.is_empty() { return 0; }
+    if s.is_empty() {
+        return 0;
+    }
     let s = s.to_lowercase();
     let last_char = s.chars().last().unwrap();
     if last_char.is_ascii_digit() {
         return s.parse().unwrap_or(0);
     }
-    
+
     if s.ends_with("kb") {
-        return (s[..s.len()-2].parse::<f64>().unwrap_or(0.0) * 1024.0) as u32;
+        return (s[..s.len() - 2].parse::<f64>().unwrap_or(0.0) * 1024.0) as u32;
     }
     if s.ends_with("mb") {
-        return (s[..s.len()-2].parse::<f64>().unwrap_or(0.0) * 1024.0 * 1024.0) as u32;
+        return (s[..s.len() - 2].parse::<f64>().unwrap_or(0.0) * 1024.0 * 1024.0) as u32;
     }
     if s.ends_with("gb") {
-        return (s[..s.len()-2].parse::<f64>().unwrap_or(0.0) * 1024.0 * 1024.0 * 1024.0) as u32;
+        return (s[..s.len() - 2].parse::<f64>().unwrap_or(0.0) * 1024.0 * 1024.0 * 1024.0) as u32;
     }
 
-    let val = s[..s.len()-1].parse::<f64>().unwrap_or(0.0);
+    let val = s[..s.len() - 1].parse::<f64>().unwrap_or(0.0);
     match last_char {
         'k' => (val * 1000.0) as u32,
         'm' => (val * 1000000.0) as u32,
@@ -1917,7 +1961,9 @@ fn parse_count(s: &str) -> u32 {
 }
 
 fn parse_bytes(s: &str) -> u64 {
-    if s.is_empty() { return 0; }
+    if s.is_empty() {
+        return 0;
+    }
     let s = s.to_lowercase();
     let last_char = s.chars().last().unwrap();
     if last_char.is_ascii_digit() {
@@ -1925,16 +1971,16 @@ fn parse_bytes(s: &str) -> u64 {
     }
 
     if s.ends_with("kb") {
-        return (s[..s.len()-2].parse::<f64>().unwrap_or(0.0) * 1024.0) as u64;
+        return (s[..s.len() - 2].parse::<f64>().unwrap_or(0.0) * 1024.0) as u64;
     }
     if s.ends_with("mb") {
-        return (s[..s.len()-2].parse::<f64>().unwrap_or(0.0) * 1024.0 * 1024.0) as u64;
+        return (s[..s.len() - 2].parse::<f64>().unwrap_or(0.0) * 1024.0 * 1024.0) as u64;
     }
     if s.ends_with("gb") {
-        return (s[..s.len()-2].parse::<f64>().unwrap_or(0.0) * 1024.0 * 1024.0 * 1024.0) as u64;
+        return (s[..s.len() - 2].parse::<f64>().unwrap_or(0.0) * 1024.0 * 1024.0 * 1024.0) as u64;
     }
 
-    let val = s[..s.len()-1].parse::<f64>().unwrap_or(0.0);
+    let val = s[..s.len() - 1].parse::<f64>().unwrap_or(0.0);
     match last_char {
         'k' => (val * 1024.0) as u64,
         'm' => (val * 1024.0 * 1024.0) as u64,
@@ -2006,10 +2052,7 @@ mod tests {
 
         assert_eq!(config.directory, PathBuf::from("/output"));
         assert!(config.directory_configured);
-        assert_eq!(
-            config.path,
-            vec![PathBuf::from("/input/one"), PathBuf::from("/input/two")]
-        );
+        assert_eq!(config.path, vec![PathBuf::from("/input/one"), PathBuf::from("/input/two")]);
         assert!(config.post_base_dir_configured);
     }
 
@@ -2052,20 +2095,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(config.subscriptions.len(), 2);
-        assert_eq!(
-            config.subscriptions[0]
-                .queue
-                .message_count_in_flight_receive_max,
-            256
-        );
+        assert_eq!(config.subscriptions[0].queue.message_count_in_flight_receive_max, 256);
         assert!(!config.subscriptions[0].queue.declare);
         assert!(!config.subscriptions[0].queue.bind);
-        assert_eq!(
-            config.subscriptions[1]
-                .queue
-                .message_count_in_flight_receive_max,
-            512
-        );
+        assert_eq!(config.subscriptions[1].queue.message_count_in_flight_receive_max, 512);
         assert!(config.subscriptions[1].queue.declare);
         assert!(config.subscriptions[1].queue.bind);
     }
@@ -2125,12 +2158,17 @@ mod tests {
     fn test_subscription_resolution() {
         let mut config = Config::new();
         config.configname = Some("test".to_string());
-        config.parse_string("
+        config
+            .parse_string(
+                "
             broker amqp://feeder@localhost/
             topicPrefix v02.post
             subtopic *.WXO-DD.#
-        ", "test.conf").unwrap();
-        
+        ",
+                "test.conf",
+            )
+            .unwrap();
+
         assert_eq!(config.subscriptions.len(), 1);
         let sub = &config.subscriptions[0];
         assert_eq!(sub.bindings[0].topic, "v02.post.*.WXO-DD.#");
@@ -2141,13 +2179,18 @@ mod tests {
     #[test]
     fn test_publisher_resolution() {
         let mut config = Config::new();
-        config.parse_string("
+        config
+            .parse_string(
+                "
             post_broker amqp://feeder@localhost/
             post_exchange xpublic
             post_topicPrefix v02.post
-        ", "test.conf").unwrap();
+        ",
+                "test.conf",
+            )
+            .unwrap();
         config.finalize().unwrap();
-        
+
         assert_eq!(config.publishers.len(), 1);
         let publ = &config.publishers[0];
         assert_eq!(publ.exchange, vec!["xpublic".to_string()]);
@@ -2157,12 +2200,17 @@ mod tests {
     #[test]
     fn test_broker_results_in_subscription() {
         let mut config = Config::new();
-        config.parse_string("
+        config
+            .parse_string(
+                "
             broker amqp://feeder@localhost/
             exchange xpublic
-        ", "test.conf").unwrap();
+        ",
+                "test.conf",
+            )
+            .unwrap();
         config.finalize().unwrap();
-        
+
         assert_eq!(config.subscriptions.len(), 1);
         let sub = &config.subscriptions[0];
         assert_eq!(sub.bindings[0].topic, "v03.post.#");
@@ -2174,17 +2222,20 @@ mod tests {
         use crate::config::credentials::Credential;
         let mut config = Config::new();
         config.broker = Some(Broker::parse("amqp://testuser@localhost/").unwrap());
-        
+
         let cred = Credential::parse("amqp://testuser:secret@localhost/").unwrap();
         config.credentials.credentials.clear(); // Clear any real credentials loaded
-        config.credentials.credentials.insert(config.credentials.make_key(&cred.url), cred);
-        
+        config
+            .credentials
+            .credentials
+            .insert(config.credentials.make_key(&cred.url), cred);
+
         // We need to prevent finalize from reloading the real credentials.conf
         // One way is to set a custom config search path that doesn't have it.
         // But finalize() calls get_credential_path() which is hardcoded to user config dir.
         // For the test, we can just manually call the logic we want to test if we can't easily mock paths.
         // Or we can just check if the password is set after our manual insert and a partial finalize.
-        
+
         if let Some(broker) = &mut config.broker {
             if broker.password.is_none() || broker.user.as_deref() == Some("anonymous") {
                 if let Some(cred) = config.credentials.get(&broker.url.to_string()) {
@@ -2195,7 +2246,7 @@ mod tests {
                 }
             }
         }
-        
+
         let broker = config.broker.as_ref().unwrap();
         assert_eq!(broker.user, Some("testuser".to_string()));
         assert_eq!(broker.password, Some("secret".to_string()));

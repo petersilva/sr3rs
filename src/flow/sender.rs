@@ -3,15 +3,18 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use crate::flow::{Flow, Worklist, BaseFlow, subscribe::{MothConsumer, MothPublisher}};
-use crate::Config;
+use crate::flow::{
+    subscribe::{MothConsumer, MothPublisher},
+    BaseFlow, Flow, Worklist,
+};
 use crate::moth::{DisconnectedMoth, Moth, MothFactory};
+use crate::transfer::get_transfer;
 use crate::utils::redact_url;
+use crate::Config;
 use async_trait::async_trait;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use crate::transfer::get_transfer;
 
 pub struct SenderFlow {
     pub base: BaseFlow,
@@ -44,7 +47,7 @@ impl SenderFlow {
                 }
             }
         }
-        
+
         if declare || consume {
             let subscriptions_count = self.base.config.subscriptions.len();
             for idx in 0..subscriptions_count {
@@ -55,9 +58,11 @@ impl SenderFlow {
         if consume {
             let publishers_config = self.base.config.publishers.clone();
             for (idx, p_cfg) in publishers_config.into_iter().enumerate() {
-                let cred = p_cfg.broker.as_ref()
+                let cred = p_cfg
+                    .broker
+                    .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("Publisher missing broker credentials"))?;
-                
+
                 let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
                 broker.user = Some(cred.url.username().to_string());
                 broker.password = cred.url.password().map(String::from);
@@ -77,7 +82,11 @@ impl SenderFlow {
                         (m, !p_cfg.exchange_declare || (declare && all_ok))
                     }
                     Err(e) => {
-                        log::warn!("Initial publisher connect to {} failed ({}); will reconnect on publish", broker.redacted(), e);
+                        log::warn!(
+                            "Initial publisher connect to {} failed ({}); will reconnect on publish",
+                            broker.redacted(),
+                            e
+                        );
                         (Box::new(DisconnectedMoth) as Box<dyn Moth>, false)
                     }
                 };
@@ -102,22 +111,27 @@ impl SenderFlow {
 
     async fn connect_subscription_full(&mut self, idx: usize, declare: bool, consume: bool) -> anyhow::Result<()> {
         let sub = &self.base.config.subscriptions[idx];
-        let cred = sub.broker.as_ref()
+        let cred = sub
+            .broker
+            .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
-        
+
         let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
         broker.user = Some(cred.url.username().to_string());
         broker.password = cred.url.password().map(String::from);
 
         log::info!("Connecting to broker: {}", broker.redacted());
-        
+
         let moth: Box<dyn Moth> = match MothFactory::new(&broker, true).await {
             Ok(mut m) => {
-                m.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
-                m.set_queue_options(sub.queue.declare, sub.queue.bind);
-                m.set_message_count_in_flight_receive_max(
-                    sub.queue.message_count_in_flight_receive_max as u16,
+                m.set_consume_options(
+                    &sub.queue.name,
+                    self.base.config.moth_instance(),
+                    self.base.config.prefetch as u16,
+                    sub.queue.expire,
                 );
+                m.set_queue_options(sub.queue.declare, sub.queue.bind);
+                m.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
                 let mut setup_ok = true;
                 if declare {
                     let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
@@ -126,7 +140,11 @@ impl SenderFlow {
                         if !consume {
                             return Err(e);
                         }
-                        log::warn!("Initial subscription binding to {} failed ({}); consumer will retry", broker.redacted(), e);
+                        log::warn!(
+                            "Initial subscription binding to {} failed ({}); consumer will retry",
+                            broker.redacted(),
+                            e
+                        );
                         setup_ok = false;
                     }
                 }
@@ -141,7 +159,11 @@ impl SenderFlow {
                 if !consume {
                     return Err(e);
                 }
-                log::warn!("Initial consumer connect to {} failed ({}); consumer will retry on gather", broker.redacted(), e);
+                log::warn!(
+                    "Initial consumer connect to {} failed ({}); consumer will retry on gather",
+                    broker.redacted(),
+                    e
+                );
                 Box::new(DisconnectedMoth)
             }
         };
@@ -159,7 +181,7 @@ impl SenderFlow {
                 self.consumers.push(new_consumer);
             }
         } else {
-             self.declaration_moths.push(Arc::new(Mutex::new(moth)));
+            self.declaration_moths.push(Arc::new(Mutex::new(moth)));
         }
         Ok(())
     }
@@ -198,14 +220,19 @@ impl Flow for SenderFlow {
                 continue;
             }
 
-            let cred = p_cfg.broker.as_ref()
+            let cred = p_cfg
+                .broker
+                .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Publisher missing broker credentials"))?;
-            
+
             let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
 
-            log::info!("Connecting publisher to broker for exchange declaration: {}", broker.redacted());
+            log::info!(
+                "Connecting publisher to broker for exchange declaration: {}",
+                broker.redacted()
+            );
             let mut moth = MothFactory::new(&broker, false).await?;
 
             for exchange in &p_cfg.exchange {
@@ -225,19 +252,24 @@ impl Flow for SenderFlow {
             if !sub.queue.declare {
                 continue;
             }
-            let cred = sub.broker.as_ref()
+            let cred = sub
+                .broker
+                .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
-            
+
             let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
 
             let mut moth = MothFactory::new(&broker, true).await?;
-            moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
-            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
-            moth.set_message_count_in_flight_receive_max(
-                sub.queue.message_count_in_flight_receive_max as u16,
+            moth.set_consume_options(
+                &sub.queue.name,
+                self.base.config.moth_instance(),
+                self.base.config.prefetch as u16,
+                sub.queue.expire,
             );
+            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
+            moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
             moth.declare_queue(&sub.queue.name).await?;
             self.declaration_moths.push(Arc::new(Mutex::new(moth)));
         }
@@ -251,19 +283,24 @@ impl Flow for SenderFlow {
             if !sub.queue.bind {
                 continue;
             }
-            let cred = sub.broker.as_ref()
+            let cred = sub
+                .broker
+                .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Subscription {} missing broker credentials", idx))?;
-            
+
             let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
 
             let mut moth = MothFactory::new(&broker, true).await?;
-            moth.set_consume_options(&sub.queue.name, self.base.config.moth_instance(), self.base.config.prefetch as u16, sub.queue.expire);
-            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
-            moth.set_message_count_in_flight_receive_max(
-                sub.queue.message_count_in_flight_receive_max as u16,
+            moth.set_consume_options(
+                &sub.queue.name,
+                self.base.config.moth_instance(),
+                self.base.config.prefetch as u16,
+                sub.queue.expire,
             );
+            moth.set_queue_options(sub.queue.declare, sub.queue.bind);
+            moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
             let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
             let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
             for topic in &topics {
@@ -280,8 +317,11 @@ impl Flow for SenderFlow {
     }
 
     async fn cleanup(&self) -> anyhow::Result<()> {
-        log::info!("Cleaning up broker resources for {}", self.base.config.configname.as_deref().unwrap_or("unknown"));
-        
+        log::info!(
+            "Cleaning up broker resources for {}",
+            self.base.config.configname.as_deref().unwrap_or("unknown")
+        );
+
         let mut deleted_queues = std::collections::HashSet::new();
         let mut last_log_time = std::time::Instant::now() - std::time::Duration::from_secs(11);
 
@@ -289,7 +329,10 @@ impl Flow for SenderFlow {
         let mut broker_map = std::collections::HashMap::new();
         for sub in &self.base.config.subscriptions {
             if let Some(cred) = &sub.broker {
-                broker_map.entry(cred.url.to_string()).or_insert_with(Vec::new).push(sub.queue.name.clone());
+                broker_map
+                    .entry(cred.url.to_string())
+                    .or_insert_with(Vec::new)
+                    .push(sub.queue.name.clone());
             }
         }
 
@@ -360,29 +403,22 @@ impl Flow for SenderFlow {
                         );
                         last_log_time = std::time::Instant::now();
                     }
-                    match MothFactory::purge_mqtt_sessions(
-                        &broker,
-                        &queue_name,
-                        self.base.config.instances,
-                    )
-                    .await
-                    {
+                    match MothFactory::purge_mqtt_sessions(&broker, &queue_name, self.base.config.instances).await {
                         Ok(()) => {
                             deleted_queues.insert(queue_name);
                         }
                         Err(e) => {
-                            log::warn!(
-                                "Failed to purge MQTT sessions for queue {}: {}",
-                                queue_name,
-                                e
-                            );
+                            log::warn!("Failed to purge MQTT sessions for queue {}: {}", queue_name, e);
                         }
                     }
                 }
                 continue;
             }
 
-            log::info!("Connecting to broker for standalone queue deletion: {}", redact_url(&broker_url));
+            log::info!(
+                "Connecting to broker for standalone queue deletion: {}",
+                redact_url(&broker_url)
+            );
             if let Ok(mut moth) = MothFactory::new(&broker, false).await {
                 for q_name in queues {
                     if !deleted_queues.contains(&q_name) {
@@ -393,7 +429,7 @@ impl Flow for SenderFlow {
                         match moth.delete_queue(&q_name).await {
                             Ok(_) => {
                                 deleted_queues.insert(q_name);
-                            },
+                            }
                             Err(e) => log::warn!("Failed to delete queue {}: {}", q_name, e),
                         }
                     }
@@ -419,7 +455,7 @@ impl Flow for SenderFlow {
 
         for consumer_mutex in &self.consumers {
             let mut consumer = consumer_mutex.lock().await;
-            
+
             if consumer.moth.is_closed() {
                 let _ = consumer.reconnect(self.config()).await;
             }
@@ -428,14 +464,19 @@ impl Flow for SenderFlow {
             while total_gathered < batch_size && count < (batch_size / self.consumers.len()).max(1) {
                 match tokio::time::timeout(tokio::time::Duration::from_millis(500), consumer.moth.consume()).await {
                     Ok(Ok(Some(mut msg))) => {
-                        msg.delete_on_post.insert("_consumer_idx".to_string(), consumer.subscription_idx.to_string());
+                        msg.delete_on_post
+                            .insert("_consumer_idx".to_string(), consumer.subscription_idx.to_string());
                         worklist.incoming.push(msg);
                         count += 1;
                         total_gathered += 1;
                     }
                     Ok(Ok(None)) => break,
                     Ok(Err(e)) => {
-                        log::error!("GATHER: error from {}: {}. Reconnecting...", redact_url(&consumer.broker.url.to_string()), e);
+                        log::error!(
+                            "GATHER: error from {}: {}. Reconnecting...",
+                            redact_url(&consumer.broker.url.to_string()),
+                            e
+                        );
                         let _ = consumer.reconnect(self.config()).await;
                         break;
                     }
@@ -460,7 +501,7 @@ impl Flow for SenderFlow {
 
     async fn work(&self, worklist: &mut Worklist) -> anyhow::Result<()> {
         let config = self.config();
-        
+
         // Sender only sends if download is True (which is default for sender)
         if !config.download {
             for m in worklist.incoming.drain(..) {
@@ -485,19 +526,24 @@ impl Flow for SenderFlow {
         if let Some(transfer) = get_transfer(&scheme, config) {
             for mut m in worklist.incoming.drain(..) {
                 // Remote location: new_dir + new_file
-                let remote_dir = Path::new("/").join(m.delete_on_post.get("new_dir").cloned().unwrap_or_else(|| ".".to_string()));
-                let remote_file_name = m.delete_on_post.get("new_file").cloned().unwrap_or_else(|| m.rel_path.clone());
-                
+                let remote_dir =
+                    Path::new("/").join(m.delete_on_post.get("new_dir").cloned().unwrap_or_else(|| ".".to_string()));
+                let remote_file_name = m
+                    .delete_on_post
+                    .get("new_file")
+                    .cloned()
+                    .unwrap_or_else(|| m.rel_path.clone());
+
                 let remote_full_path = if remote_dir == Path::new(".") {
                     remote_file_name
                 } else {
-                    format!("{}/{}", remote_dir.to_string_lossy().trim_end_matches('/'), remote_file_name.trim_start_matches('/'))
+                    format!(
+                        "{}/{}",
+                        remote_dir.to_string_lossy().trim_end_matches('/'),
+                        remote_file_name.trim_start_matches('/')
+                    )
                 };
-                let mirror = m
-                    .delete_on_post
-                    .get("_mirror")
-                    .map(|s| s == "true")
-                    .unwrap_or(config.mirror);
+                let mirror = m.delete_on_post.get("_mirror").map(|s| s == "true").unwrap_or(config.mirror);
 
                 let resolve_remote_source = |src_name: &str| -> String {
                     if Path::new(src_name).components().count() == 1 {
@@ -517,18 +563,10 @@ impl Flow for SenderFlow {
                 };
 
                 // 1. Directory creation
-                if m.file_operation.contains_key("directory")
-                    && !m.file_operation.contains_key("remove")
-                {
+                if m.file_operation.contains_key("directory") && !m.file_operation.contains_key("remove") {
                     if !mirror {
-                        crate::info!(
-                            "WORK: skipping remote directory {} because mirror is off",
-                            remote_full_path
-                        );
-                        m.set_report(
-                            202,
-                            format!("skipping mkdir {} (mirror off)", remote_full_path),
-                        );
+                        crate::info!("WORK: skipping remote directory {} because mirror is off", remote_full_path);
+                        m.set_report(202, format!("skipping mkdir {} (mirror off)", remote_full_path));
                         worklist.rejected.push(m);
                         continue;
                     }
@@ -568,7 +606,11 @@ impl Flow for SenderFlow {
                 // 3. Rename
                 if let Some(old_name) = m.file_operation.get("rename").or_else(|| m.file_operation.get("moved")) {
                     let old_remote_path = resolve_remote_source(old_name);
-                    crate::info!("WORK: remote rename requested from {} to {}", old_remote_path, remote_full_path);
+                    crate::info!(
+                        "WORK: remote rename requested from {} to {}",
+                        old_remote_path,
+                        remote_full_path
+                    );
                     match transfer.rename(&old_remote_path, &remote_full_path).await {
                         Ok(_) => {
                             m.fields.insert("size".to_string(), "0".to_string());
@@ -576,7 +618,12 @@ impl Flow for SenderFlow {
                             worklist.ok.push(m);
                         }
                         Err(e) => {
-                            crate::error!("WORK: failed to rename remote file from {} to {}: {}", old_remote_path, remote_full_path, e);
+                            crate::error!(
+                                "WORK: failed to rename remote file from {} to {}: {}",
+                                old_remote_path,
+                                remote_full_path,
+                                e
+                            );
                             worklist.failed.push(m);
                         }
                     }
@@ -592,7 +639,12 @@ impl Flow for SenderFlow {
                             worklist.ok.push(m);
                         }
                         Err(e) => {
-                            crate::error!("WORK: failed to symlink remote file target {} to {}: {}", target, remote_full_path, e);
+                            crate::error!(
+                                "WORK: failed to symlink remote file target {} to {}: {}",
+                                target,
+                                remote_full_path,
+                                e
+                            );
                             worklist.failed.push(m);
                         }
                     }
@@ -602,7 +654,11 @@ impl Flow for SenderFlow {
                 // 5. Hardlink
                 if let Some(target) = m.file_operation.get("hlink") {
                     let target_remote_path = resolve_remote_source(target);
-                    crate::info!("WORK: remote hardlink requested target {} to {}", target_remote_path, remote_full_path);
+                    crate::info!(
+                        "WORK: remote hardlink requested target {} to {}",
+                        target_remote_path,
+                        remote_full_path
+                    );
                     let mut hl_res = transfer.hardlink(&target_remote_path, &remote_full_path).await;
                     if hl_res.is_err() {
                         hl_res = transfer.hardlink(target, &remote_full_path).await;
@@ -614,7 +670,12 @@ impl Flow for SenderFlow {
                             continue;
                         }
                         Err(e) => {
-                            crate::warn!("WORK: hardlink remote file target {} to {} failed: {}. Falling back to file copy...", target_remote_path, remote_full_path, e);
+                            crate::warn!(
+                                "WORK: hardlink remote file target {} to {} failed: {}. Falling back to file copy...",
+                                target_remote_path,
+                                remote_full_path,
+                                e
+                            );
                             // Fall through to regular file put upload
                         }
                     }
@@ -633,19 +694,16 @@ impl Flow for SenderFlow {
                     if let Some(source) = m.fields.get("source") {
                         vars.insert("SOURCE".to_string(), source.clone());
                     }
-                    let base_dir = crate::config::variable_expansion::expand_variables(
-                        &base_dir.to_string_lossy(),
-                        &vars,
-                    );
+                    let base_dir = crate::config::variable_expansion::expand_variables(&base_dir.to_string_lossy(), &vars);
                     std::path::PathBuf::from(base_dir).join(rel_path)
                 } else {
                     std::path::Path::new("/").join(rel_path)
                 };
 
                 if !local_file.exists() && !std::fs::symlink_metadata(&local_file).is_ok() {
-                     log::error!("WORK: local file does not exist: {}", local_file.display());
-                     worklist.failed.push(m);
-                     continue;
+                    log::error!("WORK: local file does not exist: {}", local_file.display());
+                    worklist.failed.push(m);
+                    continue;
                 }
 
                 match transfer.put(&m, &local_file, &remote_full_path).await {
@@ -673,7 +731,10 @@ impl Flow for SenderFlow {
             let idx_str = consumer.subscription_idx.to_string();
 
             if consumer.moth.is_closed() {
-                log::warn!("ACK: connection closed for consumer {}. Reconnecting...", consumer.subscription_idx);
+                log::warn!(
+                    "ACK: connection closed for consumer {}. Reconnecting...",
+                    consumer.subscription_idx
+                );
                 let _ = consumer.reconnect(self.config()).await;
             }
 
@@ -683,24 +744,28 @@ impl Flow for SenderFlow {
                         if !consumer.moth.is_closed() {
                             if let Err(e) = consumer.moth.ack(ack_id).await {
                                 log::warn!("ACK: failed for {}: {}", ack_id, e);
-                                if consumer.moth.is_closed() { break; }
+                                if consumer.moth.is_closed() {
+                                    break;
+                                }
                             }
                         }
-                        m.ack_id=None;
+                        m.ack_id = None;
                     }
                 }
             }
-            
+
             for m in &mut worklist.rejected {
                 if m.delete_on_post.get("_consumer_idx") == Some(&idx_str) {
                     if let Some(ack_id) = &m.ack_id {
                         if !consumer.moth.is_closed() {
                             if let Err(e) = consumer.moth.ack(ack_id).await {
                                 log::warn!("ACK (rejected): failed for {}: {}", ack_id, e);
-                                if consumer.moth.is_closed() { break; }
+                                if consumer.moth.is_closed() {
+                                    break;
+                                }
                             }
                         }
-                        m.ack_id=None;
+                        m.ack_id = None;
                     }
                 }
             }
@@ -711,10 +776,12 @@ impl Flow for SenderFlow {
                         if !consumer.moth.is_closed() {
                             if let Err(e) = consumer.moth.ack(ack_id).await {
                                 log::warn!("ACK (failed): failed for {}: {}", ack_id, e);
-                                if consumer.moth.is_closed() { break; }
+                                if consumer.moth.is_closed() {
+                                    break;
+                                }
                             }
                         }
-                        m.ack_id=None;
+                        m.ack_id = None;
                     }
                 }
             }
@@ -777,7 +844,9 @@ mod tests {
 
         // 2. Rename operation (local file does not exist)
         let mut msg_ren = Message::new("file://example.com", "new_name.txt");
-        msg_ren.file_operation.insert("rename".to_string(), "old_name.txt".to_string());
+        msg_ren
+            .file_operation
+            .insert("rename".to_string(), "old_name.txt".to_string());
         wl.incoming.push(msg_ren);
 
         // 3. Symlink operation (local file does not exist)
@@ -787,7 +856,11 @@ mod tests {
 
         sender.work(&mut wl).await.unwrap();
 
-        assert_eq!(wl.ok.len(), 3, "All file operation messages should succeed without needing local file");
+        assert_eq!(
+            wl.ok.len(),
+            3,
+            "All file operation messages should succeed without needing local file"
+        );
         assert_eq!(wl.failed.len(), 0);
     }
 
@@ -810,16 +883,11 @@ mod tests {
         };
 
         let mut msg = Message::new("file://example.com", "new-directory");
-        msg.file_operation
-            .insert("directory".to_string(), "".to_string());
+        msg.file_operation.insert("directory".to_string(), "".to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "false".to_string());
         msg.delete_on_post
-            .insert("_mirror".to_string(), "false".to_string());
-        msg.delete_on_post.insert(
-            "new_dir".to_string(),
-            remote_directory.to_string_lossy().to_string(),
-        );
-        msg.delete_on_post
-            .insert("new_file".to_string(), String::new());
+            .insert("new_dir".to_string(), remote_directory.to_string_lossy().to_string());
+        msg.delete_on_post.insert("new_file".to_string(), String::new());
 
         let mut wl = Worklist::new();
         wl.incoming.push(msg);
@@ -830,10 +898,7 @@ mod tests {
         assert!(wl.failed.is_empty());
         assert_eq!(wl.rejected.len(), 1);
         assert_eq!(wl.rejected[0].report.as_ref().unwrap().code, 202);
-        assert!(
-            !remote_directory.exists(),
-            "mirror=off must not create the remote directory"
-        );
+        assert!(!remote_directory.exists(), "mirror=off must not create the remote directory");
     }
 
     #[tokio::test]
@@ -866,8 +931,7 @@ mod tests {
         let mut msg = Message::new("http://source/", "nested/input.txt");
         msg.delete_on_post
             .insert("new_dir".to_string(), remote_dir.to_string_lossy().to_string());
-        msg.delete_on_post
-            .insert("new_file".to_string(), "input.txt".to_string());
+        msg.delete_on_post.insert("new_file".to_string(), "input.txt".to_string());
         let mut wl = Worklist::new();
         wl.incoming.push(msg);
 
@@ -875,10 +939,7 @@ mod tests {
 
         assert_eq!(wl.ok.len(), 1);
         assert!(wl.failed.is_empty());
-        assert_eq!(
-            std::fs::read_to_string(expected_remote_file).unwrap(),
-            "sender input"
-        );
+        assert_eq!(std::fs::read_to_string(expected_remote_file).unwrap(), "sender input");
     }
 
     #[tokio::test]
@@ -906,7 +967,11 @@ mod tests {
             assert_eq!(wl.ok.len(), 1, "Hardlink for {} should be placed in worklist.ok", scheme);
             assert_eq!(wl.failed.len(), 0);
             assert_eq!(wl.rejected.len(), 0);
-            assert_eq!(wl.ok[0].fields.get("size"), Some(&"12345".to_string()), "Size header should be preserved");
+            assert_eq!(
+                wl.ok[0].fields.get("size"),
+                Some(&"12345".to_string()),
+                "Size header should be preserved"
+            );
         }
     }
 
@@ -931,9 +996,16 @@ mod tests {
 
         let mut wl = Worklist::new();
         let mut msg_ren = Message::new("file://example.com", "new_test.txt");
-        msg_ren.delete_on_post.insert("new_dir".to_string(), temp_dir.path().to_string_lossy().to_string());
-        msg_ren.delete_on_post.insert("new_file".to_string(), "new_test.txt".to_string());
-        msg_ren.file_operation.insert("rename".to_string(), old_file.to_string_lossy().trim_start_matches('/').to_string());
+        msg_ren
+            .delete_on_post
+            .insert("new_dir".to_string(), temp_dir.path().to_string_lossy().to_string());
+        msg_ren
+            .delete_on_post
+            .insert("new_file".to_string(), "new_test.txt".to_string());
+        msg_ren.file_operation.insert(
+            "rename".to_string(),
+            old_file.to_string_lossy().trim_start_matches('/').to_string(),
+        );
         wl.incoming.push(msg_ren);
 
         sender.work(&mut wl).await.unwrap();

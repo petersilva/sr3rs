@@ -3,22 +3,22 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use clap::{Parser, Subcommand};
-use std::path::PathBuf;
-use sr3rs::Config;
-use sr3rs::flow::{Flow, Worklist, subscribe::SubscribeFlow, sender::SenderFlow};
-use sr3rs::config::paths;
-use sr3rs::utils::{setup_logging, detect_component, resolve_patterns, is_process_running, stop_instances, StopTarget };
 use anyhow::Result;
-use std::io::Write;
-use std::process::Command;
 use axum::{
-    routing::{get, post},
     extract::Query,
+    routing::{get, post},
     Json, Router,
 };
+use clap::{Parser, Subcommand};
+use sr3rs::config::paths;
+use sr3rs::flow::{sender::SenderFlow, subscribe::SubscribeFlow, Flow, Worklist};
+use sr3rs::ui::{ConfigInfo, IoBackend, NativeBackend};
+use sr3rs::utils::{detect_component, is_process_running, resolve_patterns, setup_logging, stop_instances, StopTarget};
+use sr3rs::Config;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::Command;
 use tower_http::cors::CorsLayer;
-use sr3rs::ui::{ConfigInfo, NativeBackend, IoBackend};
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
@@ -45,7 +45,7 @@ struct Cli {
     /// Overwrite existing v3 configurations when converting
     #[arg(long, global = true)]
     wololo: bool,
- 
+
     /// Maximum number of messages to process before exiting
     #[arg(long = "messageCountMax", global = true)]
     message_count_max: Option<usize>,
@@ -149,19 +149,41 @@ enum Commands {
         /// Configurations to convert (e.g. watch/f40.conf)
         configs: Vec<String>,
     },
-    Sanity {
-
-    }
+    Sanity {},
 }
 
 fn get_host_list(cfg: &Config, admins: &std::collections::HashMap<String, sr3rs::broker::Broker>) -> Vec<String> {
     let mut hs = std::collections::HashSet::new();
-    if let Some(b) = &cfg.broker { if let Some(h) = b.url.host_str() { hs.insert(h.to_string()); } }
-    for sub in &cfg.subscriptions { if let Some(c) = &sub.broker { if let Some(h) = c.url.host_str() { hs.insert(h.to_string()); } } }
-    for p in &cfg.publishers { if let Some(c) = &p.broker { if let Some(h) = c.url.host_str() { hs.insert(h.to_string()); } } }
-    
-    if let Some(b) = &cfg.admin { if let Some(h) = b.url.host_str() { hs.insert(h.to_string()); } }
-    if let Some(b) = &cfg.feeder { if let Some(h) = b.url.host_str() { hs.insert(h.to_string()); } }
+    if let Some(b) = &cfg.broker {
+        if let Some(h) = b.url.host_str() {
+            hs.insert(h.to_string());
+        }
+    }
+    for sub in &cfg.subscriptions {
+        if let Some(c) = &sub.broker {
+            if let Some(h) = c.url.host_str() {
+                hs.insert(h.to_string());
+            }
+        }
+    }
+    for p in &cfg.publishers {
+        if let Some(c) = &p.broker {
+            if let Some(h) = c.url.host_str() {
+                hs.insert(h.to_string());
+            }
+        }
+    }
+
+    if let Some(b) = &cfg.admin {
+        if let Some(h) = b.url.host_str() {
+            hs.insert(h.to_string());
+        }
+    }
+    if let Some(b) = &cfg.feeder {
+        if let Some(h) = b.url.host_str() {
+            hs.insert(h.to_string());
+        }
+    }
 
     if hs.is_empty() {
         admins.keys().cloned().collect()
@@ -174,13 +196,22 @@ async fn declare_rabbitmq_user(admin_broker: &sr3rs::broker::Broker, username: &
     let client = reqwest::Client::new();
     let hostname = admin_broker.url.host_str().unwrap_or("localhost");
     let port = if admin_broker.url.scheme() == "amqps" { 15671 } else { 15672 };
-    let scheme = if admin_broker.url.scheme() == "amqps" { "https" } else { "http" };
-    
+    let scheme = if admin_broker.url.scheme() == "amqps" {
+        "https"
+    } else {
+        "http"
+    };
+
     let base_url = format!("{}://{}:{}", scheme, hostname, port);
     let admin_user = admin_broker.url.username();
     let admin_pass = admin_broker.url.password().unwrap_or("");
 
-    sr3rs::info!("Declaring user {} with role {} on broker {}", username, role, admin_broker.redacted());
+    sr3rs::info!(
+        "Declaring user {} with role {} on broker {}",
+        username,
+        role,
+        admin_broker.redacted()
+    );
 
     // 1. Put user
     let user_url = format!("{}/api/users/{}", base_url, username);
@@ -190,7 +221,8 @@ async fn declare_rabbitmq_user(admin_broker: &sr3rs::broker::Broker, username: &
         "tags": tags
     });
 
-    let res = client.put(&user_url)
+    let res = client
+        .put(&user_url)
         .basic_auth(admin_user, Some(admin_pass))
         .json(&user_body)
         .send()
@@ -207,12 +239,12 @@ async fn declare_rabbitmq_user(admin_broker: &sr3rs::broker::Broker, username: &
         "source" => (
             format!("^q_{}.*|^xs_{}.*", username, username),
             format!("^q_{}.*|^xs_{}.*", username, username),
-            format!("^q_{}.*|^x[lrs]_{}.*|^x.*public$", username, username)
+            format!("^q_{}.*|^x[lrs]_{}.*|^x.*public$", username, username),
         ),
         "subscribe" | "subscriber" => (
             format!("^q_{}.*", username),
             format!("^q_{}.*|^xs_{}$", username, username),
-            format!("^q_{}.*|^x[lrs]_{}.*|^x.*public$", username, username)
+            format!("^q_{}.*|^x[lrs]_{}.*|^x.*public$", username, username),
         ),
         _ => (".*".to_string(), ".*".to_string(), ".*".to_string()),
     };
@@ -225,7 +257,8 @@ async fn declare_rabbitmq_user(admin_broker: &sr3rs::broker::Broker, username: &
         "read": r
     });
 
-    let res = client.put(&permissions_url)
+    let res = client
+        .put(&permissions_url)
         .basic_auth(admin_user, Some(admin_pass))
         .json(&permissions_body)
         .send()
@@ -281,12 +314,14 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
 
     let mut stopped_count = 0;
     let instances = if config_loaded { config.instances } else { 1 };
-    for i in 1..=100 { 
+    for i in 1..=100 {
         if let Some(pid_file) = paths::find_pid_filename(config.host_dir.as_deref(), &comp, config_name.as_deref(), i) {
             if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
                 if let Ok(pid) = pid_str.trim().parse::<i32>() {
                     if is_process_running(pid) {
-                        unsafe { libc::kill(pid, libc::SIGTERM); }
+                        unsafe {
+                            libc::kill(pid, libc::SIGTERM);
+                        }
                         stopped_count += 1;
                     }
                 }
@@ -408,7 +443,7 @@ async fn main() -> Result<()> {
             if configs.is_empty() {
                 anyhow::bail!("No configuration found matching pattern.");
             }
-            
+
             let config_file = &configs[0];
             let component = detect_component(config_file);
             let mut config = Config::new();
@@ -423,7 +458,9 @@ async fn main() -> Result<()> {
 
             config.finalize()?;
 
-            let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref()).join(&component).join(config.configname.as_deref().unwrap_or("unknown"));
+            let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
+                .join(&component)
+                .join(config.configname.as_deref().unwrap_or("unknown"));
             if state_dir.join("disabled").exists() {
                 anyhow::bail!("Config {} is disabled. It must be enabled before running.", config_file);
             }
@@ -435,7 +472,9 @@ async fn main() -> Result<()> {
 
             let pid_file = if !is_interactive {
                 let p = paths::get_pid_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), 1);
-                if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
                 if let Ok(mut f) = std::fs::File::create(&p) {
                     let _ = write!(f, "{}", std::process::id());
                 }
@@ -476,11 +515,10 @@ async fn main() -> Result<()> {
         }
         Commands::Start { config_patterns } => {
             setup_logging(log_level, None)?;
-            let configs = resolve_patterns(config_patterns,"subscribe");
+            let configs = resolve_patterns(config_patterns, "subscribe");
             let exe = std::env::current_exe()?;
 
             for config_file in configs {
-                
                 let comp = detect_component(&config_file);
 
                 let mut config = Config::new();
@@ -501,7 +539,9 @@ async fn main() -> Result<()> {
                     continue;
                 }
 
-                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref()).join(&comp).join(config.configname.as_deref().unwrap_or("unknown"));
+                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
+                    .join(&comp)
+                    .join(config.configname.as_deref().unwrap_or("unknown"));
                 if state_dir.join("disabled").exists() {
                     log::error!("Config {} is disabled. It must be enabled before starting.", config_file);
                     continue;
@@ -525,7 +565,9 @@ async fn main() -> Result<()> {
                         let _ = std::fs::create_dir_all(parent);
                     }
 
-                    if let Some(pid_file) = paths::find_pid_filename(config.host_dir.as_deref(), &comp, config.configname.as_deref(), i) {
+                    if let Some(pid_file) =
+                        paths::find_pid_filename(config.host_dir.as_deref(), &comp, config.configname.as_deref(), i)
+                    {
                         if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
                             if let Ok(pid) = pid_str.trim().parse::<i32>() {
                                 if is_process_running(pid) {
@@ -536,14 +578,17 @@ async fn main() -> Result<()> {
                     }
 
                     let mut cmd = Command::new(&exe);
-                    cmd.arg("run-instance")
-                       .arg(&comp)
-                       .arg(&config_file)
-                       .arg(i.to_string());
-                    
-                    if cli.debug { cmd.arg("--debug"); }
-                    if let Some(ref ll) = cli.log_level { cmd.arg("--logLevel").arg(ll); }
-                    if let Some(ref cd) = cli.config_dir { cmd.arg("--configDir").arg(cd); }
+                    cmd.arg("run-instance").arg(&comp).arg(&config_file).arg(i.to_string());
+
+                    if cli.debug {
+                        cmd.arg("--debug");
+                    }
+                    if let Some(ref ll) = cli.log_level {
+                        cmd.arg("--logLevel").arg(ll);
+                    }
+                    if let Some(ref cd) = cli.config_dir {
+                        cmd.arg("--configDir").arg(cd);
+                    }
 
                     cmd.stdout(std::process::Stdio::null());
                     cmd.stderr(std::process::Stdio::null());
@@ -556,7 +601,7 @@ async fn main() -> Result<()> {
         }
         Commands::Stop { config_patterns } => {
             setup_logging(log_level, None)?;
-            let configs = resolve_patterns(config_patterns,"subscribe");
+            let configs = resolve_patterns(config_patterns, "subscribe");
 
             // Collect every instance of every configuration before signalling any of
             // them: stop_instances() signals the whole fleet first and only then waits
@@ -571,12 +616,18 @@ async fn main() -> Result<()> {
                 let comp = detect_component(&config_file);
                 let mut config = Config::new();
                 config.apply_component_defaults(&comp);
-                if let Err(_) = config.load(&config_file) { continue; }
-                if let Err(_) = config.finalize() { continue; }
+                if let Err(_) = config.load(&config_file) {
+                    continue;
+                }
+                if let Err(_) = config.finalize() {
+                    continue;
+                }
 
                 let config_name = config.configname.as_deref();
-                
-                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref()).join(&comp).join(config_name.unwrap_or("unknown"));
+
+                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
+                    .join(&comp)
+                    .join(config_name.unwrap_or("unknown"));
                 let state_file = state_dir.join("instances_expected");
                 if state_file.exists() {
                     let _ = std::fs::remove_file(state_file);
@@ -584,12 +635,15 @@ async fn main() -> Result<()> {
 
                 let mut targets: Vec<StopTarget> = Vec::new();
 
-                for i in 1..=100 { 
+                for i in 1..=100 {
                     if let Some(pid_file) = paths::find_pid_filename(config.host_dir.as_deref(), &comp, config_name, i) {
                         if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
                             if let Ok(pid) = pid_str.trim().parse::<i32>() {
                                 if is_process_running(pid) {
-                                    targets.push(StopTarget { pid, pid_file: Some(pid_file.clone()) });
+                                    targets.push(StopTarget {
+                                        pid,
+                                        pid_file: Some(pid_file.clone()),
+                                    });
                                 } else {
                                     let _ = std::fs::remove_file(pid_file);
                                 }
@@ -606,7 +660,10 @@ async fn main() -> Result<()> {
                     if stray.component.as_deref() == Some(&comp) && stray.config_file.as_deref() == config_name {
                         let p_i32 = stray.pid as i32;
                         if !targets.iter().any(|t| t.pid == p_i32) && is_process_running(p_i32) {
-                            targets.push(StopTarget { pid: p_i32, pid_file: None });
+                            targets.push(StopTarget {
+                                pid: p_i32,
+                                pid_file: None,
+                            });
                         }
                     }
                 }
@@ -616,15 +673,14 @@ async fn main() -> Result<()> {
 
             // One pass over the whole fleet: SIGTERM everything, wait for all of it
             // together, SIGKILL what is left, then clear the pid files.
-            let fleet: Vec<StopTarget> = per_config
-                .iter()
-                .flat_map(|(_, targets)| targets.iter().cloned())
-                .collect();
+            let fleet: Vec<StopTarget> = per_config.iter().flat_map(|(_, targets)| targets.iter().cloned()).collect();
 
             stop_instances(
                 &fleet,
                 is_process_running,
-                |pid, sig| unsafe { libc::kill(pid, sig); },
+                |pid, sig| unsafe {
+                    libc::kill(pid, sig);
+                },
                 |duration| tokio::time::sleep(duration),
             )
             .await;
@@ -639,18 +695,23 @@ async fn main() -> Result<()> {
         }
         Commands::Status { config_patterns } => {
             setup_logging(log_level, None)?;
-            let configs = resolve_patterns(config_patterns,"subscribe");
+            let configs = resolve_patterns(config_patterns, "subscribe");
 
             if configs.is_empty() {
                 println!("No configurations found in {}", paths::get_user_config_dir().display());
                 return Ok(());
             }
 
-            println!("{:<35} {:<10} {:<10} {:<10} {:<10}", "Component/Config", "State", "Processes", "Msg/s", "Last HK");
-            println!("{:<35} {:<10} {:<10} {:<10} {:<10}", "----------------", "-----", "---------", "-----", "-------");
+            println!(
+                "{:<35} {:<10} {:<10} {:<10} {:<10}",
+                "Component/Config", "State", "Processes", "Msg/s", "Last HK"
+            );
+            println!(
+                "{:<35} {:<10} {:<10} {:<10} {:<10}",
+                "----------------", "-----", "---------", "-----", "-------"
+            );
 
             for config_file in configs {
-
                 let comp = detect_component(&config_file);
                 let mut config = Config::new();
                 config.apply_component_defaults(&comp);
@@ -670,12 +731,16 @@ async fn main() -> Result<()> {
                 let mut crashed_count = 0;
                 let expected_count = if config_loaded { config.instances } else { 1 };
 
-                let mut state_dir = paths::get_user_cache_dir(config.host_dir.as_deref()).join(&comp).join(config_name.as_deref().unwrap_or("unknown"));
-                
+                let mut state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
+                    .join(&comp)
+                    .join(config_name.as_deref().unwrap_or("unknown"));
+
                 if !config_loaded && !state_dir.exists() {
                     if let Ok(h) = hostname::get() {
                         let h_str = h.to_string_lossy().to_string();
-                        let guessed_dir = paths::get_user_cache_dir(Some(&h_str)).join(&comp).join(config_name.as_deref().unwrap_or("unknown"));
+                        let guessed_dir = paths::get_user_cache_dir(Some(&h_str))
+                            .join(&comp)
+                            .join(config_name.as_deref().unwrap_or("unknown"));
                         if guessed_dir.exists() {
                             state_dir = guessed_dir;
                             config.host_dir = Some(h_str);
@@ -686,13 +751,18 @@ async fn main() -> Result<()> {
                 let instances_requested_file = state_dir.join("instances_expected");
 
                 let instances_requested = if instances_requested_file.exists() {
-                    std::fs::read_to_string(instances_requested_file).ok().and_then(|s| s.parse().ok()).unwrap_or(0)
+                    std::fs::read_to_string(instances_requested_file)
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0)
                 } else {
                     0
                 };
 
                 for i in 1..=100 {
-                    if let Some(pid_file) = paths::find_pid_filename(config.host_dir.as_deref(), &comp, config_name.as_deref(), i) {
+                    if let Some(pid_file) =
+                        paths::find_pid_filename(config.host_dir.as_deref(), &comp, config_name.as_deref(), i)
+                    {
                         if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
                             if let Ok(pid) = pid_str.trim().parse::<i32>() {
                                 if is_process_running(pid) {
@@ -702,13 +772,15 @@ async fn main() -> Result<()> {
                                 }
                             }
                         }
-                    } else if i > 10 && i > expected_count { 
+                    } else if i > 10 && i > expected_count {
                         break;
                     }
                 }
 
                 let state_exists = if state_dir.exists() {
-                    std::fs::read_dir(&state_dir).map(|mut entries| entries.next().is_some()).unwrap_or(false)
+                    std::fs::read_dir(&state_dir)
+                        .map(|mut entries| entries.next().is_some())
+                        .unwrap_or(false)
                 } else {
                     false
                 };
@@ -753,35 +825,43 @@ async fn main() -> Result<()> {
 
                 if let Some(ref c_name) = config_name {
                     for i in 1..=100 {
-                        if let Some(metrics_file) = paths::find_metrics_filename(config.host_dir.as_deref(), &comp, Some(c_name), i) {
+                        if let Some(metrics_file) =
+                            paths::find_metrics_filename(config.host_dir.as_deref(), &comp, Some(c_name), i)
+                        {
                             if let Ok(content) = std::fs::read_to_string(metrics_file) {
                                 if let Ok(metrics) = serde_json::from_str::<serde_json::Value>(&content) {
                                     if let Some(flow) = metrics.get("flow") {
-                                        if let (Some(msg_out), Some(start_time_str)) = (flow.get("msg_count_out"), flow.get("start_time")) {
+                                        if let (Some(msg_out), Some(start_time_str)) =
+                                            (flow.get("msg_count_out"), flow.get("start_time"))
+                                        {
                                             let msg_count = msg_out.as_u64().unwrap_or(0);
-                                            if let Ok(start_time) = chrono::DateTime::parse_from_rfc3339(start_time_str.as_str().unwrap_or("")) {
+                                            if let Ok(start_time) =
+                                                chrono::DateTime::parse_from_rfc3339(start_time_str.as_str().unwrap_or(""))
+                                            {
                                                 let duration = chrono::Utc::now().signed_duration_since(start_time);
                                                 let secs = duration.num_seconds().max(1);
                                                 msg_rate = format!("{:.2}", msg_count as f64 / secs as f64);
                                             }
                                         }
                                         if let Some(last_hk_str) = flow.get("last_housekeeping") {
-                                             if let Ok(last_hk_dt) = chrono::DateTime::parse_from_rfc3339(last_hk_str.as_str().unwrap_or("")) {
-                                                 let duration = chrono::Utc::now().signed_duration_since(last_hk_dt);
-                                                 let secs = duration.num_seconds();
-                                                 if secs < 60 {
-                                                     last_hk = format!("{}s", secs);
-                                                 } else if secs < 3600 {
-                                                     last_hk = format!("{}m", secs / 60);
-                                                 } else {
-                                                     last_hk = format!("{}h", secs / 3600);
-                                                 }
-                                             }
+                                            if let Ok(last_hk_dt) =
+                                                chrono::DateTime::parse_from_rfc3339(last_hk_str.as_str().unwrap_or(""))
+                                            {
+                                                let duration = chrono::Utc::now().signed_duration_since(last_hk_dt);
+                                                let secs = duration.num_seconds();
+                                                if secs < 60 {
+                                                    last_hk = format!("{}s", secs);
+                                                } else if secs < 3600 {
+                                                    last_hk = format!("{}m", secs / 60);
+                                                } else {
+                                                    last_hk = format!("{}h", secs / 3600);
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-                            break; 
+                            break;
                         } else if i > expected_count && i > 10 {
                             break;
                         }
@@ -789,7 +869,14 @@ async fn main() -> Result<()> {
                 }
 
                 let name = format!("{}/{}", comp, config_name.as_deref().unwrap_or("unknown"));
-                println!("{:<35} {:<10} {:<10} {:<10} {:<10}", name, state, format!("{}/{}", running_count, expected_count), msg_rate, last_hk);
+                println!(
+                    "{:<35} {:<10} {:<10} {:<10} {:<10}",
+                    name,
+                    state,
+                    format!("{}/{}", running_count, expected_count),
+                    msg_rate,
+                    last_hk
+                );
             }
 
             let strays = sr3rs::utils::find_stray_processes();
@@ -812,7 +899,7 @@ async fn main() -> Result<()> {
         }
         Commands::Enable { config_patterns } => {
             setup_logging(log_level, None)?;
-            let configs = resolve_patterns(config_patterns,"subscribe");
+            let configs = resolve_patterns(config_patterns, "subscribe");
 
             for config_file in configs {
                 let comp = detect_component(&config_file);
@@ -828,7 +915,9 @@ async fn main() -> Result<()> {
                 }
 
                 let config_name = config.configname.as_deref().unwrap_or("unknown");
-                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref()).join(&comp).join(config_name);
+                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
+                    .join(&comp)
+                    .join(config_name);
                 let disabled_file = state_dir.join("disabled");
 
                 if disabled_file.exists() {
@@ -841,7 +930,7 @@ async fn main() -> Result<()> {
         }
         Commands::Disable { config_patterns } => {
             setup_logging(log_level, None)?;
-            let configs = resolve_patterns(config_patterns,"subscribe");
+            let configs = resolve_patterns(config_patterns, "subscribe");
 
             for config_file in configs {
                 let comp = detect_component(&config_file);
@@ -857,7 +946,9 @@ async fn main() -> Result<()> {
                 }
 
                 let config_name = config.configname.as_deref().unwrap_or("unknown");
-                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref()).join(&comp).join(config_name);
+                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
+                    .join(&comp)
+                    .join(config_name);
                 let disabled_file = state_dir.join("disabled");
 
                 if disabled_file.exists() {
@@ -890,13 +981,20 @@ async fn main() -> Result<()> {
                 println!("Disabled {}/{}.", comp, config_name);
             }
         }
-        Commands::Cleanup { config_patterns, danger_will_robinson } => {
+        Commands::Cleanup {
+            config_patterns,
+            danger_will_robinson,
+        } => {
             setup_logging(log_level, None)?;
-            let configs = resolve_patterns(config_patterns,"subscribe");
+            let configs = resolve_patterns(config_patterns, "subscribe");
 
             if configs.len() > 1 && danger_will_robinson != configs.len() {
-                log::error!("specify --dangerWillRobinson={} to cleanup multiple configs when > 1 involved. (actual: {}, given: {})", 
-                    configs.len(), configs.len(), danger_will_robinson);
+                log::error!(
+                    "specify --dangerWillRobinson={} to cleanup multiple configs when > 1 involved. (actual: {}, given: {})",
+                    configs.len(),
+                    configs.len(),
+                    danger_will_robinson
+                );
                 return Ok(());
             }
 
@@ -906,7 +1004,7 @@ async fn main() -> Result<()> {
         }
         Commands::Edit { config_patterns } => {
             setup_logging(log_level, None)?;
-            let configs = resolve_patterns(config_patterns,"subscribe");
+            let configs = resolve_patterns(config_patterns, "subscribe");
 
             if configs.is_empty() {
                 println!("No configuration files found to edit.");
@@ -923,10 +1021,8 @@ async fn main() -> Result<()> {
 
             for config_file in configs {
                 println!("Editing {} with {}...", config_file, editor);
-                let status = Command::new(&editor)
-                    .arg(&config_file)
-                    .status()?;
-                
+                let status = Command::new(&editor).arg(&config_file).status()?;
+
                 if !status.success() {
                     log::error!("Editor exited with non-zero status for {}.", config_file);
                 }
@@ -934,7 +1030,7 @@ async fn main() -> Result<()> {
         }
         Commands::Declare { config_patterns } => {
             setup_logging(log_level, None)?;
-            let configs = resolve_patterns(config_patterns.clone(),"subscribe");
+            let configs = resolve_patterns(config_patterns.clone(), "subscribe");
 
             let mut admins = std::collections::HashMap::new();
             let mut unique_users = std::collections::HashSet::new();
@@ -1020,7 +1116,11 @@ async fn main() -> Result<()> {
                                 log::error!("Failed to declare user {}: {}", username, e);
                             }
                         } else {
-                            log::warn!("No password found for user {} on {}, skipping user declaration.", username, host);
+                            log::warn!(
+                                "No password found for user {} on {}, skipping user declaration.",
+                                username,
+                                host
+                            );
                         }
                     } else {
                         log::warn!("No admin broker found for host {}, cannot declare user {}.", host, username);
@@ -1031,15 +1131,15 @@ async fn main() -> Result<()> {
             // Phase 5: Declare Admin Exchanges
             sr3rs::info!("Phase 5: Declaring admin exchanges...");
             for (exchange, host) in &unique_exchanges {
-                 if let Some(broker) = admins.get(host) {
-                     sr3rs::info!("Declaring admin exchange {} on {}", exchange, host);
-                     if let Ok(mut moth) = sr3rs::moth::MothFactory::new(broker, false).await {
-                         if let Err(e) = moth.declare_exchange(exchange, "topic").await {
-                             log::error!("Failed to declare admin exchange {}: {}", exchange, e);
-                         }
-                         let _ = moth.close().await;
-                     }
-                 }
+                if let Some(broker) = admins.get(host) {
+                    sr3rs::info!("Declaring admin exchange {} on {}", exchange, host);
+                    if let Ok(mut moth) = sr3rs::moth::MothFactory::new(broker, false).await {
+                        if let Err(e) = moth.declare_exchange(exchange, "topic").await {
+                            log::error!("Failed to declare admin exchange {}: {}", exchange, e);
+                        }
+                        let _ = moth.close().await;
+                    }
+                }
             }
 
             // Phase 6: Declare flow exchanges for all configs
@@ -1054,8 +1154,12 @@ async fn main() -> Result<()> {
                 let component = detect_component(config_file);
                 let mut config = Config::new();
                 config.apply_component_defaults(&component);
-                if let Err(_) = config.load(config_file) { continue; }
-                if let Err(_) = config.finalize() { continue; }
+                if let Err(_) = config.load(config_file) {
+                    continue;
+                }
+                if let Err(_) = config.finalize() {
+                    continue;
+                }
 
                 let built = match component.as_str() {
                     "sender" => SenderFlow::new(config).map(|f| Box::new(f) as Box<dyn Flow>),
@@ -1083,7 +1187,7 @@ async fn main() -> Result<()> {
                 if let Err(e) = flow.config().save_state() {
                     log::error!("Failed to save state for {}: {}", config_file, e);
                 }
-                
+
                 if let Err(e) = flow.declare_queues().await {
                     log::error!("Failed to declare queues for {}: {}", config_file, e);
                 }
@@ -1113,9 +1217,12 @@ async fn main() -> Result<()> {
             // Find the sr3rs_ui binary. It should be in the same directory as the current executable.
             let current_exe = std::env::current_exe()?;
             let ui_exe = current_exe.with_file_name("sr3rs_ui");
-            
+
             if !ui_exe.exists() {
-                anyhow::bail!("sr3rs_ui binary not found at {}. Please build it with 'cargo build --bin sr3rs_ui'", ui_exe.display());
+                anyhow::bail!(
+                    "sr3rs_ui binary not found at {}. Please build it with 'cargo build --bin sr3rs_ui'",
+                    ui_exe.display()
+                );
             }
 
             sr3rs::info!("Starting UI: {}", ui_exe.display());
@@ -1123,8 +1230,7 @@ async fn main() -> Result<()> {
             if let Some(ref cd) = cli.config_dir {
                 cmd.arg("--configDir").arg(cd);
             }
-            cmd.spawn()?
-                .wait()?;
+            cmd.spawn()?.wait()?;
         }
         Commands::WebUi { port } => {
             setup_logging(log_level, None)?;
@@ -1132,22 +1238,23 @@ async fn main() -> Result<()> {
             sr3rs::info!("Open http://localhost:{} in your browser", port);
 
             // Serve the 'dist' directory for static files (Wasm, HTML, JS)
-            let serve_dir = tower_http::services::ServeDir::new("dist")
-            .fallback(tower_http::services::ServeFile::new("dist/index.html"));
+            let serve_dir =
+                tower_http::services::ServeDir::new("dist").fallback(tower_http::services::ServeFile::new("dist/index.html"));
 
             let app = Router::new()
-            .route("/api/configs", get(list_configs))
-            .route("/api/read", get(read_file))
-            .route("/api/write", post(write_file))
-            .route("/api/positions", get(get_positions).post(post_positions))
-            .route("/api/action", post(handle_action))
-            .fallback_service(serve_dir)
-            .layer(CorsLayer::permissive());
+                .route("/api/configs", get(list_configs))
+                .route("/api/read", get(read_file))
+                .route("/api/write", post(write_file))
+                .route("/api/positions", get(get_positions).post(post_positions))
+                .route("/api/action", post(handle_action))
+                .fallback_service(serve_dir)
+                .layer(CorsLayer::permissive());
 
             let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
             axum::serve(listener, app).await?;
-            }
-            Commands::Post { config_patterns, files } => {            setup_logging(log_level, None)?;
+        }
+        Commands::Post { config_patterns, files } => {
+            setup_logging(log_level, None)?;
 
             log::warn!("config: {:?}  files: {:?} ", config_patterns, files);
 
@@ -1269,16 +1376,28 @@ async fn main() -> Result<()> {
                     let _ = cb.on_stop().await;
                 }
                 flow.shutdown().await?;
-                sr3rs::info!("Successfully announced {} files (out of {} found) using {}.", total_announced, total_found, config_file);
+                sr3rs::info!(
+                    "Successfully announced {} files (out of {} found) using {}.",
+                    total_announced,
+                    total_found,
+                    config_file
+                );
             }
         }
-        Commands::Remove { config_patterns, danger_will_robinson } => {
+        Commands::Remove {
+            config_patterns,
+            danger_will_robinson,
+        } => {
             setup_logging(log_level, None)?;
-            let configs = resolve_patterns(config_patterns,"subscribe");
+            let configs = resolve_patterns(config_patterns, "subscribe");
 
             if configs.len() > 1 && danger_will_robinson != configs.len() {
-                log::error!("specify --dangerWillRobinson={} to remove multiple configs when > 1 involved. (actual: {}, given: {})", 
-                    configs.len(), configs.len(), danger_will_robinson);
+                log::error!(
+                    "specify --dangerWillRobinson={} to remove multiple configs when > 1 involved. (actual: {}, given: {})",
+                    configs.len(),
+                    configs.len(),
+                    danger_will_robinson
+                );
                 return Ok(());
             }
 
@@ -1305,7 +1424,11 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Commands::RunInstance { component, config_file, instance } => {
+        Commands::RunInstance {
+            component,
+            config_file,
+            instance,
+        } => {
             let mut config = Config::new();
             config.apply_component_defaults(&component);
             config.load(&config_file)?;
@@ -1314,18 +1437,29 @@ async fn main() -> Result<()> {
             // matching Python's `post_retry_%03d`.
             config.instance = Some(instance);
 
-            let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref()).join(&component).join(config.configname.as_deref().unwrap_or("unknown"));
+            let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
+                .join(&component)
+                .join(config.configname.as_deref().unwrap_or("unknown"));
             if state_dir.join("disabled").exists() {
                 anyhow::bail!("Config {} is disabled. Instance {} cannot start.", config_file, instance);
             }
 
-            let log_file = paths::get_log_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), instance);
-            let pid_file = paths::get_pid_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), instance);
+            let log_file =
+                paths::get_log_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), instance);
+            let pid_file =
+                paths::get_pid_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), instance);
 
             sr3rs::utils::setup_logging_with_perm(log_level, Some(log_file.clone()), config.perm_log)?;
-            sr3rs::info!("Instance {} starting. Log: {}, PID: {}", instance, log_file.display(), std::process::id());
+            sr3rs::info!(
+                "Instance {} starting. Log: {}, PID: {}",
+                instance,
+                log_file.display(),
+                std::process::id()
+            );
 
-            if let Some(parent) = pid_file.parent() { std::fs::create_dir_all(parent)?; }
+            if let Some(parent) = pid_file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
             let mut f = std::fs::File::create(&pid_file)?;
             write!(f, "{}", std::process::id())?;
 
@@ -1362,11 +1496,11 @@ async fn main() -> Result<()> {
             }
             res?;
         }
-       Commands::Convert { configs } => {
+        Commands::Convert { configs } => {
             setup_logging(log_level, None)?;
             sr3rs::config::convert::convert_all(&configs, wololo, danger_will_robinson)?;
         }
-       Commands::Sanity { } => {
+        Commands::Sanity {} => {
             log::warn!("Sanity not implemented");
         }
     }
@@ -1386,12 +1520,18 @@ async fn list_configs() -> Json<Vec<ConfigInfo>> {
 
 async fn read_file(Query(params): Query<FilePath>) -> Result<String, (axum::http::StatusCode, String)> {
     let backend = NativeBackend;
-    backend.read_file(&params.path).await.map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
+    backend
+        .read_file(&params.path)
+        .await
+        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
 async fn write_file(Query(params): Query<FilePath>, body: String) -> Result<(), (axum::http::StatusCode, String)> {
     let backend = NativeBackend;
-    backend.write_file(&params.path, &body).await.map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
+    backend
+        .write_file(&params.path, &body)
+        .await
+        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
 async fn get_positions() -> Json<std::collections::HashMap<String, (f32, f32)>> {
@@ -1399,9 +1539,14 @@ async fn get_positions() -> Json<std::collections::HashMap<String, (f32, f32)>> 
     Json(backend.load_positions().await)
 }
 
-async fn post_positions(axum::extract::Json(positions): axum::extract::Json<std::collections::HashMap<String, (f32, f32)>>) -> Result<(), (axum::http::StatusCode, String)> {
+async fn post_positions(
+    axum::extract::Json(positions): axum::extract::Json<std::collections::HashMap<String, (f32, f32)>>,
+) -> Result<(), (axum::http::StatusCode, String)> {
     let backend = NativeBackend;
-    backend.save_positions(positions).await.map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
+    backend
+        .save_positions(positions)
+        .await
+        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
 #[derive(serde::Deserialize)]
@@ -1410,7 +1555,9 @@ struct ActionPayload {
     target: String,
 }
 
-async fn handle_action(axum::extract::Json(payload): axum::extract::Json<ActionPayload>) -> Result<String, (axum::http::StatusCode, String)> {
+async fn handle_action(
+    axum::extract::Json(payload): axum::extract::Json<ActionPayload>,
+) -> Result<String, (axum::http::StatusCode, String)> {
     let backend = NativeBackend;
     match backend.execute_action(&payload.action, &payload.target).await {
         Ok(output) => Ok(output),

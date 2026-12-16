@@ -3,9 +3,9 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use regex::Regex;
 use crate::config::ConfigError;
-use serde::{Serialize, Deserialize};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

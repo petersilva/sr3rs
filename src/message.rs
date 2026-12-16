@@ -3,7 +3,7 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -133,10 +133,7 @@ impl Message {
     pub fn set_report(&mut self, code: u16, message: impl Into<String>) {
         let msg_str = message.into();
         self.delete_on_post.insert("reject".to_string(), msg_str.clone());
-        self.report = Some(Report {
-            code,
-            message: msg_str,
-        });
+        self.report = Some(Report { code, message: msg_str });
     }
 
     pub fn get_id_str(&self) -> String {
@@ -172,7 +169,8 @@ impl Message {
         let abs_base_dir = std::fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
         let sym_metadata = std::fs::symlink_metadata(path).or_else(|_| std::fs::symlink_metadata(&abs_path))?;
 
-        let rel_path = abs_path.strip_prefix(&abs_base_dir)
+        let rel_path = abs_path
+            .strip_prefix(&abs_base_dir)
             .or_else(|_| path.strip_prefix(base_dir))
             .unwrap_or_else(|_| abs_path.as_path());
 
@@ -188,7 +186,8 @@ impl Message {
 
         if is_symlink {
             if let Ok(destination) = std::fs::read_link(path).or_else(|_| std::fs::read_link(&abs_path)) {
-                msg.file_operation.insert("link".to_string(), destination.display().to_string());
+                msg.file_operation
+                    .insert("link".to_string(), destination.display().to_string());
             }
         } else if sym_metadata.is_dir() {
             msg.file_operation.insert("directory".to_string(), "".to_string());
@@ -295,7 +294,7 @@ impl Message {
                         "encoding": "utf-8"
                     }),
                     Err(_) => {
-                        use base64::{Engine as _, engine::general_purpose::STANDARD};
+                        use base64::{engine::general_purpose::STANDARD, Engine as _};
                         serde_json::json!({
                             "value": STANDARD.encode(&bytes),
                             "encoding": "base64"
@@ -317,7 +316,9 @@ impl Message {
 
     pub fn parse_v02_time(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         // v02/Sarracenia time is usually YYYYMMDDHHMMSS.sss or YYYYMMDDTHHMMSS.ffffff
-        if s.len() < 14 { return None; }
+        if s.len() < 14 {
+            return None;
+        }
         let year = s[0..4].parse().ok()?;
         let month = s[4..6].parse().ok()?;
         let day = s[6..8].parse().ok()?;
@@ -332,7 +333,8 @@ impl Message {
         };
 
         use chrono::TimeZone;
-        chrono::Utc.with_ymd_and_hms(year, month, day, hour, min, sec)
+        chrono::Utc
+            .with_ymd_and_hms(year, month, day, hour, min, sec)
             .single()
             .map(|dt| dt + chrono::Duration::nanoseconds(nanos))
     }
@@ -342,138 +344,137 @@ impl Message {
 mod tests {
     use super::*;
 
-#[test]
-fn test_message_creation() {
-    let msg = Message::new("sftp://user@host/", "path/to/file.txt");
-    assert_eq!(msg.base_url, "sftp://user@host/");
-    assert_eq!(msg.rel_path, "path/to/file.txt");
-    assert!(msg.fields.is_empty());
-}
-
-#[test]
-fn test_message_fields() {
-    let mut msg = Message::new("http://host/", "file.txt");
-    msg.fields.insert("product".to_string(), "METEO".to_string());
-    assert_eq!(msg.fields.get("product").unwrap(), "METEO");
-}
-
-#[test]
-fn test_put_content_inline() {
-    use tempfile::NamedTempFile;
-    use std::io::Write;
-
-    let mut file = NamedTempFile::new().unwrap();
-    write!(file, "hello inline world").unwrap();
-
-    let mut msg = Message::new("file:/", "test.txt");
-    msg.put_content_inline(file.path(), 4096);
-
-    let content_str = msg.fields.get("content").unwrap();
-    assert!(content_str.contains("hello inline world"));
-    assert!(content_str.contains("utf-8"));
-
-    // Test file too big
-    let mut msg2 = Message::new("file:/", "test.txt");
-    msg2.put_content_inline(file.path(), 5); // max size 5 < 18
-    assert!(!msg2.fields.contains_key("content"));
-}
-
-#[test]
-fn test_from_file_caches_identity_in_filemetadata() {
-    use tempfile::NamedTempFile;
-    use std::io::Write;
-
-    let mut file = NamedTempFile::new().unwrap();
-    write!(file, "testing identity caching").unwrap();
-    let path = file.path();
-    let parent = path.parent().unwrap();
-
-    let mut config = crate::Config::default();
-    config.identity_method = "sha512".to_string();
-
-    let mut msg1 = Message::from_file(path, &config, parent).unwrap();
-    msg1.compute_identity(path, &config).unwrap();
-    assert_eq!(msg1.identity.get("method"), Some(&"sha512".to_string()));
-    let id_val1 = msg1.identity.get("value").cloned().unwrap();
-
-    // Inspect FileMetadata
-    let meta = crate::filemetadata::FileMetadata::new(path);
-    if let Some(id_val) = meta.get("identity") {
-        assert_eq!(id_val.get("method").and_then(|v| v.as_str()), Some("sha512"));
-        assert_eq!(id_val.get("value").and_then(|v| v.as_str()), Some(id_val1.as_str()));
+    #[test]
+    fn test_message_creation() {
+        let msg = Message::new("sftp://user@host/", "path/to/file.txt");
+        assert_eq!(msg.base_url, "sftp://user@host/");
+        assert_eq!(msg.rel_path, "path/to/file.txt");
+        assert!(msg.fields.is_empty());
     }
 
-    // Call compute_identity a second time to ensure it reuses cached identity from FileMetadata
-    let mut msg2 = Message::from_file(path, &config, parent).unwrap();
-    msg2.compute_identity(path, &config).unwrap();
-    assert_eq!(msg2.identity.get("value"), Some(&id_val1));
-}
-
-/// A message shaped the way `message_adjust_filter` leaves it: ordinary
-/// message fields in `fields`, computed/path state in `delete_on_post`,
-/// and `_post_rel_path` in both.
-fn deferred_message() -> Message {
-    let mut m = Message::new("file:/var/data", "20200105/WXO-DD/c.txt");
-    m.fields.insert("size".into(), "608".into());
-    m.fields.insert("mtime".into(), "2025-05-04T14:47:20+00:00".into());
-    m.fields.insert("_post_rel_path".into(), "20200105/WXO-DD/c.txt".into());
-    m.identity.insert("method".into(), "sha512".into());
-    m.identity.insert("value".into(), "abc123".into());
-    m.file_operation.insert("directory".into(), "".into());
-    m.delete_on_post.insert("_dest_dir".into(), "20200105".into());
-    m.delete_on_post.insert("_mirror".into(), "true".into());
-    m.delete_on_post.insert("new_dir".into(), "20200105/WXO-DD".into());
-    m.delete_on_post.insert("new_file".into(), "c.txt".into());
-    m.delete_on_post.insert("_post_rel_path".into(), "20200105/WXO-DD/c.txt".into());
-    m.delete_on_post.insert("_isRetry".into(), "1".into());
-    m.delete_on_post.insert("format".into(), "v03".into());
-    m
-}
-
-#[test]
-fn test_json_round_trip_restores_deferred_fields() {
-    let m = deferred_message();
-    let json = serde_json::to_string(&m).unwrap();
-
-    // Both maps are #[serde(flatten)], so the flat object hands every
-    // unknown key to both of them on the way back in.
-    let mut back: Message = serde_json::from_str(&json).unwrap();
-    back.restore_deferred_fields();
-
-    assert_eq!(back.fields, m.fields, "fields polluted by the round trip");
-    assert_eq!(back.delete_on_post, m.delete_on_post, "delete_on_post lost keys");
-    assert_eq!(back.identity, m.identity);
-    assert_eq!(back.file_operation, m.file_operation);
-    assert_eq!(back.report, m.report);
-    assert_eq!(back.base_url, m.base_url);
-    assert_eq!(back.rel_path, m.rel_path);
-    assert_eq!(back.pub_time, m.pub_time);
-
-    // Idempotent: a message that never left memory is untouched.
-    let mut fresh = m.clone();
-    fresh.restore_deferred_fields();
-    assert_eq!(fresh, m);
-}
-
-#[test]
-fn test_recovered_message_publishes_the_same_body() {
-    let m = deferred_message();
-    let (first_body, _, _) =
-        crate::postformat::export_any(&m, "v03", &serde_json::Value::Null).unwrap();
-
-    let mut recovered: Message = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
-    recovered.restore_deferred_fields();
-    let (retry_body, _, _) =
-        crate::postformat::export_any(&recovered, "v03", &serde_json::Value::Null).unwrap();
-
-    let first: serde_json::Value = serde_json::from_str(&first_body).unwrap();
-    let retry: serde_json::Value = serde_json::from_str(&retry_body).unwrap();
-    assert_eq!(first, retry, "a message re-posted from a queue differs from the original");
-
-    // ... and none of the deferred state made it onto the wire.
-    let obj = retry.as_object().unwrap();
-    for leaked in ["new_dir", "new_file", "_isRetry", "_mirror", "_dest_dir", "format"] {
-        assert!(!obj.contains_key(leaked), "{} leaked into the published body", leaked);
+    #[test]
+    fn test_message_fields() {
+        let mut msg = Message::new("http://host/", "file.txt");
+        msg.fields.insert("product".to_string(), "METEO".to_string());
+        assert_eq!(msg.fields.get("product").unwrap(), "METEO");
     }
-}
+
+    #[test]
+    fn test_put_content_inline() {
+        use std::io::Write;
+        use tempfile::NamedTempFile;
+
+        let mut file = NamedTempFile::new().unwrap();
+        write!(file, "hello inline world").unwrap();
+
+        let mut msg = Message::new("file:/", "test.txt");
+        msg.put_content_inline(file.path(), 4096);
+
+        let content_str = msg.fields.get("content").unwrap();
+        assert!(content_str.contains("hello inline world"));
+        assert!(content_str.contains("utf-8"));
+
+        // Test file too big
+        let mut msg2 = Message::new("file:/", "test.txt");
+        msg2.put_content_inline(file.path(), 5); // max size 5 < 18
+        assert!(!msg2.fields.contains_key("content"));
+    }
+
+    #[test]
+    fn test_from_file_caches_identity_in_filemetadata() {
+        use std::io::Write;
+        use tempfile::NamedTempFile;
+
+        let mut file = NamedTempFile::new().unwrap();
+        write!(file, "testing identity caching").unwrap();
+        let path = file.path();
+        let parent = path.parent().unwrap();
+
+        let mut config = crate::Config::default();
+        config.identity_method = "sha512".to_string();
+
+        let mut msg1 = Message::from_file(path, &config, parent).unwrap();
+        msg1.compute_identity(path, &config).unwrap();
+        assert_eq!(msg1.identity.get("method"), Some(&"sha512".to_string()));
+        let id_val1 = msg1.identity.get("value").cloned().unwrap();
+
+        // Inspect FileMetadata
+        let meta = crate::filemetadata::FileMetadata::new(path);
+        if let Some(id_val) = meta.get("identity") {
+            assert_eq!(id_val.get("method").and_then(|v| v.as_str()), Some("sha512"));
+            assert_eq!(id_val.get("value").and_then(|v| v.as_str()), Some(id_val1.as_str()));
+        }
+
+        // Call compute_identity a second time to ensure it reuses cached identity from FileMetadata
+        let mut msg2 = Message::from_file(path, &config, parent).unwrap();
+        msg2.compute_identity(path, &config).unwrap();
+        assert_eq!(msg2.identity.get("value"), Some(&id_val1));
+    }
+
+    /// A message shaped the way `message_adjust_filter` leaves it: ordinary
+    /// message fields in `fields`, computed/path state in `delete_on_post`,
+    /// and `_post_rel_path` in both.
+    fn deferred_message() -> Message {
+        let mut m = Message::new("file:/var/data", "20200105/WXO-DD/c.txt");
+        m.fields.insert("size".into(), "608".into());
+        m.fields.insert("mtime".into(), "2025-05-04T14:47:20+00:00".into());
+        m.fields.insert("_post_rel_path".into(), "20200105/WXO-DD/c.txt".into());
+        m.identity.insert("method".into(), "sha512".into());
+        m.identity.insert("value".into(), "abc123".into());
+        m.file_operation.insert("directory".into(), "".into());
+        m.delete_on_post.insert("_dest_dir".into(), "20200105".into());
+        m.delete_on_post.insert("_mirror".into(), "true".into());
+        m.delete_on_post.insert("new_dir".into(), "20200105/WXO-DD".into());
+        m.delete_on_post.insert("new_file".into(), "c.txt".into());
+        m.delete_on_post
+            .insert("_post_rel_path".into(), "20200105/WXO-DD/c.txt".into());
+        m.delete_on_post.insert("_isRetry".into(), "1".into());
+        m.delete_on_post.insert("format".into(), "v03".into());
+        m
+    }
+
+    #[test]
+    fn test_json_round_trip_restores_deferred_fields() {
+        let m = deferred_message();
+        let json = serde_json::to_string(&m).unwrap();
+
+        // Both maps are #[serde(flatten)], so the flat object hands every
+        // unknown key to both of them on the way back in.
+        let mut back: Message = serde_json::from_str(&json).unwrap();
+        back.restore_deferred_fields();
+
+        assert_eq!(back.fields, m.fields, "fields polluted by the round trip");
+        assert_eq!(back.delete_on_post, m.delete_on_post, "delete_on_post lost keys");
+        assert_eq!(back.identity, m.identity);
+        assert_eq!(back.file_operation, m.file_operation);
+        assert_eq!(back.report, m.report);
+        assert_eq!(back.base_url, m.base_url);
+        assert_eq!(back.rel_path, m.rel_path);
+        assert_eq!(back.pub_time, m.pub_time);
+
+        // Idempotent: a message that never left memory is untouched.
+        let mut fresh = m.clone();
+        fresh.restore_deferred_fields();
+        assert_eq!(fresh, m);
+    }
+
+    #[test]
+    fn test_recovered_message_publishes_the_same_body() {
+        let m = deferred_message();
+        let (first_body, _, _) = crate::postformat::export_any(&m, "v03", &serde_json::Value::Null).unwrap();
+
+        let mut recovered: Message = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        recovered.restore_deferred_fields();
+        let (retry_body, _, _) = crate::postformat::export_any(&recovered, "v03", &serde_json::Value::Null).unwrap();
+
+        let first: serde_json::Value = serde_json::from_str(&first_body).unwrap();
+        let retry: serde_json::Value = serde_json::from_str(&retry_body).unwrap();
+        assert_eq!(first, retry, "a message re-posted from a queue differs from the original");
+
+        // ... and none of the deferred state made it onto the wire.
+        let obj = retry.as_object().unwrap();
+        for leaked in ["new_dir", "new_file", "_isRetry", "_mirror", "_dest_dir", "format"] {
+            assert!(!obj.contains_key(leaked), "{} leaked into the published body", leaked);
+        }
+    }
 }

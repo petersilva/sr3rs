@@ -3,13 +3,13 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use clap::Parser;
-use std::path::PathBuf;
-use std::io::Write;
-use sr3rs::Config;
-use sr3rs::flow::{Flow, subscribe::SubscribeFlow, Worklist};
-use sr3rs::utils::{setup_logging, resolve_patterns};
 use anyhow::Result;
+use clap::Parser;
+use sr3rs::flow::{subscribe::SubscribeFlow, Flow, Worklist};
+use sr3rs::utils::{resolve_patterns, setup_logging};
+use sr3rs::Config;
+use std::io::Write;
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(author, version, about = "Post/Announce specific files", long_about = None)]
@@ -134,7 +134,11 @@ async fn main() -> Result<()> {
         };
 
         let run_res = if is_daemon {
-            sr3rs::info!("sleep > 0 ({:?}): running as continuous watcher for {}.", config_obj.sleep, config_file);
+            sr3rs::info!(
+                "sleep > 0 ({:?}): running as continuous watcher for {}.",
+                config_obj.sleep,
+                config_file
+            );
             let token = tokio_util::sync::CancellationToken::new();
             let token_clone = token.clone();
             tokio::spawn(async move {

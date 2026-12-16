@@ -4,11 +4,11 @@
 //
 
 use crate::message::Message;
-use crate::Config;
 use crate::transfer::Transfer;
+use crate::Config;
 use async_trait::async_trait;
-use std::path::Path;
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 pub fn resolve_local_source_path(msg: &Message) -> std::path::PathBuf {
@@ -43,13 +43,14 @@ pub struct FileTransfer {
 
 impl FileTransfer {
     pub fn new(config: &Config) -> Self {
-        Self {
-            config: config.clone(),
-        }
+        Self { config: config.clone() }
     }
 
     fn get_accelerated(&self, source_path: &Path, local_file: &Path) -> anyhow::Result<Option<u64>> {
-        let cmd_template = match self.config.options.get("accelCpCommand")
+        let cmd_template = match self
+            .config
+            .options
+            .get("accelCpCommand")
             .or_else(|| self.config.options.get("accel_cp_command"))
             .or_else(|| self.config.options.get("download_cp_command"))
         {
@@ -88,7 +89,11 @@ impl FileTransfer {
             let metadata = fs::metadata(local_file)?;
             Ok(Some(metadata.len()))
         } else {
-            Err(anyhow::anyhow!("accel_cp command failed with exit status {:?}: {}", status.code(), cmd_str))
+            Err(anyhow::anyhow!(
+                "accel_cp command failed with exit status {:?}: {}",
+                status.code(),
+                cmd_str
+            ))
         }
     }
 }

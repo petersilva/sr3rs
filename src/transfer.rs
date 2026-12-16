@@ -8,10 +8,10 @@ use crate::Config;
 use async_trait::async_trait;
 use std::path::Path;
 
+pub mod file;
+pub mod ftp;
 pub mod http;
 pub mod sftp;
-pub mod ftp;
-pub mod file;
 
 #[async_trait]
 pub trait Transfer: Send + Sync {

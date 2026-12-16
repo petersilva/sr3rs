@@ -3,10 +3,10 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use std::path::PathBuf;
 use crate::config::paths;
 use anyhow::Result;
 use glob::glob;
+use std::path::PathBuf;
 
 /// Generic logging macro that automatically captures the calling routine name as the target.
 #[macro_export]
@@ -77,7 +77,7 @@ pub fn clean_target(raw: &str) -> String {
     while let Some(idx) = s.rfind("::{{closure}}") {
         s = &s[..idx];
     }
-    
+
     if s.starts_with('<') {
         if let Some(gt_pos) = s.find(">::") {
             let func_name = &s[gt_pos + 3..];
@@ -95,7 +95,7 @@ pub fn clean_target(raw: &str) -> String {
             }
         }
     }
-    
+
     s.to_string()
 }
 
@@ -139,7 +139,7 @@ pub fn setup_logging_with_perm(level: log::LevelFilter, log_file: Option<PathBuf
 pub fn detect_component(config_path: &str) -> String {
     let config_dir = paths::get_user_config_dir();
     let path = std::path::Path::new(config_path);
-    
+
     let abs_path = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -150,7 +150,8 @@ pub fn detect_component(config_path: &str) -> String {
         if let Some(first) = rel.components().next() {
             let comp_str = first.as_os_str().to_string_lossy();
             match comp_str.as_ref() {
-                "subscribe" | "poll" | "post" | "watch" | "winnow" | "shovel" | "sender" | "cpost" | "cpump" | "report" | "sarra" => {
+                "subscribe" | "poll" | "post" | "watch" | "winnow" | "shovel" | "sender" | "cpost" | "cpump" | "report"
+                | "sarra" => {
                     return comp_str.to_string();
                 }
                 _ => {}
@@ -161,7 +162,8 @@ pub fn detect_component(config_path: &str) -> String {
     let parts: Vec<&str> = config_path.split('/').collect();
     for i in (0..parts.len()).rev() {
         match parts[i] {
-            "subscribe" | "poll" | "post" | "watch" | "winnow" | "shovel" | "sender" | "cpost" | "cpump" | "report" | "sarra" => {
+            "subscribe" | "poll" | "post" | "watch" | "winnow" | "shovel" | "sender" | "cpost" | "cpump" | "report"
+            | "sarra" => {
                 return parts[i].to_string();
             }
             _ => {}
@@ -173,7 +175,7 @@ pub fn detect_component(config_path: &str) -> String {
 
 pub fn resolve_patterns(patterns: Vec<String>, default_component: &str) -> Vec<String> {
     let config_dir = paths::get_user_config_dir();
-    
+
     let mut results = Vec::new();
     if patterns.is_empty() {
         let p = config_dir.join("**").join("*.conf").to_string_lossy().to_string();
@@ -192,7 +194,7 @@ pub fn resolve_patterns(patterns: Vec<String>, default_component: &str) -> Vec<S
 
     for p in patterns {
         let p_path = std::path::Path::new(&p);
-        if p_path.exists() && p_path.is_file() && ! is_global_config(&p) {
+        if p_path.exists() && p_path.is_file() && !is_global_config(&p) {
             if !results.contains(&p) {
                 results.push(p.clone());
             }
@@ -203,7 +205,12 @@ pub fn resolve_patterns(patterns: Vec<String>, default_component: &str) -> Vec<S
             if p.contains('/') {
                 vec![config_dir.join(&p).to_string_lossy().to_string()]
             } else {
-                let mut v = vec![config_dir.join(default_component).join("**").join(&p).to_string_lossy().to_string()];
+                let mut v = vec![config_dir
+                    .join(default_component)
+                    .join("**")
+                    .join(&p)
+                    .to_string_lossy()
+                    .to_string()];
                 if default_component == "post" {
                     v.push(config_dir.join("cpost").join("**").join(&p).to_string_lossy().to_string());
                 } else if default_component == "cpost" {
@@ -219,25 +226,53 @@ pub fn resolve_patterns(patterns: Vec<String>, default_component: &str) -> Vec<S
             if p.contains('/') {
                 vec![
                     config_dir.join(&p).to_string_lossy().to_string(),
-                    config_dir.join(format!("{}.conf", p)).to_string_lossy().to_string()
+                    config_dir.join(format!("{}.conf", p)).to_string_lossy().to_string(),
                 ]
             } else {
                 let mut v = vec![
                     config_dir.join(default_component).join(&p).to_string_lossy().to_string(),
-                    config_dir.join(default_component).join(format!("{}.conf", p)).to_string_lossy().to_string()
+                    config_dir
+                        .join(default_component)
+                        .join(format!("{}.conf", p))
+                        .to_string_lossy()
+                        .to_string(),
                 ];
                 if default_component == "post" {
                     v.push(config_dir.join("cpost").join(&p).to_string_lossy().to_string());
-                    v.push(config_dir.join("cpost").join(format!("{}.conf", p)).to_string_lossy().to_string());
+                    v.push(
+                        config_dir
+                            .join("cpost")
+                            .join(format!("{}.conf", p))
+                            .to_string_lossy()
+                            .to_string(),
+                    );
                 } else if default_component == "cpost" {
                     v.push(config_dir.join("post").join(&p).to_string_lossy().to_string());
-                    v.push(config_dir.join("post").join(format!("{}.conf", p)).to_string_lossy().to_string());
+                    v.push(
+                        config_dir
+                            .join("post")
+                            .join(format!("{}.conf", p))
+                            .to_string_lossy()
+                            .to_string(),
+                    );
                 } else if default_component == "shovel" {
                     v.push(config_dir.join("cpump").join(&p).to_string_lossy().to_string());
-                    v.push(config_dir.join("cpump").join(format!("{}.conf", p)).to_string_lossy().to_string());
+                    v.push(
+                        config_dir
+                            .join("cpump")
+                            .join(format!("{}.conf", p))
+                            .to_string_lossy()
+                            .to_string(),
+                    );
                 } else if default_component == "cpump" {
                     v.push(config_dir.join("shovel").join(&p).to_string_lossy().to_string());
-                    v.push(config_dir.join("shovel").join(format!("{}.conf", p)).to_string_lossy().to_string());
+                    v.push(
+                        config_dir
+                            .join("shovel")
+                            .join(format!("{}.conf", p))
+                            .to_string_lossy()
+                            .to_string(),
+                    );
                 }
                 v
             }
@@ -256,7 +291,7 @@ pub fn resolve_patterns(patterns: Vec<String>, default_component: &str) -> Vec<S
             }
         }
     }
-    
+
     results
 }
 
@@ -268,7 +303,9 @@ pub fn detect_component_from_config(config: &crate::Config) -> String {
 }
 
 pub fn is_process_running(pid: i32) -> bool {
-    if pid <= 0 { return false; }
+    if pid <= 0 {
+        return false;
+    }
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
@@ -309,12 +346,7 @@ pub const STOP_WAIT_SCHEDULE: [u64; 5] = [1, 2, 4, 8, 16];
 ///
 /// `main` must therefore call this once with every instance collected from every
 /// configuration, not once per configuration.
-pub async fn stop_instances<F, K, S, Fut>(
-    targets: &[StopTarget],
-    is_running: F,
-    signal: K,
-    sleep: S,
-) -> Vec<StopEvent>
+pub async fn stop_instances<F, K, S, Fut>(targets: &[StopTarget], is_running: F, signal: K, sleep: S) -> Vec<StopEvent>
 where
     F: Fn(i32) -> bool,
     K: Fn(i32, i32),
@@ -423,9 +455,7 @@ pub fn find_stray_processes() -> Vec<StrayProcess> {
     let current_pid = std::process::id();
 
     let mut sys = System::new();
-    sys.refresh_processes_specifics(
-        ProcessRefreshKind::new().with_cmd(UpdateKind::Always),
-    );
+    sys.refresh_processes_specifics(ProcessRefreshKind::new().with_cmd(UpdateKind::Always));
 
     let mut strays = Vec::new();
 
@@ -443,8 +473,7 @@ pub fn find_stray_processes() -> Vec<StrayProcess> {
         let name = process.name();
         let cmd = process.cmd();
 
-        let is_sr3rs = name.contains("sr3rs")
-            || cmd.iter().any(|arg| arg.contains("sr3rs"));
+        let is_sr3rs = name.contains("sr3rs") || cmd.iter().any(|arg| arg.contains("sr3rs"));
 
         if !is_sr3rs {
             continue;
@@ -456,11 +485,7 @@ pub fn find_stray_processes() -> Vec<StrayProcess> {
         }
 
         if !registered_pids.contains(&u_pid) {
-            let cmdline = if cmd.is_empty() {
-                name.to_string()
-            } else {
-                cmd.join(" ")
-            };
+            let cmdline = if cmd.is_empty() { name.to_string() } else { cmd.join(" ") };
 
             if cmdline.contains("status") {
                 continue;
@@ -490,9 +515,10 @@ pub fn find_stray_processes() -> Vec<StrayProcess> {
             }
 
             // Ignore interactive/one-shot post commands (without run-instance and without sleep > 0)
-            let is_interactive_post = (name.contains("sr3rs_post") || component.as_deref() == Some("post") || component.as_deref() == Some("cpost"))
-                && !cmd.iter().any(|arg| arg == "run-instance")
-                && !cmd.iter().any(|arg| arg.contains("sleep"));
+            let is_interactive_post =
+                (name.contains("sr3rs_post") || component.as_deref() == Some("post") || component.as_deref() == Some("cpost"))
+                    && !cmd.iter().any(|arg| arg == "run-instance")
+                    && !cmd.iter().any(|arg| arg.contains("sleep"));
 
             if is_interactive_post {
                 continue;
@@ -557,12 +583,16 @@ pub fn get_state(config_file: &str) -> String {
     let mut running_count = 0;
     let expected_count = if config_loaded { config.instances } else { 1 };
 
-    let mut state_dir = paths::get_user_cache_dir(config.host_dir.as_deref()).join(&comp).join(config_name.as_deref().unwrap_or("unknown"));
-    
+    let mut state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
+        .join(&comp)
+        .join(config_name.as_deref().unwrap_or("unknown"));
+
     if !config_loaded && !state_dir.exists() {
         if let Ok(h) = hostname::get() {
             let h_str = h.to_string_lossy().to_string();
-            let guessed_dir = paths::get_user_cache_dir(Some(&h_str)).join(&comp).join(config_name.as_deref().unwrap_or("unknown"));
+            let guessed_dir = paths::get_user_cache_dir(Some(&h_str))
+                .join(&comp)
+                .join(config_name.as_deref().unwrap_or("unknown"));
             if guessed_dir.exists() {
                 state_dir = guessed_dir;
                 config.host_dir = Some(h_str);
@@ -573,7 +603,10 @@ pub fn get_state(config_file: &str) -> String {
     let instances_requested_file = state_dir.join("instances_expected");
 
     let instances_requested = if instances_requested_file.exists() {
-        std::fs::read_to_string(instances_requested_file).ok().and_then(|s| s.parse().ok()).unwrap_or(0)
+        std::fs::read_to_string(instances_requested_file)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
     } else {
         0
     };
@@ -587,13 +620,15 @@ pub fn get_state(config_file: &str) -> String {
                     }
                 }
             }
-        } else if i > 10 && i > expected_count { 
+        } else if i > 10 && i > expected_count {
             break;
         }
     }
 
     let state_exists = if state_dir.exists() {
-        std::fs::read_dir(&state_dir).map(|mut entries| entries.next().is_some()).unwrap_or(false)
+        std::fs::read_dir(&state_dir)
+            .map(|mut entries| entries.next().is_some())
+            .unwrap_or(false)
     } else {
         false
     };
@@ -629,7 +664,7 @@ pub fn get_state(config_file: &str) -> String {
     if !config_loaded || !config_finalized {
         state = format!("{} (ERR)", state);
     }
-    
+
     state
 }
 
@@ -650,7 +685,10 @@ mod tests {
             with_pid_file("a_01.pid", 101),
             with_pid_file("a_02.pid", 102),
             with_pid_file("b_01.pid", 201),
-            StopTarget { pid: 202, pid_file: None },
+            StopTarget {
+                pid: 202,
+                pid_file: None,
+            },
         ];
         for target in &targets {
             if let Some(pid_file) = &target.pid_file {
@@ -747,11 +785,7 @@ mod tests {
             "pid files are cleared last"
         );
         for pid_file in removed {
-            assert!(
-                !pid_file.exists(),
-                "{} should have been removed",
-                pid_file.display()
-            );
+            assert!(!pid_file.exists(), "{} should have been removed", pid_file.display());
         }
     }
 
@@ -809,8 +843,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_stop_with_nothing_to_stop_does_nothing() {
-        let events = stop_instances(&[], |_| true, |_, _| {}, |_| std::future::ready(()))
-            .await;
+        let events = stop_instances(&[], |_| true, |_, _| {}, |_| std::future::ready(())).await;
 
         assert!(
             events.is_empty(),
@@ -821,7 +854,8 @@ mod tests {
 
     #[test]
     fn test_clean_target() {
-        let raw = "<sr3rs::flow::flowcb::nodupe::disk::DiskNoDupePlugin as sr3rs::flow::flowcb::FlowCB>::on_housekeeping::{{closure}}";
+        let raw =
+            "<sr3rs::flow::flowcb::nodupe::disk::DiskNoDupePlugin as sr3rs::flow::flowcb::FlowCB>::on_housekeeping::{{closure}}";
         assert_eq!(clean_target(raw), "sr3rs::flow::flowcb::nodupe::disk::on_housekeeping");
 
         let raw_mod = "sr3rs::flow::flowcb::log";

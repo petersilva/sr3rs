@@ -15,9 +15,7 @@ pub struct SmcDownloadCpPlugin {
 
 impl SmcDownloadCpPlugin {
     pub fn new(config: &Config) -> Self {
-        Self {
-            config: config.clone(),
-        }
+        Self { config: config.clone() }
     }
 }
 
@@ -28,7 +26,10 @@ impl FlowCB for SmcDownloadCpPlugin {
     }
 
     async fn download(&self, m: &Message, local_file: &Path) -> anyhow::Result<Option<u64>> {
-        let cmd_template = self.config.options.get("download_cp_command")
+        let cmd_template = self
+            .config
+            .options
+            .get("download_cp_command")
             .or_else(|| self.config.options.get("accelCpCommand"))
             .or_else(|| self.config.options.get("accel_cp_command"))
             .cloned()
@@ -64,7 +65,11 @@ impl FlowCB for SmcDownloadCpPlugin {
             let metadata = std::fs::metadata(local_file)?;
             Ok(Some(metadata.len()))
         } else {
-            Err(anyhow::anyhow!("download_cp command failed with exit status {:?}: {}", status.code(), cmd_str))
+            Err(anyhow::anyhow!(
+                "download_cp command failed with exit status {:?}: {}",
+                status.code(),
+                cmd_str
+            ))
         }
     }
 }

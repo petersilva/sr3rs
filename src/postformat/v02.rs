@@ -19,13 +19,7 @@ impl PostFormat for V02 {
         "text/plain"
     }
 
-    fn mine(
-        &self,
-        payload: &[u8],
-        headers: &HashMap<String, String>,
-        content_type: &str,
-        _options: &serde_json::Value,
-    ) -> bool {
+    fn mine(&self, payload: &[u8], headers: &HashMap<String, String>, content_type: &str, _options: &serde_json::Value) -> bool {
         if content_type == self.content_type() {
             return true;
         }
@@ -45,12 +39,7 @@ impl PostFormat for V02 {
         false
     }
 
-    fn import_mine(
-        &self,
-        body: &[u8],
-        headers: &HashMap<String, String>,
-        _options: &serde_json::Value,
-    ) -> Option<Message> {
+    fn import_mine(&self, body: &[u8], headers: &HashMap<String, String>, _options: &serde_json::Value) -> Option<Message> {
         let body_str = std::str::from_utf8(body).ok()?;
         let parts: Vec<&str> = body_str.split(' ').collect();
         if parts.len() < 3 {
@@ -63,7 +52,7 @@ impl PostFormat for V02 {
 
         let mut msg = Message::new(&base_url, rel_path);
         msg.delete_on_post.insert("format".to_string(), "v02".to_string());
-        
+
         for (k, v) in headers {
             msg.fields.insert(k.clone(), v.clone());
         }
@@ -98,25 +87,52 @@ impl PostFormat for V02 {
                 let sv = if sum_val.len() > 2 { &sum_val[2..] } else { "" };
                 let mut sm = "";
                 let mut decode_sv = false;
-                
+
                 match algo_char {
-                    "0" => { sm = "random"; },
-                    "a" => { sm = "arbitrary"; },
-                    "d" => { sm = "md5"; decode_sv = true; },
-                    "L" => { sm = "link"; decode_sv = true; },
-                    "m" => { sm = "mkdir"; decode_sv = true; },
-                    "n" => { sm = "md5name"; decode_sv = true; },
-                    "r" => { sm = "rmdir"; decode_sv = true; },
-                    "R" => { sm = "remove"; decode_sv = true; },
-                    "s" => { sm = "sha512"; decode_sv = true; },
-                    "z" => { sm = "cod"; },
+                    "0" => {
+                        sm = "random";
+                    }
+                    "a" => {
+                        sm = "arbitrary";
+                    }
+                    "d" => {
+                        sm = "md5";
+                        decode_sv = true;
+                    }
+                    "L" => {
+                        sm = "link";
+                        decode_sv = true;
+                    }
+                    "m" => {
+                        sm = "mkdir";
+                        decode_sv = true;
+                    }
+                    "n" => {
+                        sm = "md5name";
+                        decode_sv = true;
+                    }
+                    "r" => {
+                        sm = "rmdir";
+                        decode_sv = true;
+                    }
+                    "R" => {
+                        sm = "remove";
+                        decode_sv = true;
+                    }
+                    "s" => {
+                        sm = "sha512";
+                        decode_sv = true;
+                    }
+                    "z" => {
+                        sm = "cod";
+                    }
                     _ => {}
                 }
 
                 let final_sv = if decode_sv {
                     // Python v02 does hex decode then base64 encode
                     if let Ok(hex_bytes) = hex::decode(sv) {
-                        use base64::{Engine as _, engine::general_purpose::STANDARD};
+                        use base64::{engine::general_purpose::STANDARD, Engine as _};
                         STANDARD.encode(hex_bytes)
                     } else {
                         sv.to_string()
@@ -127,40 +143,51 @@ impl PostFormat for V02 {
 
                 if let Some(oldname) = msg.fields.remove("oldname") {
                     msg.file_operation.insert("rename".to_string(), oldname.clone());
-                    msg.fields.insert("fileOp".to_string(), serde_json::json!({"rename": oldname}).to_string());
+                    msg.fields
+                        .insert("fileOp".to_string(), serde_json::json!({"rename": oldname}).to_string());
                 }
 
                 match sm {
                     "remove" => {
                         msg.file_operation.insert("remove".to_string(), "".to_string());
-                        msg.fields.insert("fileOp".to_string(), serde_json::json!({"remove": ""}).to_string());
+                        msg.fields
+                            .insert("fileOp".to_string(), serde_json::json!({"remove": ""}).to_string());
                     }
                     "mkdir" => {
                         msg.file_operation.insert("directory".to_string(), "".to_string());
-                        msg.fields.insert("fileOp".to_string(), serde_json::json!({"directory": ""}).to_string());
+                        msg.fields
+                            .insert("fileOp".to_string(), serde_json::json!({"directory": ""}).to_string());
                     }
                     "rmdir" => {
                         msg.file_operation.insert("directory".to_string(), "".to_string());
                         msg.file_operation.insert("remove".to_string(), "".to_string());
-                        msg.fields.insert("fileOp".to_string(), serde_json::json!({"remove": "", "directory": ""}).to_string());
+                        msg.fields.insert(
+                            "fileOp".to_string(),
+                            serde_json::json!({"remove": "", "directory": ""}).to_string(),
+                        );
                     }
                     "link" => {
                         if let Some(link_val) = msg.fields.remove("link") {
                             msg.file_operation.insert("link".to_string(), link_val.clone());
-                            msg.fields.insert("fileOp".to_string(), serde_json::json!({"link": link_val}).to_string());
+                            msg.fields
+                                .insert("fileOp".to_string(), serde_json::json!({"link": link_val}).to_string());
                         }
                     }
                     "md5name" => {}
                     "" => {}
                     _ => {
                         msg.identity.insert(sm.to_string(), final_sv.clone());
-                        msg.fields.insert("identity".to_string(), serde_json::json!({"method": sm, "value": final_sv}).to_string());
+                        msg.fields.insert(
+                            "identity".to_string(),
+                            serde_json::json!({"method": sm, "value": final_sv}).to_string(),
+                        );
                     }
                 }
 
                 if let Some(link_val) = msg.fields.remove("link") {
                     msg.file_operation.insert("link".to_string(), link_val.clone());
-                    msg.fields.insert("fileOp".to_string(), serde_json::json!({"link": link_val}).to_string());
+                    msg.fields
+                        .insert("fileOp".to_string(), serde_json::json!({"link": link_val}).to_string());
                 }
             }
         }
@@ -192,23 +219,26 @@ impl PostFormat for V02 {
         Some(msg)
     }
 
-    fn export_mine(
-        &self,
-        msg: &Message,
-        options: &serde_json::Value,
-    ) -> Option<(String, HashMap<String, String>, String)> {
+    fn export_mine(&self, msg: &Message, options: &serde_json::Value) -> Option<(String, HashMap<String, String>, String)> {
         let pub_time = msg.pub_time.format("%Y%m%d%H%M%S.000").to_string(); // rough approx to timev2 format
         let raw_body = format!("{} {} {}", pub_time, msg.base_url, msg.rel_path);
-        
+
         let mut headers = HashMap::new();
         for (k, v) in &msg.fields {
-            if !["pubTime", "baseUrl", "fileOp", "relPath", "size", "blocks", "content", "identity"].contains(&k.as_str()) {
+            if ![
+                "pubTime", "baseUrl", "fileOp", "relPath", "size", "blocks", "content", "identity",
+            ]
+            .contains(&k.as_str())
+            {
                 headers.insert(k.clone(), v.clone());
             }
         }
 
         if !msg.file_operation.is_empty() {
-            headers.insert("fileOp".to_string(), serde_json::to_string(&msg.file_operation).unwrap_or_default());
+            headers.insert(
+                "fileOp".to_string(),
+                serde_json::to_string(&msg.file_operation).unwrap_or_default(),
+            );
             if msg.file_operation.contains_key("directory") && msg.file_operation.contains_key("remove") {
                 headers.insert("sum".to_string(), "r".to_string());
             } else if msg.file_operation.contains_key("directory") {
@@ -239,7 +269,7 @@ impl PostFormat for V02 {
                 headers.insert("sum".to_string(), format!("{}={}", code, val));
             }
         }
-        
+
         headers.insert("topic".to_string(), topic_derive(msg, options).join("."));
 
         Some((raw_body, headers, self.content_type().to_string()))
@@ -254,7 +284,7 @@ mod tests {
     fn test_v02_import_file_op() {
         let v02 = V02::new();
         let body = b"20260101000000.000 file:/test_dir sub_folder";
-        
+
         // Test sum = m (mkdir)
         let mut headers = HashMap::new();
         headers.insert("sum".to_string(), "m".to_string());

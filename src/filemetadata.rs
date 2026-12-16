@@ -61,8 +61,8 @@ impl FileMetadata {
                     if let Some(key) = attr.to_str().and_then(|s| s.strip_prefix("user.sr_")) {
                         if let Ok(Some(val_bytes)) = xattr::get(&self.path, &attr) {
                             if let Ok(val_str) = std::str::from_utf8(&val_bytes) {
-                                let json_val = serde_json::from_str(val_str)
-                                    .unwrap_or_else(|_| Value::String(val_str.to_string()));
+                                let json_val =
+                                    serde_json::from_str(val_str).unwrap_or_else(|_| Value::String(val_str.to_string()));
                                 self.data.insert(key.to_string(), json_val);
                             }
                         }
@@ -217,7 +217,8 @@ mod tests {
         let path = temp_file.path();
 
         let mut meta = FileMetadata::new(path);
-        meta.data.insert("integrity".to_string(), Value::String("old_integrity_val".to_string()));
+        meta.data
+            .insert("integrity".to_string(), Value::String("old_integrity_val".to_string()));
         meta.load(); // triggers migration logic
 
         assert_eq!(meta.get_str("identity"), Some("old_integrity_val".to_string()));

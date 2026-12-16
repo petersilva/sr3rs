@@ -1,6 +1,6 @@
 use super::Identity;
-use std::sync::RwLock;
 use lazy_static::lazy_static;
+use std::sync::RwLock;
 
 lazy_static! {
     static ref DEFAULT_VALUE: RwLock<String> = RwLock::new("None".to_string());
@@ -80,13 +80,13 @@ mod tests {
     #[test]
     fn test_property_value() {
         set_default_value("default".to_string());
-        
+
         let mut hash = Arbitrary::new();
         assert_eq!(hash.value(), "default");
 
         hash.set_value("new".to_string());
         assert_eq!(hash.value(), "new");
-        
+
         // Reset state
         set_default_value("None".to_string());
     }

@@ -1,7 +1,7 @@
 use super::PostFormat;
 use crate::Message;
-use std::collections::HashMap;
 use chrono::Utc;
+use std::collections::HashMap;
 
 pub struct Swim;
 
@@ -34,16 +34,11 @@ impl PostFormat for Swim {
         }
     }
 
-    fn import_mine(
-        &self,
-        body: &[u8],
-        headers: &HashMap<String, String>,
-        _options: &serde_json::Value,
-    ) -> Option<Message> {
+    fn import_mine(&self, body: &[u8], headers: &HashMap<String, String>, _options: &serde_json::Value) -> Option<Message> {
         let mut msg = Message::new("", "");
         msg.delete_on_post.insert("format".to_string(), "swim".to_string());
         msg.delete_on_post.insert("local_offset".to_string(), "0".to_string());
-        
+
         if let Some(pubtime) = headers.get("properties.pubtime") {
             if let Some(dt) = Message::parse_timestr(pubtime) {
                 msg.pub_time = dt;
@@ -85,8 +80,14 @@ impl PostFormat for Swim {
             i += 1;
         }
 
-        if let (Some(method), Some(val)) = (headers.get("properties.integrity.method"), headers.get("properties.integrity.value")) {
-            msg.fields.insert("identity".to_string(), serde_json::json!({"method": method, "value": val}).to_string());
+        if let (Some(method), Some(val)) = (
+            headers.get("properties.integrity.method"),
+            headers.get("properties.integrity.value"),
+        ) {
+            msg.fields.insert(
+                "identity".to_string(),
+                serde_json::json!({"method": method, "value": val}).to_string(),
+            );
         }
 
         if !body.is_empty() {
@@ -97,8 +98,8 @@ impl PostFormat for Swim {
             let mut decoded_payload = String::new();
             if let Some(encoding) = headers.get("amqp1_content_encoding") {
                 if encoding == "gzip" && body.len() >= 2 && body[0] == 0x1f && body[1] == 0x8b {
-                    use std::io::Read;
                     use flate2::read::GzDecoder;
+                    use std::io::Read;
                     let mut d = GzDecoder::new(body);
                     if d.read_to_string(&mut decoded_payload).is_err() {
                         decoded_payload = String::from_utf8_lossy(body).into_owned();
@@ -110,7 +111,10 @@ impl PostFormat for Swim {
                 decoded_payload = String::from_utf8_lossy(body).into_owned();
             }
 
-            msg.fields.insert("content".to_string(), serde_json::json!({"encoding": "utf-8", "value": decoded_payload}).to_string());
+            msg.fields.insert(
+                "content".to_string(),
+                serde_json::json!({"encoding": "utf-8", "value": decoded_payload}).to_string(),
+            );
             msg.fields.insert("size".to_string(), decoded_payload.len().to_string());
         }
 
@@ -124,14 +128,10 @@ impl PostFormat for Swim {
         Some(msg)
     }
 
-    fn export_mine(
-        &self,
-        msg: &Message,
-        options: &serde_json::Value,
-    ) -> Option<(String, HashMap<String, String>, String)> {
+    fn export_mine(&self, msg: &Message, options: &serde_json::Value) -> Option<(String, HashMap<String, String>, String)> {
         let mut headers = HashMap::new();
         let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        
+
         let mut payload_bytes = Vec::new();
         let mut is_gzipped = false;
 
@@ -143,17 +143,37 @@ impl PostFormat for Swim {
                             if datatype == "METAR" || datatype == "SPECI" {
                                 headers.insert("properties.datetime".to_string(), now.clone());
                                 headers.insert("conformsTo".to_string(), "https://eur-registry.swim.aero/services/eurocontrol-iwxxm-metar-speci-subscription-and-request-service-10".to_string());
-                                headers.insert("amqp1_default_priority".to_string(), if datatype == "SPECI" { "7".to_string() } else { "4".to_string() });
+                                headers.insert(
+                                    "amqp1_default_priority".to_string(),
+                                    if datatype == "SPECI" {
+                                        "7".to_string()
+                                    } else {
+                                        "4".to_string()
+                                    },
+                                );
                             } else {
                                 headers.insert("properties.end_datetime".to_string(), now.clone());
                                 headers.insert("properties.start_datetime".to_string(), now.clone());
                                 headers.insert("conformsTo".to_string(), format!("https://eur-registry.swim.aero/services/eurocontrol-iwxxm-{}-subscription-and-request-service-10", datatype.to_lowercase()));
-                                headers.insert("amqp1_default_priority".to_string(), if datatype == "SIGMET" { "7".to_string() } else { "5".to_string() });
+                                headers.insert(
+                                    "amqp1_default_priority".to_string(),
+                                    if datatype == "SIGMET" {
+                                        "7".to_string()
+                                    } else {
+                                        "5".to_string()
+                                    },
+                                );
                             }
 
                             if let Some(topic_prefix) = options.get("post_topicPrefix").and_then(|t| t.as_array()) {
-                                let prefix_str: Vec<String> = topic_prefix.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
-                                headers.insert("topic".to_string(), format!("{}.weather.{}", prefix_str.join("."), datatype.to_lowercase()));
+                                let prefix_str: Vec<String> = topic_prefix
+                                    .iter()
+                                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                                    .collect();
+                                headers.insert(
+                                    "topic".to_string(),
+                                    format!("{}.weather.{}", prefix_str.join("."), datatype.to_lowercase()),
+                                );
                             } else {
                                 headers.insert("topic".to_string(), "".to_string());
                             }
@@ -164,13 +184,13 @@ impl PostFormat for Swim {
                     // Attempt to find pubtime via basic XML search instead of full DOM parsing to save overhead
                     if let Some(idx) = val_str.find("<gml:timePosition") {
                         if let Some(end_idx) = val_str[idx..].find("</gml:timePosition>") {
-                            if let Some(start_bracket) = val_str[idx..idx+end_idx].find('>') {
-                                let pubtime = &val_str[idx + start_bracket + 1 .. idx + end_idx];
+                            if let Some(start_bracket) = val_str[idx..idx + end_idx].find('>') {
+                                let pubtime = &val_str[idx + start_bracket + 1..idx + end_idx];
                                 headers.insert("properties.pubtime".to_string(), pubtime.to_string());
                             }
                         }
                     }
-                    
+
                     if !headers.contains_key("properties.pubtime") {
                         headers.insert("properties.pubtime".to_string(), now.clone());
                     }
@@ -181,13 +201,16 @@ impl PostFormat for Swim {
                     } else {
                         ("0000", "00", "00", "00", "00", "00")
                     };
-                    
-                    headers.insert("amqp1_subject".to_string(), format!("DATA_NOTDEFINED_CWAO_NORMAL_{}{}{}{}{}{}", yyyy, mm, dd, hh, min, ss));
 
-                    use std::io::Write;
+                    headers.insert(
+                        "amqp1_subject".to_string(),
+                        format!("DATA_NOTDEFINED_CWAO_NORMAL_{}{}{}{}{}{}", yyyy, mm, dd, hh, min, ss),
+                    );
+
                     use flate2::write::GzEncoder;
                     use flate2::Compression;
-                    
+                    use std::io::Write;
+
                     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
                     if encoder.write_all(val_str.as_bytes()).is_ok() {
                         if let Ok(compressed) = encoder.finish() {
@@ -196,7 +219,7 @@ impl PostFormat for Swim {
                             headers.insert("amqp1_content_encoding".to_string(), "gzip".to_string());
                         }
                     }
-                    
+
                     if !is_gzipped {
                         headers.insert("amqp1_content_encoding".to_string(), "identity".to_string());
                         payload_bytes = val_str.as_bytes().to_vec();
@@ -209,7 +232,7 @@ impl PostFormat for Swim {
             headers.insert("links[0].type".to_string(), "application/xml".to_string());
             headers.insert("links[0].rel".to_string(), "canonical".to_string());
             headers.insert("links.count".to_string(), "1".to_string());
-            
+
             let href = if msg.base_url.ends_with('/') || msg.rel_path.starts_with('/') {
                 format!("{}{}", msg.base_url, msg.rel_path)
             } else {
@@ -220,7 +243,10 @@ impl PostFormat for Swim {
 
         if let Some(topic_prefix) = options.get("post_topicPrefix").and_then(|t| t.as_array()) {
             if !headers.contains_key("topic") {
-                let prefix_str: Vec<String> = topic_prefix.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                let prefix_str: Vec<String> = topic_prefix
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect();
                 headers.insert("topic".to_string(), format!("{}.weather", prefix_str.join(".")));
             }
         }
@@ -243,7 +269,10 @@ impl PostFormat for Swim {
 
         if let Some(identity_str) = msg.fields.get("identity") {
             if let Ok(identity_val) = serde_json::from_str::<serde_json::Value>(identity_str) {
-                if let (Some(method), Some(val)) = (identity_val.get("method").and_then(|v| v.as_str()), identity_val.get("value").and_then(|v| v.as_str())) {
+                if let (Some(method), Some(val)) = (
+                    identity_val.get("method").and_then(|v| v.as_str()),
+                    identity_val.get("value").and_then(|v| v.as_str()),
+                ) {
                     headers.insert("properties.integrity.method".to_string(), method.to_string());
                     headers.insert("properties.integrity.value".to_string(), val.to_string());
                 }
@@ -262,8 +291,12 @@ impl PostFormat for Swim {
         }
 
         // Return base64 encoded string since we mapped the output to String instead of Vec<u8> globally across exports
-        use base64::{Engine as _, engine::general_purpose::STANDARD};
-        let body_out = if payload_bytes.is_empty() { "".to_string() } else { STANDARD.encode(payload_bytes) };
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let body_out = if payload_bytes.is_empty() {
+            "".to_string()
+        } else {
+            STANDARD.encode(payload_bytes)
+        };
 
         Some((body_out, headers, self.content_type().to_string()))
     }

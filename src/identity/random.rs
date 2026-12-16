@@ -1,5 +1,5 @@
-use rand::Rng;
 use super::Identity;
+use rand::Rng;
 
 pub struct Random;
 

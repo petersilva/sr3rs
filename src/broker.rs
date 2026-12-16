@@ -3,9 +3,9 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use url::Url;
 use crate::config::ConfigError;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
+use url::Url;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Broker {
@@ -20,8 +20,8 @@ pub struct Broker {
 }
 
 mod url_serde {
+    use serde::{self, Deserialize, Deserializer, Serializer};
     use url::Url;
-    use serde::{self, Deserialize, Serializer, Deserializer};
 
     pub fn serialize<S>(url: &Url, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -44,7 +44,7 @@ mod url_serde {
 impl Broker {
     pub fn parse(uri: &str) -> Result<Self, ConfigError> {
         let mut url = Url::parse(uri)?;
-        
+
         // Normalize amqp URLs: if path is empty, make it "/" for consistency
         if url.scheme().starts_with("amqp") && url.path().is_empty() {
             let _ = url.set_path("/");
@@ -68,7 +68,7 @@ impl Broker {
             }
         };
 
-        // SR3 vhost logic: if path is '/' or empty, use '/'. 
+        // SR3 vhost logic: if path is '/' or empty, use '/'.
         // Otherwise strip leading/trailing slashes.
         let vhost = if url.path() == "/" || url.path().is_empty() {
             "/".to_string()
@@ -92,7 +92,7 @@ impl Broker {
     pub fn to_lapin_uri(&self) -> String {
         let u = self.url.clone();
         let mut s = u.to_string();
-        
+
         if self.vhost == "/" {
             // RabbitMQ requires %2f for the root vhost in the URI.
             // Url::to_string() will have / at the end if path is /.
@@ -104,8 +104,8 @@ impl Broker {
             }
         } else {
             // For other vhosts, we can't just use set_path because it might escape
-            // but for simple vhost names it's fine. 
-            // However, to be safe and consistent with SR3, we just use the original URL 
+            // but for simple vhost names it's fine.
+            // However, to be safe and consistent with SR3, we just use the original URL
             // if it was parsed with that vhost.
             // If vhost was changed, we might need more complex logic.
             // For now, if it's not /, we assume it was in the path.

@@ -7,8 +7,8 @@ use crate::flow::flowcb::FlowCB;
 use crate::flow::Worklist;
 use crate::message::Message;
 use crate::transfer::sftp::SftpTransfer;
-use crate::Config;
 use crate::utils::redact_url;
+use crate::Config;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 
@@ -69,7 +69,11 @@ impl PollPlugin {
                 continue;
             }
 
-            let rel_path = entry_path.strip_prefix("/").unwrap_or(&entry_path).to_string_lossy().to_string();
+            let rel_path = entry_path
+                .strip_prefix("/")
+                .unwrap_or(&entry_path)
+                .to_string_lossy()
+                .to_string();
             let mut msg = Message::new(base_url, &rel_path);
 
             if stat.is_dir() {
@@ -85,18 +89,13 @@ impl PollPlugin {
                 if self.config.recursive {
                     Box::pin(self.poll_directory_sftp(sftp, base_url, &entry_path, worklist)).await?;
                 }
-            } else if stat.file_type() == ssh2::FileType::Symlink
-                && !self.config.follow_symlinks
-            {
+            } else if stat.file_type() == ssh2::FileType::Symlink && !self.config.follow_symlinks {
                 match sftp.readlink(base_url, &entry_path).await {
                     Ok(target) => {
-                        msg.file_operation.insert(
-                            "link".to_string(),
-                            target.to_string_lossy().to_string(),
-                        );
+                        msg.file_operation
+                            .insert("link".to_string(), target.to_string_lossy().to_string());
                         if let Some(mtime) = stat.mtime {
-                            let dt =
-                                chrono::DateTime::<chrono::Utc>::from_timestamp(mtime as i64, 0);
+                            let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(mtime as i64, 0);
                             if let Some(dt) = dt {
                                 msg.fields.insert("mtime".to_string(), dt.to_rfc3339());
                             }
@@ -104,11 +103,7 @@ impl PollPlugin {
                         worklist.incoming.push(msg);
                     }
                     Err(e) => {
-                        crate::warn!(
-                            "POLL SFTP: Could not read symlink target for {}: {}",
-                            entry_path.display(),
-                            e
-                        );
+                        crate::warn!("POLL SFTP: Could not read symlink target for {}: {}", entry_path.display(), e);
                     }
                 }
             } else {
@@ -166,7 +161,7 @@ impl FlowCB for PollPlugin {
             "sftp" => {
                 crate::info!("POLL SFTP: Polling {}", redact_url(&poll_url_str));
                 let sftp = SftpTransfer::new(&self.config);
-                
+
                 let base_url = if let Some(host) = parsed_url.host_str() {
                     let user_part = if !parsed_url.username().is_empty() {
                         format!("{}@", parsed_url.username())
@@ -195,7 +190,11 @@ impl FlowCB for PollPlugin {
                 }
             }
             scheme => {
-                crate::warn!("POLL: Polling scheme '{}' for {} is not natively implemented yet.", scheme, redact_url(&poll_url_str));
+                crate::warn!(
+                    "POLL: Polling scheme '{}' for {} is not natively implemented yet.",
+                    scheme,
+                    redact_url(&poll_url_str)
+                );
             }
         }
 
@@ -218,17 +217,11 @@ mod tests {
     fn test_poll_uses_configured_remote_paths_not_output_directory() {
         let mut config = Config::default();
         config.directory = PathBuf::from("/tmp/local-output");
-        config.path = vec![
-            PathBuf::from("/remote/one"),
-            PathBuf::from("/remote/two"),
-        ];
+        config.path = vec![PathBuf::from("/remote/one"), PathBuf::from("/remote/two")];
 
         assert_eq!(
             PollPlugin::remote_paths_to_poll(&config, "/"),
-            vec![
-                PathBuf::from("/remote/one"),
-                PathBuf::from("/remote/two"),
-            ]
+            vec![PathBuf::from("/remote/one"), PathBuf::from("/remote/two"),]
         );
 
         config.path.clear();

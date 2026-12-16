@@ -4,11 +4,11 @@
 //
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod broker;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod config;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod filter;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod broker;
 pub mod message;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,12 +20,12 @@ pub mod transfer;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod moth;
 
+pub mod filemetadata;
 pub mod identity;
 pub mod postformat;
-pub mod filemetadata;
+pub mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod utils;
-pub mod ui;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use config::Config;

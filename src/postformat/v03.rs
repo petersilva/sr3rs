@@ -29,12 +29,7 @@ impl PostFormat for V03 {
         content_type == self.content_type()
     }
 
-    fn import_mine(
-        &self,
-        body: &[u8],
-        _headers: &HashMap<String, String>,
-        _options: &serde_json::Value,
-    ) -> Option<Message> {
+    fn import_mine(&self, body: &[u8], _headers: &HashMap<String, String>, _options: &serde_json::Value) -> Option<Message> {
         let value: serde_json::Value = match serde_json::from_slice(body) {
             Ok(v) => v,
             Err(_) => return None,
@@ -162,15 +157,14 @@ impl PostFormat for V03 {
         Some(msg)
     }
 
-    fn export_mine(
-        &self,
-        msg: &Message,
-        options: &serde_json::Value,
-    ) -> Option<(String, HashMap<String, String>, String)> {
+    fn export_mine(&self, msg: &Message, options: &serde_json::Value) -> Option<(String, HashMap<String, String>, String)> {
         let mut body_map = serde_json::Map::new();
         body_map.insert("baseUrl".to_string(), serde_json::Value::String(msg.base_url.clone()));
         body_map.insert("relPath".to_string(), serde_json::Value::String(msg.rel_path.clone()));
-        body_map.insert("pubTime".to_string(), serde_json::Value::String(msg.pub_time.format("%Y%m%dT%H%M%S.%f").to_string()));
+        body_map.insert(
+            "pubTime".to_string(),
+            serde_json::Value::String(msg.pub_time.format("%Y%m%dT%H%M%S.%f").to_string()),
+        );
 
         if !msg.identity.is_empty() {
             let mut identity_map = serde_json::Map::new();
@@ -189,11 +183,12 @@ impl PostFormat for V03 {
         }
 
         for (k, v) in &msg.fields {
-            if (k == "identity" && !msg.identity.is_empty()) ||
-               (k == "fileOp" && !msg.file_operation.is_empty()) ||
-               (k == "fileOperation" && !msg.file_operation.is_empty()) ||
-               (k == "file_operation" && !msg.file_operation.is_empty()) ||
-               (k == "_deleteOnPost" || k == "delete_on_post") {
+            if (k == "identity" && !msg.identity.is_empty())
+                || (k == "fileOp" && !msg.file_operation.is_empty())
+                || (k == "fileOperation" && !msg.file_operation.is_empty())
+                || (k == "file_operation" && !msg.file_operation.is_empty())
+                || (k == "_deleteOnPost" || k == "delete_on_post")
+            {
                 continue;
             }
             if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(v) {
@@ -204,7 +199,7 @@ impl PostFormat for V03 {
         }
 
         let raw_body = serde_json::to_string(&body_map).ok()?;
-        
+
         let mut headers = HashMap::new();
         let topic = topic_derive(msg, options).join(".");
         headers.insert("topic".to_string(), topic);
@@ -221,8 +216,10 @@ mod tests {
     fn test_v03_pub_time_preservation() {
         let json_body = r#"{"baseUrl":"file:/","relPath":"test/file.txt","pubTime":"20261201T122500.123456"}"#;
         let plugin = V03;
-        let msg = plugin.import_mine(json_body.as_bytes(), &HashMap::new(), &serde_json::Value::Null).unwrap();
-        
+        let msg = plugin
+            .import_mine(json_body.as_bytes(), &HashMap::new(), &serde_json::Value::Null)
+            .unwrap();
+
         assert_eq!(msg.pub_time.format("%Y%m%dT%H%M%S").to_string(), "20261201T122500");
 
         let (exported_body, _, _) = plugin.export_mine(&msg, &serde_json::Value::Null).unwrap();

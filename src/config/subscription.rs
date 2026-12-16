@@ -3,8 +3,8 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use serde::{Serialize, Deserialize};
 use crate::config::credentials::Credential;
+use serde::{Deserialize, Serialize};
 
 fn default_message_count_in_flight_receive_max() -> u32 {
     20_000
@@ -48,7 +48,7 @@ pub struct Subscription {
 
 mod broker_serde {
     use crate::config::credentials::Credential;
-    use serde::{self, Deserialize, Serializer, Deserializer};
+    use serde::{self, Deserialize, Deserializer, Serializer};
     use url::Url;
 
     pub fn serialize<S>(cred: &Option<Credential>, serializer: S) -> Result<S::Ok, S::Error>
@@ -60,7 +60,7 @@ mod broker_serde {
                 let mut u = c.url.clone();
                 let _ = u.set_password(None);
                 serializer.serialize_str(u.as_str())
-            },
+            }
             None => serializer.serialize_none(),
         }
     }
@@ -99,8 +99,7 @@ impl Subscription {
                 auto_delete: false,
                 durable: true,
                 prefetch: 10,
-                message_count_in_flight_receive_max:
-                    default_message_count_in_flight_receive_max(),
+                message_count_in_flight_receive_max: default_message_count_in_flight_receive_max(),
                 expire: None,
                 queue_type: None,
                 bind: true,

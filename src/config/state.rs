@@ -3,11 +3,11 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use serde::{Serialize, Deserialize};
-use std::fs;
-use rand::Rng;
 use crate::config::paths;
 use crate::config::subscription::Subscription;
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use std::fs;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
@@ -33,10 +33,8 @@ impl State {
     }
 
     pub fn load_or_create(host_dir: Option<&str>, component: &str, configname: &str) -> Self {
-        let state_dir = paths::get_user_cache_dir(host_dir)
-            .join(component)
-            .join(configname);
-        
+        let state_dir = paths::get_user_cache_dir(host_dir).join(component).join(configname);
+
         let state_json_path = state_dir.join(".state.json");
         let subscriptions_path = state_dir.join("subscriptions.json");
 
@@ -66,7 +64,7 @@ impl State {
             if let Ok(content) = fs::read_to_string(&subscriptions_path) {
                 if let Ok(subscriptions) = serde_json::from_str::<Vec<Subscription>>(&content) {
                     let mut state = Self::new(host_dir.map(|s| s.to_string()));
-                    
+
                     // Deduplicate
                     let mut unique_subs: Vec<Subscription> = Vec::new();
                     for sub in subscriptions {
@@ -75,7 +73,7 @@ impl State {
                         }
                     }
                     state.subscriptions = unique_subs;
-                    
+
                     // Recover rand8 from the first subscription's queue name
                     if let Some(sub) = state.subscriptions.first() {
                         let parts: Vec<&str> = sub.queue.name.split('_').collect();
@@ -98,9 +96,9 @@ impl State {
         let state_dir = paths::get_user_cache_dir(self.host_dir.as_deref())
             .join(component)
             .join(configname);
-        
+
         fs::create_dir_all(&state_dir)?;
-        
+
         // Save full state for ourselves
         let state_json_path = state_dir.join(".state.json");
         let state_content = serde_json::to_string_pretty(self)?;
@@ -110,7 +108,7 @@ impl State {
         let subscriptions_path = state_dir.join("subscriptions.json");
         let subs_content = serde_json::to_string_pretty(&self.subscriptions)?;
         fs::write(subscriptions_path, subs_content)?;
-        
+
         Ok(())
     }
 }

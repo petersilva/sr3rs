@@ -1,4 +1,3 @@
-
 // This file is part of sr3rs a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
 // Copyright (C) Peter Silva, 2026
 //
@@ -7,21 +6,21 @@ use crate::message::Message;
 use crate::Config;
 use anyhow::Context;
 use async_trait::async_trait;
-use std::sync::Arc;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-pub mod subscribe;
-pub mod sender;
-pub mod log;
 pub mod flowcb;
+pub mod log;
 pub mod metrics;
+pub mod sender;
+pub mod subscribe;
 
+use crate::flow::flowcb::{FailedCursor, IncomingCursor, OkCursor};
 use crate::flow::log::FlowLog;
-use crate::flow::flowcb::{IncomingCursor, OkCursor, FailedCursor};
-use crate::transfer::get_transfer;
 use crate::flow::metrics::Metrics;
+use crate::transfer::get_transfer;
 use crate::utils::redact_url;
 
 #[derive(Debug, Default)]
@@ -155,14 +154,18 @@ pub trait Flow: Send + Sync {
     fn config(&self) -> &Config;
     fn logger(&self) -> Arc<Mutex<FlowLog>>;
     fn metrics(&self) -> Arc<Mutex<Metrics>>;
-    fn publishers(&self) -> Vec<Arc<Mutex<crate::flow::subscribe::MothPublisher>>> { Vec::new() }
-    fn callbacks(&self) -> Vec<Arc<Mutex<dyn crate::flow::flowcb::FlowCB>>> { Vec::new() }
+    fn publishers(&self) -> Vec<Arc<Mutex<crate::flow::subscribe::MothPublisher>>> {
+        Vec::new()
+    }
+    fn callbacks(&self) -> Vec<Arc<Mutex<dyn crate::flow::flowcb::FlowCB>>> {
+        Vec::new()
+    }
     fn last_post_time(&self) -> Arc<Mutex<std::time::Instant>> {
         Arc::new(Mutex::new(std::time::Instant::now()))
     }
-    
+
     async fn gather(&self, worklist: &mut Worklist) -> anyhow::Result<()>;
-    
+
     /// Adjust needed fields once a message is accepted.
     /// The most important one being *new_dir*, which is the directory into which the file will be written.
     /// Also populate *new_file* which is the name the file is to be written to locally.
@@ -174,16 +177,21 @@ pub trait Flow: Send + Sync {
         self.message_adjust_filter_with_groups(msg, None);
     }
 
-    fn message_adjust_filter_with_groups(
-        &self,
-        msg: &mut Message,
-        captures: Option<&[Option<String>]>,
-    ) {
+    fn message_adjust_filter_with_groups(&self, msg: &mut Message, captures: Option<&[Option<String>]>) {
         let mirror = msg.delete_on_post.get("_mirror").map(|s| s == "true").unwrap_or(false);
-        let raw_dest_dir = msg.delete_on_post.get("_dest_dir").cloned().unwrap_or_else(|| ".".to_string());
+        let raw_dest_dir = msg
+            .delete_on_post
+            .get("_dest_dir")
+            .cloned()
+            .unwrap_or_else(|| ".".to_string());
         let config = self.config();
 
-        crate::info!(" raw_dest_dir: {:?} mirror: {:?} sendTo: {:?}", raw_dest_dir, mirror, config.send_to);
+        crate::info!(
+            " raw_dest_dir: {:?} mirror: {:?} sendTo: {:?}",
+            raw_dest_dir,
+            mirror,
+            config.send_to
+        );
         let mut vars = config.options.clone();
         for (k, v) in &msg.fields {
             vars.insert(k.clone(), v.clone());
@@ -194,7 +202,7 @@ pub trait Flow: Send + Sync {
 
         // Fundamental problem here... if expanding raw_dest_dir... should give the root of the tree.
         // if relPath was from / ... so instead of destdir.. it could be something wildly different.
-        // 
+        //
         let mut dest_dir = crate::config::variable_expansion::expand_variables(&raw_dest_dir, &vars);
         if let Some(groups) = captures {
             let sundew_compat = config
@@ -202,11 +210,7 @@ pub trait Flow: Send + Sync {
                 .get("sundew_compat_regex_first_match_is_zero")
                 .map(|value| crate::config::is_true(value))
                 .unwrap_or(false);
-            dest_dir = crate::config::variable_expansion::expand_regex_groups(
-                &dest_dir,
-                groups,
-                sundew_compat,
-            );
+            dest_dir = crate::config::variable_expansion::expand_regex_groups(&dest_dir, groups, sundew_compat);
         }
         let mut rel_path = msg.rel_path.clone();
 
@@ -248,8 +252,8 @@ pub trait Flow: Send + Sync {
         let clean_dest = dest_dir.trim_start_matches('/');
         if let Some(new_rel) = clean_rel.strip_prefix(clean_dest) {
             rel_path = new_rel.trim_start_matches('/').to_string();
-        } 
- 
+        }
+
         let mut new_dir = dest_dir.clone();
 
         let parts: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
@@ -266,27 +270,29 @@ pub trait Flow: Send + Sync {
         //crate::info!("2nd raw_dest_dir: {:?} mirror: {:?}, dir_parts: {:?}, filename: {:?}", raw_dest_dir, mirror, dir_parts, filename);
         if (mirror || is_dir_msg) && !dir_parts.is_empty() {
             if !new_dir.is_empty() && new_dir != "." {
-                if !new_dir.ends_with('/') { 
-                    new_dir.push('/'); 
+                if !new_dir.ends_with('/') {
+                    new_dir.push('/');
                 }
                 new_dir.push_str(&dir_parts);
             } else {
                 new_dir = dir_parts;
             }
         }
-        msg.delete_on_post.insert("new_dir".to_string(), new_dir.trim_end_matches('/').to_string());
+        msg.delete_on_post
+            .insert("new_dir".to_string(), new_dir.trim_end_matches('/').to_string());
         msg.delete_on_post.insert("new_file".to_string(), filename.to_string());
-
 
         //crate::info!(" new_dir: {:?}, filename: {:?}", new_dir, filename);
 
         let new_full_path = if new_dir.is_empty() || new_dir == "." {
-             PathBuf::from(&filename)
+            PathBuf::from(&filename)
         } else {
-             PathBuf::from(&new_dir).join(&filename)
+            PathBuf::from(&new_dir).join(&filename)
         };
 
-        let base_dir_opt = config.post_base_dir.as_ref()
+        let base_dir_opt = config
+            .post_base_dir
+            .as_ref()
             .or_else(|| config.publishers.first().and_then(|p| p.base_dir.as_ref()));
 
         if let Some(base_dir) = base_dir_opt {
@@ -297,9 +303,13 @@ pub trait Flow: Send + Sync {
             }
         }
 
-        crate::info!(" post_base_dir: {:?}, new_full_path: {:?}, rel_path: {:?}", config.post_base_dir, new_full_path, msg.rel_path);
+        crate::info!(
+            " post_base_dir: {:?}, new_full_path: {:?}, rel_path: {:?}",
+            config.post_base_dir,
+            new_full_path,
+            msg.rel_path
+        );
         //crate::info!("message_adjust_filter END" );
-
     }
 
     async fn filter(&self, worklist: &mut Worklist) -> anyhow::Result<()> {
@@ -350,10 +360,8 @@ pub trait Flow: Send + Sync {
             if let Some((mask, captures)) = matched_filter {
                 let mut msg = m;
                 if mask.accepting {
-                    msg.delete_on_post.insert(
-                        "_dest_dir".to_string(),
-                        mask.directory.to_string_lossy().to_string(),
-                    );
+                    msg.delete_on_post
+                        .insert("_dest_dir".to_string(), mask.directory.to_string_lossy().to_string());
                     msg.delete_on_post.insert("_mirror".to_string(), mask.mirror.to_string());
                     if let Some(strip_val) = mask.strip.clone().or_else(|| config.strip.clone()) {
                         msg.delete_on_post.insert("_strip".to_string(), strip_val);
@@ -378,7 +386,8 @@ pub trait Flow: Send + Sync {
                         }
                     }
                 }
-                msg.delete_on_post.insert("_dest_dir".to_string(), config.directory.to_string_lossy().to_string());
+                msg.delete_on_post
+                    .insert("_dest_dir".to_string(), config.directory.to_string_lossy().to_string());
                 msg.delete_on_post.insert("_mirror".to_string(), config.mirror.to_string());
                 if let Some(strip_val) = config.strip.clone() {
                     msg.delete_on_post.insert("_strip".to_string(), strip_val);
@@ -400,13 +409,14 @@ pub trait Flow: Send + Sync {
 
         let mut final_incoming = Vec::with_capacity(filtered_incoming.len());
 
-        for (mut msg, captures) in filtered_incoming { // this loop is updateFieldsAccepted from python...
+        for (mut msg, captures) in filtered_incoming {
+            // this loop is updateFieldsAccepted from python...
             self.message_adjust_filter_with_groups(&mut msg, captures.as_deref());
             crate::debug!("updatedFields for Accepted message : {:?} ", msg);
             final_incoming.push(msg);
         }
         worklist.incoming = final_incoming;
-        
+
         for cb_mutex in self.callbacks() {
             let cb = cb_mutex.lock().await;
             cb.after_accept(worklist).await?;
@@ -425,9 +435,9 @@ pub trait Flow: Send + Sync {
         Ok(())
     }
 
-    async fn accept(&self, _worklist: &mut Worklist) -> anyhow::Result<()> { 
-        crate::info!("AcCepting!? " );
-        Ok(()) 
+    async fn accept(&self, _worklist: &mut Worklist) -> anyhow::Result<()> {
+        crate::info!("AcCepting!? ");
+        Ok(())
     }
 
     async fn work(&self, worklist: &mut Worklist) -> anyhow::Result<()> {
@@ -464,18 +474,17 @@ pub trait Flow: Send + Sync {
             };
 
             if let Some(transfer) = get_transfer(&scheme, config) {
-                let dest_dir = m.delete_on_post.get("_dest_dir")
+                let dest_dir = m
+                    .delete_on_post
+                    .get("_dest_dir")
                     .map(std::path::PathBuf::from)
                     .unwrap_or_else(|| config.directory.clone());
 
-                let mirror = m.delete_on_post.get("_mirror")
-                    .map(|s| s == "true")
-                    .unwrap_or(config.mirror);
+                let mirror = m.delete_on_post.get("_mirror").map(|s| s == "true").unwrap_or(config.mirror);
 
-                let local_file = if let (Some(new_dir), Some(new_file)) = (
-                    m.delete_on_post.get("new_dir"),
-                    m.delete_on_post.get("new_file")
-                ) {
+                let local_file = if let (Some(new_dir), Some(new_file)) =
+                    (m.delete_on_post.get("new_dir"), m.delete_on_post.get("new_file"))
+                {
                     if new_dir == "." {
                         std::path::PathBuf::from(new_file)
                     } else {
@@ -555,13 +564,20 @@ pub trait Flow: Send + Sync {
                 }
 
                 // Handle rename / move file operations
-                if let Some(src_path_str) = m.file_operation.get("rename").or_else(|| m.file_operation.get("move")).cloned() {
+                if let Some(src_path_str) = m
+                    .file_operation
+                    .get("rename")
+                    .or_else(|| m.file_operation.get("move"))
+                    .cloned()
+                {
                     let old_file = if std::path::Path::new(&src_path_str).is_absolute() {
                         std::path::PathBuf::from(&src_path_str)
                     } else if mirror {
                         dest_dir.join(&src_path_str)
                     } else {
-                        let fname = std::path::Path::new(&src_path_str).file_name().unwrap_or_else(|| std::ffi::OsStr::new(""));
+                        let fname = std::path::Path::new(&src_path_str)
+                            .file_name()
+                            .unwrap_or_else(|| std::ffi::OsStr::new(""));
                         dest_dir.join(fname)
                     };
 
@@ -573,7 +589,11 @@ pub trait Flow: Send + Sync {
                         let _ = std::fs::rename(&old_file, &local_file);
                         crate::info!("WORK: renamed {} to {}", old_file.display(), local_file.display());
                     } else {
-                        crate::info!("WORK: rename source {} not found locally for {}, accepting", old_file.display(), local_file.display());
+                        crate::info!(
+                            "WORK: rename source {} not found locally for {}, accepting",
+                            old_file.display(),
+                            local_file.display()
+                        );
                     }
                     m.set_report(201, "renamed".to_string());
                     worklist.ok.push(m);
@@ -582,13 +602,20 @@ pub trait Flow: Send + Sync {
                 }
 
                 // Handle link / hlink / symlink file operations
-                if let Some(target_str) = m.file_operation.get("link").or_else(|| m.file_operation.get("hlink")).cloned() {
+                if let Some(target_str) = m
+                    .file_operation
+                    .get("link")
+                    .or_else(|| m.file_operation.get("hlink"))
+                    .cloned()
+                {
                     let target_file = if std::path::Path::new(&target_str).is_absolute() {
                         std::path::PathBuf::from(&target_str)
                     } else if mirror {
                         dest_dir.join(&target_str)
                     } else {
-                        let fname = std::path::Path::new(&target_str).file_name().unwrap_or_else(|| std::ffi::OsStr::new(""));
+                        let fname = std::path::Path::new(&target_str)
+                            .file_name()
+                            .unwrap_or_else(|| std::ffi::OsStr::new(""));
                         dest_dir.join(fname)
                     };
 
@@ -637,7 +664,7 @@ pub trait Flow: Send + Sync {
                         if let Some(val_str) = json_val.get("value").and_then(|v| v.as_str()) {
                             let encoding = json_val.get("encoding").and_then(|e| e.as_str()).unwrap_or("identity");
                             if encoding == "base64" || encoding == "b64" {
-                                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                                use base64::{engine::general_purpose::STANDARD, Engine as _};
                                 STANDARD.decode(val_str).unwrap_or_else(|_| val_str.as_bytes().to_vec())
                             } else {
                                 val_str.as_bytes().to_vec()
@@ -653,7 +680,11 @@ pub trait Flow: Send + Sync {
 
                     match std::fs::write(&local_file, &bytes) {
                         Ok(_) => {
-                            crate::info!("WORK: written from message ok: {} ({} bytes)", local_file.display(), bytes.len());
+                            crate::info!(
+                                "WORK: written from message ok: {} ({} bytes)",
+                                local_file.display(),
+                                bytes.len()
+                            );
                             m.fields.insert("size".to_string(), bytes.len().to_string());
                             set_local_file_attributes(&local_file, &m, config);
                             worklist.ok.push(m);
@@ -722,7 +753,10 @@ pub trait Flow: Send + Sync {
                             if let Some(local_val) = local_val {
                                 if &local_val == remote_val {
                                     let reason = format!("same checksum {}", local_file.display());
-                                    crate::info!("WORK: file {} already exists with same checksum, rejecting download", local_file.display());
+                                    crate::info!(
+                                        "WORK: file {} already exists with same checksum, rejecting download",
+                                        local_file.display()
+                                    );
                                     m.set_report(304, reason);
                                     worklist.rejected.push(m);
                                     rejected_count += 1;
@@ -754,7 +788,13 @@ pub trait Flow: Send + Sync {
                 if let Some(res) = cb_handled {
                     match res {
                         Ok((cb_name, size)) => {
-                            crate::info!("WORK: ({}) downloaded {} to {} ({} bytes)", cb_name, m.rel_path, local_file.display(), size);
+                            crate::info!(
+                                "WORK: ({}) downloaded {} to {} ({} bytes)",
+                                cb_name,
+                                m.rel_path,
+                                local_file.display(),
+                                size
+                            );
                             m.fields.insert("size".to_string(), size.to_string());
                             set_local_file_attributes(&local_file, &m, config);
                             worklist.ok.push(m);
@@ -780,7 +820,13 @@ pub trait Flow: Send + Sync {
                         }
                         Err(e) => {
                             if attempt < attempts {
-                                crate::warn!("WORK: download attempt {}/{} failed for {}: {}. Retrying...", attempt, attempts, m.rel_path, e);
+                                crate::warn!(
+                                    "WORK: download attempt {}/{} failed for {}: {}. Retrying...",
+                                    attempt,
+                                    attempts,
+                                    m.rel_path,
+                                    e
+                                );
                                 tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
                             } else {
                                 transfer_res = Some(Err(e));
@@ -827,30 +873,38 @@ pub trait Flow: Send + Sync {
         Ok(())
     }
 
-    fn message_adjust_post(&self, m: &mut Message, p: &crate::config::publisher::Publisher ) {
-
+    fn message_adjust_post(&self, m: &mut Message, p: &crate::config::publisher::Publisher) {
         //crate::info!("message_adjust_post publisher p: {:?}", p );
-        crate::info!("message_adjust_post new_dir: {:?} new_file: {:?}",  m.delete_on_post.get("new_dir").unwrap(), m.delete_on_post.get("new_file").unwrap() );
+        crate::info!(
+            "message_adjust_post new_dir: {:?} new_file: {:?}",
+            m.delete_on_post.get("new_dir").unwrap(),
+            m.delete_on_post.get("new_file").unwrap()
+        );
 
         let new_dir = match m.delete_on_post.get("new_dir") {
-                Some(v) => v,
-                None => {
-                    crate::error!("missing new_dir");
-                    return;
-                }
-            };
+            Some(v) => v,
+            None => {
+                crate::error!("missing new_dir");
+                return;
+            }
+        };
 
         let new_file = match m.delete_on_post.get("new_file") {
-                Some(v) => v,
-                None => {
-                    crate::error!("missing new_file");
-                    return;
-                }
-            };
+            Some(v) => v,
+            None => {
+                crate::error!("missing new_file");
+                return;
+            }
+        };
 
         let new_full_path = PathBuf::from(new_dir).join(new_file);
 
-        crate::info!("message_adjust_post new_full_path: {:?}, post_base_url: {:?}, post_base_dir: {:?}", new_full_path, p.base_url, p.base_dir );
+        crate::info!(
+            "message_adjust_post new_full_path: {:?}, post_base_url: {:?}, post_base_dir: {:?}",
+            new_full_path,
+            p.base_url,
+            p.base_dir
+        );
 
         if let Some(base_dir) = &p.base_dir {
             match new_full_path.strip_prefix(base_dir) {
@@ -858,12 +912,12 @@ pub trait Flow: Send + Sync {
                     m.rel_path = new_rel_path.to_string_lossy().into_owned();
                 }
                 Err(_) => {
-                   crate::debug!("strip_prefix {:?} from {:?} failed", base_dir, new_full_path);
+                    crate::debug!("strip_prefix {:?} from {:?} failed", base_dir, new_full_path);
                 }
             }
         }
-        m.delete_on_post.insert("format".to_string(),p.format.clone());
-        
+        m.delete_on_post.insert("format".to_string(), p.format.clone());
+
         // deferred: presence of m.delete_on_post.get("post_url") as an override.
 
         if let Some(base_url) = &p.base_url {
@@ -871,7 +925,7 @@ pub trait Flow: Send + Sync {
         }
 
         // deferred: convert to windows backslashes in path.
-        crate::info!("message_adjust_post new_rel_path: {:?}", m.rel_path );
+        crate::info!("message_adjust_post new_rel_path: {:?}", m.rel_path);
     }
 
     async fn post(&self, worklist: &mut Worklist) -> anyhow::Result<()> {
@@ -886,12 +940,17 @@ pub trait Flow: Send + Sync {
         }
 
         let config = self.config();
-        
+
         let rate_max = config.message_rate_max;
         if rate_max > 0.0 && !worklist.ok.is_empty() {
             let est_duration = worklist.ok.len() as f64 / rate_max;
             if est_duration >= 1.0 {
-                crate::info!("messageRateMax {:.1} m/s pacing {} messages over {:.2}s", rate_max, worklist.ok.len(), est_duration);
+                crate::info!(
+                    "messageRateMax {:.1} m/s pacing {} messages over {:.2}s",
+                    rate_max,
+                    worklist.ok.len(),
+                    est_duration
+                );
             }
         }
 
@@ -902,7 +961,10 @@ pub trait Flow: Send + Sync {
 
         for m in worklist.ok.drain(..) {
             if config.component == "poll" && m.delete_on_post.contains_key("_gathered_from_mq") {
-                crate::debug!("POST: message came from MQ loopback subscription, skipping re-post: {}", m.rel_path);
+                crate::debug!(
+                    "POST: message came from MQ loopback subscription, skipping re-post: {}",
+                    m.rel_path
+                );
                 next_ok.push(m);
                 continue;
             }
@@ -922,7 +984,7 @@ pub trait Flow: Send + Sync {
                 // Clone the message for each publisher to avoid cross-contamination of modifications
                 // like rel_path and base_url.
                 let mut m_copy = m.clone();
-                self.message_adjust_post( &mut m_copy, &self.config().publishers[idx] );
+                self.message_adjust_post(&mut m_copy, &self.config().publishers[idx]);
                 let mut p = pub_mutex.lock().await;
                 match p.publish_mut(&m_copy).await {
                     Ok(_) => {
@@ -964,37 +1026,33 @@ pub trait Flow: Send + Sync {
         Ok(())
     }
 
-    async fn ack(&self, _worklist: &mut Worklist) -> anyhow::Result<()> { 
+    async fn ack(&self, _worklist: &mut Worklist) -> anyhow::Result<()> {
         Ok(())
     }
 
     fn message_adjust_work(&self, m: &mut Message) {
-
         if m.delete_on_post.contains_key("new_base_url") {
+            m.delete_on_post.insert("old_base_url".to_string(), m.base_url.clone());
 
-            m.delete_on_post.insert("old_base_url".to_string(), m.base_url.clone() );
-
-            m.base_url = m.delete_on_post.get("new_base_url").clone().unwrap().to_string();  
-            crate::info!("adjusting new_base_url: {:?}", m.base_url );
+            m.base_url = m.delete_on_post.get("new_base_url").clone().unwrap().to_string();
+            crate::info!("adjusting new_base_url: {:?}", m.base_url);
         }
 
         if m.delete_on_post.contains_key("new_rel_path") {
             // Deferred: check file name matches rel_path last element, update rel_path if need be.
 
-            m.delete_on_post.insert("old_rel_path".to_string(), m.rel_path.clone() );
+            m.delete_on_post.insert("old_rel_path".to_string(), m.rel_path.clone());
 
-            m.rel_path = m.delete_on_post.get("new_rel_path").clone().unwrap().to_string();  
-            crate::info!("adjusting new_rel_path: {:?}", m.rel_path );
+            m.rel_path = m.delete_on_post.get("new_rel_path").clone().unwrap().to_string();
+            crate::info!("adjusting new_rel_path: {:?}", m.rel_path);
         }
-
     }
-
 
     async fn run_once(&self, worklist: &mut Worklist) -> anyhow::Result<usize> {
         let cycle_start = std::time::Instant::now();
         let config = self.config();
         let active = config.is_active();
-        
+
         if !active {
             if config.component == "poll" {
                 // In passive mode, POLL still gathers from the broker to warm its cache.
@@ -1010,7 +1068,10 @@ pub trait Flow: Send + Sync {
             // Active mode: normal behavior.
             crate::debug!("RUN_ONCE: (active) calling gather...");
             self.gather(worklist).await?;
-            crate::debug!("RUN_ONCE: (active) gather returned. worklist.incoming.len()={}", worklist.incoming.len());
+            crate::debug!(
+                "RUN_ONCE: (active) gather returned. worklist.incoming.len()={}",
+                worklist.incoming.len()
+            );
             for cb_mutex in self.callbacks() {
                 let mut cb = cb_mutex.lock().await;
                 cb.gather(worklist).await?;
@@ -1045,20 +1106,20 @@ pub trait Flow: Send + Sync {
 
         if active {
             self.post(worklist).await?;
-            
+
             for cb_mutex in self.callbacks() {
                 let cb = cb_mutex.lock().await;
                 cb.after_post(worklist).await?;
             }
         }
-        
+
         // Count how many we actually processed in this cycle.
         // We must do this BEFORE ack() because ack() might clear the worklist.
         let processed = gathered_count + worklist.ok.len() + worklist.failed.len() + worklist.rejected.len();
-        
+
         self.ack(worklist).await?;
-        
-        // Ensure worklist is clear for the next run_once iteration, 
+
+        // Ensure worklist is clear for the next run_once iteration,
         // even if the specific Flow implementation of ack() didn't clear it.
         worklist.clear();
 
@@ -1074,7 +1135,7 @@ pub trait Flow: Send + Sync {
                 }
             }
         }
-        
+
         Ok(processed)
     }
 
@@ -1130,7 +1191,7 @@ pub trait Flow: Send + Sync {
                 break;
             }
 
-            // idle detection 
+            // idle detection
             if count == 0 {
                 tokio::select! {
                     _ = token.cancelled() => {
@@ -1147,14 +1208,14 @@ pub trait Flow: Send + Sync {
                     _ = tokio::time::sleep(self.config().sleep) => {}
                 }
             }
-        
+
             // Periodic housekeeping (unchanged)
             if last_housekeeping.elapsed() >= housekeeping_interval {
                 self.housekeeping().await?;
                 last_housekeeping = std::time::Instant::now();
             }
         }
-      Ok(())
+        Ok(())
     }
 
     async fn housekeeping(&self) -> anyhow::Result<()> {
@@ -1170,7 +1231,7 @@ pub trait Flow: Send + Sync {
             let metrics_arc = self.metrics();
             let mut metrics = metrics_arc.lock().await;
             metrics.flow.last_housekeeping = chrono::Utc::now();
-            
+
             // Get CPU times
             let ost = unsafe {
                 let mut t: libc::tms = std::mem::zeroed();
@@ -1189,7 +1250,7 @@ pub trait Flow: Send + Sync {
             // Save metrics to file
             if let Some(configname) = &self.config().configname {
                 let component = crate::utils::detect_component_from_config(self.config());
-                
+
                 // Get instance number if we can... default to 1 for now.
                 let instance = 1; // FIXME: get from config or env
                 let metrics_file = crate::config::paths::get_metrics_filename(
@@ -1198,13 +1259,13 @@ pub trait Flow: Send + Sync {
                     Some(configname.as_str()),
                     instance,
                 );
-                
+
                 if let Some(parent) = metrics_file.parent() {
                     if !parent.exists() {
                         let _ = std::fs::create_dir_all(parent);
                     }
                 }
-                
+
                 if let Ok(json) = serde_json::to_string_pretty(&*metrics) {
                     let _ = std::fs::write(metrics_file, json);
                 }
@@ -1234,10 +1295,14 @@ pub trait Flow: Send + Sync {
     async fn connect_exchanges(&mut self) -> anyhow::Result<()>;
 
     /// Declare queues used by this flow
-    async fn declare_queues(&mut self) -> anyhow::Result<()> { Ok(()) }
+    async fn declare_queues(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
 
     /// Declare bindings used by this flow
-    async fn declare_bindings(&mut self) -> anyhow::Result<()> { Ok(()) }
+    async fn declare_bindings(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
 
     /// Legacy combined connect_queues
     async fn connect_queues(&mut self) -> anyhow::Result<()> {
@@ -1276,13 +1341,11 @@ impl BaseFlow {
         }
 
         let mut callbacks: Vec<Arc<Mutex<dyn crate::flow::flowcb::FlowCB>>> = Vec::new();
-        
+
         for cb_name in &config.flow_callbacks {
-            let plugin = crate::flow::flowcb::get_plugin(cb_name, &config).with_context(|| {
-                match &config.configname {
-                    Some(name) => format!("loading plugin '{}' for {}", cb_name, name),
-                    None => format!("loading plugin '{}'", cb_name),
-                }
+            let plugin = crate::flow::flowcb::get_plugin(cb_name, &config).with_context(|| match &config.configname {
+                Some(name) => format!("loading plugin '{}' for {}", cb_name, name),
+                None => format!("loading plugin '{}'", cb_name),
             })?;
             callbacks.push(plugin);
         }
@@ -1319,11 +1382,21 @@ impl Flow for BaseFlow {
         self.last_post_time.clone()
     }
 
-    async fn gather(&self, _worklist: &mut Worklist) -> anyhow::Result<()> { Ok(()) }
-    async fn accept(&self, _worklist: &mut Worklist) -> anyhow::Result<()> { Ok(()) }
-    async fn ack(&self, _worklist: &mut Worklist) -> anyhow::Result<()> { Ok(()) }
-    async fn connect_exchanges(&mut self) -> anyhow::Result<()> { Ok(()) }
-    async fn connect_queues(&mut self) -> anyhow::Result<()> { Ok(()) }
+    async fn gather(&self, _worklist: &mut Worklist) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn accept(&self, _worklist: &mut Worklist) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn ack(&self, _worklist: &mut Worklist) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn connect_exchanges(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn connect_queues(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 /// Match Python's MOTH `deriveSource`: use an explicitly configured source,
@@ -1391,8 +1464,12 @@ mod tests {
     #[tokio::test]
     async fn test_flow_filter() {
         let mut config = Config::default();
-        config.masks.push(crate::filter::Filter::new(".*accept.*", true, std::path::PathBuf::from("."), false).unwrap());
-        config.masks.push(crate::filter::Filter::new(".*reject.*", false, std::path::PathBuf::from("."), false).unwrap());
+        config
+            .masks
+            .push(crate::filter::Filter::new(".*accept.*", true, std::path::PathBuf::from("."), false).unwrap());
+        config
+            .masks
+            .push(crate::filter::Filter::new(".*reject.*", false, std::path::PathBuf::from("."), false).unwrap());
         config.accept_unmatched = false;
 
         let flow = BaseFlow::new(config).unwrap();
@@ -1413,24 +1490,18 @@ mod tests {
         let mut config = Config::default();
         config.directory = PathBuf::from("/tmp/sr3rs-mirror-off/${SOURCE}");
         config.mirror = false;
-        config
-            .options
-            .insert("sourceFromExchange".to_string(), "on".to_string());
+        config.options.insert("sourceFromExchange".to_string(), "on".to_string());
 
         let flow = BaseFlow::new(config).unwrap();
         let mut msg = Message::new("http://host/", "deep/source/tree/file.txt");
-        msg.fields
-            .insert("exchange".to_string(), "xs_tsource_lala".to_string());
+        msg.fields.insert("exchange".to_string(), "xs_tsource_lala".to_string());
         let mut wl = Worklist::new();
         wl.incoming.push(msg);
 
         flow.filter(&mut wl).await.unwrap();
 
         assert_eq!(wl.incoming.len(), 1);
-        assert_eq!(
-            wl.incoming[0].fields.get("source").map(String::as_str),
-            Some("tsource")
-        );
+        assert_eq!(wl.incoming[0].fields.get("source").map(String::as_str), Some("tsource"));
         assert_eq!(
             wl.incoming[0].delete_on_post.get("new_dir").map(String::as_str),
             Some("/tmp/sr3rs-mirror-off/tsource")
@@ -1445,10 +1516,9 @@ mod tests {
     async fn test_mask_capture_groups_expand_with_sundew_compatibility() {
         let mut config = Config::default();
         config.accept_unmatched = false;
-        config.options.insert(
-            "sundew_compat_regex_first_match_is_zero".to_string(),
-            "on".to_string(),
-        );
+        config
+            .options
+            .insert("sundew_compat_regex_first_match_is_zero".to_string(), "on".to_string());
         config.masks.push(
             crate::filter::Filter::new(
                 r".*/WXO-DD/meteocode/(atl|ont|pnr|pyr|que)/.*/TRANSMIT\.FP([A-Z][A-Z]).*([0-2][0-9][0-6][0-9]Z).*",
@@ -1485,9 +1555,9 @@ mod tests {
     #[tokio::test]
     async fn test_filter_matches_url_not_bare_rel_path() {
         let mut config = Config::default();
-        config.masks.push(
-            crate::filter::Filter::new("^sub/", true, std::path::PathBuf::from("."), false).unwrap(),
-        );
+        config
+            .masks
+            .push(crate::filter::Filter::new("^sub/", true, std::path::PathBuf::from("."), false).unwrap());
         config.accept_unmatched = false;
 
         let flow = BaseFlow::new(config).unwrap();
@@ -1506,15 +1576,9 @@ mod tests {
 
         // The same mask still accepts when it is the URL that matches.
         let mut config = Config::default();
-        config.masks.push(
-            crate::filter::Filter::new(
-                "^https://host/dir/sub/",
-                true,
-                std::path::PathBuf::from("."),
-                false,
-            )
-            .unwrap(),
-        );
+        config
+            .masks
+            .push(crate::filter::Filter::new("^https://host/dir/sub/", true, std::path::PathBuf::from("."), false).unwrap());
         config.accept_unmatched = false;
 
         let flow = BaseFlow::new(config).unwrap();
@@ -1534,9 +1598,9 @@ mod tests {
     async fn test_filter_rejects_message_without_base_url() {
         let mut config = Config::default();
         // Even an accepting-everything mask must not let it through.
-        config.masks.push(
-            crate::filter::Filter::new(".*", true, std::path::PathBuf::from("."), false).unwrap(),
-        );
+        config
+            .masks
+            .push(crate::filter::Filter::new(".*", true, std::path::PathBuf::from("."), false).unwrap());
         config.accept_unmatched = true;
 
         let flow = BaseFlow::new(config).unwrap();
@@ -1544,10 +1608,7 @@ mod tests {
         wl.incoming.push(Message::new("", "sub/file.txt"));
         flow.filter(&mut wl).await.unwrap();
 
-        assert!(
-            wl.incoming.is_empty(),
-            "a message with no base_url must not be accepted"
-        );
+        assert!(wl.incoming.is_empty(), "a message with no base_url must not be accepted");
         assert_eq!(flow.metrics().lock().await.flow.msg_count_rejected, 1);
     }
 
@@ -1561,9 +1622,9 @@ mod tests {
     async fn test_filter_rejects_message_without_rel_path() {
         let mut config = Config::default();
         // Even an accepting-everything mask must not let it through.
-        config.masks.push(
-            crate::filter::Filter::new(".*", true, std::path::PathBuf::from("."), false).unwrap(),
-        );
+        config
+            .masks
+            .push(crate::filter::Filter::new(".*", true, std::path::PathBuf::from("."), false).unwrap());
         config.accept_unmatched = true;
 
         let flow = BaseFlow::new(config).unwrap();
@@ -1571,10 +1632,7 @@ mod tests {
         wl.incoming.push(Message::new("https://host/dir", ""));
         flow.filter(&mut wl).await.unwrap();
 
-        assert!(
-            wl.incoming.is_empty(),
-            "a message with no rel_path must not be accepted"
-        );
+        assert!(wl.incoming.is_empty(), "a message with no rel_path must not be accepted");
         assert_eq!(flow.metrics().lock().await.flow.msg_count_rejected, 1);
     }
 
@@ -1608,12 +1666,9 @@ mod tests {
         let mut config = Config::default();
         // Anchored on both ends so the test is about joining, not about the
         // `is_match` vs Python's `re.match` anchoring divergence.
-        config.masks.push(crate::filter::Filter::new(
-            "^https://host/dir/file\\.txt$",
-            true,
-            std::path::PathBuf::from("."),
-            false,
-        ).unwrap());
+        config.masks.push(
+            crate::filter::Filter::new("^https://host/dir/file\\.txt$", true, std::path::PathBuf::from("."), false).unwrap(),
+        );
         config.accept_unmatched = false;
 
         let flow = BaseFlow::new(config).unwrap();
@@ -1650,44 +1705,64 @@ mod tests {
             "https://host/dir/ + /file.txt must collapse to https://host/dir/file.txt"
         );
     }
- 
-    #[test] 
+
+    #[test]
     fn test_message_adjust_post() {
-       let mut m = crate::message::Message::new("file:/home/peter/bugs/samples/data", "20200105/WXO-DD/meteocode/atl/csv/2020-01-05T03-00-01Z_FPHX14_r10zf_CC.csv");
-       m.delete_on_post.insert("new_dir".to_string(), "/home/peter/Sarracenia/bugs/samples/data/20200105/WXO-DD/meteocode/atl/csv".to_string() );
-       m.delete_on_post.insert("new_file".to_string(), "2020-01-05T03-00-01Z_FPHX14_r10zf_CC.csv".to_string() );
+        let mut m = crate::message::Message::new(
+            "file:/home/peter/bugs/samples/data",
+            "20200105/WXO-DD/meteocode/atl/csv/2020-01-05T03-00-01Z_FPHX14_r10zf_CC.csv",
+        );
+        m.delete_on_post.insert(
+            "new_dir".to_string(),
+            "/home/peter/Sarracenia/bugs/samples/data/20200105/WXO-DD/meteocode/atl/csv".to_string(),
+        );
+        m.delete_on_post
+            .insert("new_file".to_string(), "2020-01-05T03-00-01Z_FPHX14_r10zf_CC.csv".to_string());
 
-       let config = Config::default();
-       let mut publ = crate::config::publisher::Publisher::new(
-           None, 
-           vec!["xsarra".to_string()], 
-           vec!["v03.post".to_string()], 
-           "v03".to_string()
-       );
-       publ.base_url = Some("http://localhost:8090".to_string());
-       publ.base_dir = Some(PathBuf::from("/home/peter/Sarracenia/bugs/samples/data"));
+        let config = Config::default();
+        let mut publ = crate::config::publisher::Publisher::new(
+            None,
+            vec!["xsarra".to_string()],
+            vec!["v03.post".to_string()],
+            "v03".to_string(),
+        );
+        publ.base_url = Some("http://localhost:8090".to_string());
+        publ.base_dir = Some(PathBuf::from("/home/peter/Sarracenia/bugs/samples/data"));
 
-       let flow = BaseFlow::new(config).unwrap();
+        let flow = BaseFlow::new(config).unwrap();
 
-       flow.message_adjust_post(&mut m, &publ);
-       
-       assert_eq!(m.base_url, "http://localhost:8090" );
-       assert_eq!(m.rel_path, "20200105/WXO-DD/meteocode/atl/csv/2020-01-05T03-00-01Z_FPHX14_r10zf_CC.csv" );
+        flow.message_adjust_post(&mut m, &publ);
+
+        assert_eq!(m.base_url, "http://localhost:8090");
+        assert_eq!(
+            m.rel_path,
+            "20200105/WXO-DD/meteocode/atl/csv/2020-01-05T03-00-01Z_FPHX14_r10zf_CC.csv"
+        );
     }
 
-    #[test] 
+    #[test]
     fn test_message_adjust_filter() {
-       let mut m = crate::message::Message::new("file:/", "home/peter/sarra_devdocroot/downloaded_by_sub_amqp/20200105/WXO-DD/bulletins/alphanumeric/20200105/SX/KWAL/03/SXCN40_KWAL_050300___47957" );
-       m.delete_on_post.insert("_mirror".to_string(), "true".to_string() );
-       m.delete_on_post.insert("_dest_dir".to_string(), "/home/peter/sarra_devdocroot/downloaded_by_sub_amqp/20200105/WXO-DD/bulletins/alphanumeric/20200105/SX/KWAL/03/".to_string() );
-       
-       let config = Config::default();
+        let mut m = crate::message::Message::new("file:/", "home/peter/sarra_devdocroot/downloaded_by_sub_amqp/20200105/WXO-DD/bulletins/alphanumeric/20200105/SX/KWAL/03/SXCN40_KWAL_050300___47957" );
+        m.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+        m.delete_on_post.insert(
+            "_dest_dir".to_string(),
+            "/home/peter/sarra_devdocroot/downloaded_by_sub_amqp/20200105/WXO-DD/bulletins/alphanumeric/20200105/SX/KWAL/03/"
+                .to_string(),
+        );
 
-       let flow = BaseFlow::new(config).unwrap();
-       flow.message_adjust_filter(&mut m);
+        let config = Config::default();
 
-       assert_eq!(m.delete_on_post.get("new_dir").unwrap().to_string(), "/home/peter/sarra_devdocroot/downloaded_by_sub_amqp/20200105/WXO-DD/bulletins/alphanumeric/20200105/SX/KWAL/03" );
-       assert_eq!(m.delete_on_post.get("new_file").unwrap().to_string(), "SXCN40_KWAL_050300___47957".to_string() );
+        let flow = BaseFlow::new(config).unwrap();
+        flow.message_adjust_filter(&mut m);
+
+        assert_eq!(
+            m.delete_on_post.get("new_dir").unwrap().to_string(),
+            "/home/peter/sarra_devdocroot/downloaded_by_sub_amqp/20200105/WXO-DD/bulletins/alphanumeric/20200105/SX/KWAL/03"
+        );
+        assert_eq!(
+            m.delete_on_post.get("new_file").unwrap().to_string(),
+            "SXCN40_KWAL_050300___47957".to_string()
+        );
     }
 
     #[test]
@@ -1770,7 +1845,8 @@ mod tests {
         let mut wl = Worklist::new();
         let mut msg = Message::new("file:/", "inline.txt");
         msg.fields.insert("content".to_string(), "hello inline world".to_string());
-        msg.delete_on_post.insert("new_dir".to_string(), dir.path().to_string_lossy().to_string());
+        msg.delete_on_post
+            .insert("new_dir".to_string(), dir.path().to_string_lossy().to_string());
         msg.delete_on_post.insert("new_file".to_string(), "inline.txt".to_string());
 
         wl.incoming.push(msg);
@@ -1798,12 +1874,15 @@ mod tests {
         config.download = true;
         config.do_download = Some("smc_download_cp".to_string());
         config.flow_callbacks.push("smc_download_cp".to_string());
-        config.options.insert("download_cp_command".to_string(), "cp --preserve=timestamps".to_string());
+        config
+            .options
+            .insert("download_cp_command".to_string(), "cp --preserve=timestamps".to_string());
 
         let flow = BaseFlow::new(config).unwrap();
         let mut wl = Worklist::new();
         let mut msg = Message::new(&format!("sftp://peter@localhost/{}", src_dir.display()), "test.txt");
-        msg.delete_on_post.insert("new_dir".to_string(), dst_dir.to_string_lossy().to_string());
+        msg.delete_on_post
+            .insert("new_dir".to_string(), dst_dir.to_string_lossy().to_string());
         msg.delete_on_post.insert("new_file".to_string(), "test.txt".to_string());
 
         wl.incoming.push(msg);
@@ -1833,8 +1912,12 @@ mod tests {
         let mut wl = Worklist::new();
         let mut msg_remove = Message::new("file:/", "to_remove.txt");
         msg_remove.file_operation.insert("remove".to_string(), "".to_string());
-        msg_remove.delete_on_post.insert("new_dir".to_string(), dir.path().to_string_lossy().to_string());
-        msg_remove.delete_on_post.insert("new_file".to_string(), "to_remove.txt".to_string());
+        msg_remove
+            .delete_on_post
+            .insert("new_dir".to_string(), dir.path().to_string_lossy().to_string());
+        msg_remove
+            .delete_on_post
+            .insert("new_file".to_string(), "to_remove.txt".to_string());
         wl.incoming.push(msg_remove);
 
         flow.work(&mut wl).await.unwrap();
@@ -1848,8 +1931,12 @@ mod tests {
         let mut wl_rename = Worklist::new();
         let mut msg_rename = Message::new("file:/", "renamed.txt");
         msg_rename.file_operation.insert("rename".to_string(), "old.txt".to_string());
-        msg_rename.delete_on_post.insert("new_dir".to_string(), dir.path().to_string_lossy().to_string());
-        msg_rename.delete_on_post.insert("new_file".to_string(), "renamed.txt".to_string());
+        msg_rename
+            .delete_on_post
+            .insert("new_dir".to_string(), dir.path().to_string_lossy().to_string());
+        msg_rename
+            .delete_on_post
+            .insert("new_file".to_string(), "renamed.txt".to_string());
         wl_rename.incoming.push(msg_rename);
 
         flow.work(&mut wl_rename).await.unwrap();
@@ -1860,4 +1947,3 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&renamed_file).unwrap(), "rename me");
     }
 }
-  

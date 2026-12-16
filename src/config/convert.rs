@@ -210,14 +210,8 @@ fn convert_to_v3(k: &str) -> Option<Conversion> {
         ]),
         "plugin" => Map(&[
             ("msg_fdelay", &["callback", "filter.fdelay"]),
-            (
-                "msg_pclean_f90",
-                &["callback", "filter.pclean_f90.PClean_F90"],
-            ),
-            (
-                "msg_pclean_f92",
-                &["callback", "filter.pclean_f92.PClean_F92"],
-            ),
+            ("msg_pclean_f90", &["callback", "filter.pclean_f90.PClean_F90"]),
+            ("msg_pclean_f92", &["callback", "filter.pclean_f92.PClean_F92"]),
             ("accel_wget", CONTINUE),
             ("accel_scp", CONTINUE),
             ("accel_cp", CONTINUE),
@@ -241,10 +235,7 @@ fn convert_to_v3(k: &str) -> Option<Conversion> {
         "on_message" => Map(&[
             ("msg_by_source", CONTINUE),
             ("msg_by_user", CONTINUE),
-            (
-                "msg_delete",
-                &["callback", "filter.deleteflowfiles.DeleteFlowFiles"],
-            ),
+            ("msg_delete", &["callback", "filter.deleteflowfiles.DeleteFlowFiles"]),
             ("msg_download", CONTINUE),
             ("msg_dump", CONTINUE),
             ("msg_log", &["logEvents", "+after_accept"]),
@@ -253,50 +244,20 @@ fn convert_to_v3(k: &str) -> Option<Conversion> {
             ("msg_total", CONTINUE),
             ("msg_replace_new_dir", &["callback", "accept.pathreplace"]),
             ("msg_skip_old", &["callback", "accept.skipold.SkipOld"]),
-            (
-                "msg_test_retry",
-                &["callback", "accept.testretry.TestRetry"],
-            ),
-            (
-                "msg_to_clusters",
-                &["callback", "accept.toclusters.ToClusters"],
-            ),
+            ("msg_test_retry", &["callback", "accept.testretry.TestRetry"]),
+            ("msg_to_clusters", &["callback", "accept.toclusters.ToClusters"]),
             ("msg_save", &["callback", "accept.save"]),
-            (
-                "msg_2localfile",
-                &["callback", "accept.tolocalfile.ToLocalFile"],
-            ),
-            (
-                "msg_rename_whatfn",
-                &["callback", "accept.renamewhatfn.RenameWhatFn"],
-            ),
-            (
-                "msg_rename_dmf",
-                &["callback", "accept.renamedmf.RenameDMF"],
-            ),
+            ("msg_2localfile", &["callback", "accept.tolocalfile.ToLocalFile"]),
+            ("msg_rename_whatfn", &["callback", "accept.renamewhatfn.RenameWhatFn"]),
+            ("msg_rename_dmf", &["callback", "accept.renamedmf.RenameDMF"]),
             ("msg_hour_tree", &["callback", "accept.hourtree.HourTree"]),
             ("msg_renamer", &["callback", "accept.renamer.Renamer"]),
-            (
-                "msg_http_to_https",
-                &["callback", "accept.httptohttps.HttpToHttps"],
-            ),
+            ("msg_http_to_https", &["callback", "accept.httptohttps.HttpToHttps"]),
             ("msg_speedo", &["callback", "accept.speedo.Speedo"]),
-            (
-                "msg_WMO_type_suffix",
-                &["callback", "accept.wmotypesuffix.WmoTypeSuffix"],
-            ),
-            (
-                "msg_sundew_pxroute",
-                &["callback", "accept.sundewpxroute.SundewPxRoute"],
-            ),
-            (
-                "msg_rename4jicc",
-                &["flow_callback", "accept.rename4jicc.Rename4Jicc"],
-            ),
-            (
-                "msg_delay",
-                &["callback", "accept.messagedelay.MessageDelay"],
-            ),
+            ("msg_WMO_type_suffix", &["callback", "accept.wmotypesuffix.WmoTypeSuffix"]),
+            ("msg_sundew_pxroute", &["callback", "accept.sundewpxroute.SundewPxRoute"]),
+            ("msg_rename4jicc", &["flow_callback", "accept.rename4jicc.Rename4Jicc"]),
+            ("msg_delay", &["callback", "accept.messagedelay.MessageDelay"]),
             (
                 "msg_download_baseurl",
                 &["callback", "accept.downloadbaseurl.DownloadBaseUrl"],
@@ -316,15 +277,9 @@ fn convert_to_v3(k: &str) -> Option<Conversion> {
             ("post_log", &["logEvents", "+after_work"]),
             ("post_total", CONTINUE),
             ("wmo2msc", &["callback", "filter.wmo2msc.Wmo2Msc"]),
-            (
-                "post_hour_tree",
-                &["callback", "accept.posthourtree.PostHourTree"],
-            ),
+            ("post_hour_tree", &["callback", "accept.posthourtree.PostHourTree"]),
             ("post_long_flow", &["callback", "accept.longflow.LongFLow"]),
-            (
-                "post_override",
-                &["callback", "accept.postoverride.PostOverride"],
-            ),
+            ("post_override", &["callback", "accept.postoverride.PostOverride"]),
             ("post_rate_limit", CONTINUE),
             ("to", CONTINUE),
         ]),
@@ -431,13 +386,8 @@ pub fn convert_text(cfg: &str, raw_input: &str) -> String {
         }
     }
 
-    if !inflight_seen
-        && post_broker_seen
-        && (component == "sarra" || component == "sender" || component == "subscribe")
-    {
-        out.push_str(
-            " \n#\n#sr3 inflight defaults to None, v2 defaulted to .tmp when post_broker set.\n",
-        );
+    if !inflight_seen && post_broker_seen && (component == "sarra" || component == "sender" || component == "subscribe") {
+        out.push_str(" \n#\n#sr3 inflight defaults to None, v2 defaulted to .tmp when post_broker set.\n");
         out.push_str("inflight .tmp\n");
     }
 
@@ -495,10 +445,7 @@ pub fn convert_text(cfg: &str, raw_input: &str) -> String {
         } else if k == "directory" && component == "poll" {
             k = "path".to_string();
         } else if k == "identity" || k == "integrity" {
-            let valid = toks
-                .get(1)
-                .and_then(|v| v.chars().next())
-                .and_then(sum_algo_v2tov3);
+            let valid = toks.get(1).and_then(|v| v.chars().next()).and_then(sum_algo_v2tov3);
             match valid {
                 None => {
                     log::error!("unknown checksum spec: {:?}", toks);
@@ -560,10 +507,7 @@ pub fn convert_text(cfg: &str, raw_input: &str) -> String {
                         // here (and crash). Treat it as an unknown value.
                         let v = toks[1].replacen(".py", "", 1);
                         log::warn!("unknown {} {}, manual conversion required.", k, v);
-                        out.push_str(&format!(
-                            "# PROBLEM: unknown {} {}, manual conversion required.\n",
-                            k, v
-                        ));
+                        out.push_str(&format!("# PROBLEM: unknown {} {}, manual conversion required.\n", k, v));
                     } else {
                         if arr.contains(&"continue") {
                             log::info!("obsolete v2: {}", k);
@@ -584,19 +528,13 @@ pub fn convert_text(cfg: &str, raw_input: &str) -> String {
                             toks = arr.iter().map(|s| s.to_string()).collect();
                         } else {
                             log::warn!("unknown {} {}, manual conversion required.", k, v);
-                            out.push_str(&format!(
-                                "# PROBLEM: unknown {} {}, manual conversion required.\n",
-                                k, v
-                            ));
+                            out.push_str(&format!("# PROBLEM: unknown {} {}, manual conversion required.\n", k, v));
                         }
                     } else {
                         // Python would index the dict with integer 0 here and
                         // crash. Nothing to write.
                         log::warn!("{} requires a value, manual conversion required.", k);
-                        out.push_str(&format!(
-                            "# PROBLEM: unknown {}, manual conversion required.\n",
-                            k
-                        ));
+                        out.push_str(&format!("# PROBLEM: unknown {}, manual conversion required.\n", k));
                     }
                 }
             }
@@ -673,15 +611,9 @@ pub fn convert_one(cfg: &str, overwrite: bool) -> Result<bool> {
     let (v2_path, v3_path) = if base_v2.join(cfg).exists() {
         (base_v2.join(cfg), base_v3.join(cfg))
     } else if base_v2.join(format!("{}.conf", cfg)).exists() {
-        (
-            base_v2.join(format!("{}.conf", cfg)),
-            base_v3.join(format!("{}.conf", cfg)),
-        )
+        (base_v2.join(format!("{}.conf", cfg)), base_v3.join(format!("{}.conf", cfg)))
     } else if base_v2.join(format!("{}.inc", cfg)).exists() {
-        (
-            base_v2.join(format!("{}.inc", cfg)),
-            base_v3.join(format!("{}.inc", cfg)),
-        )
+        (base_v2.join(format!("{}.inc", cfg)), base_v3.join(format!("{}.inc", cfg)))
     } else {
         log::error!("Invalid config {}", cfg);
         return Ok(false);
@@ -689,23 +621,17 @@ pub fn convert_one(cfg: &str, overwrite: bool) -> Result<bool> {
 
     let dest_dir = base_v3.join(component);
     if !dest_dir.is_dir() {
-        fs::create_dir_all(&dest_dir)
-            .with_context(|| format!("creating {}", dest_dir.display()))?;
+        fs::create_dir_all(&dest_dir).with_context(|| format!("creating {}", dest_dir.display()))?;
     }
 
     if overwrite {
         log::warn!("Wololo!");
     } else if v3_path.exists() {
-        log::error!(
-            "{}/{} already exists in v3. To overwrite, use --wololo",
-            component,
-            cfg
-        );
+        log::error!("{}/{} already exists in v3. To overwrite, use --wololo", component, cfg);
         return Ok(false);
     }
 
-    let input =
-        fs::read_to_string(&v2_path).with_context(|| format!("reading {}", v2_path.display()))?;
+    let input = fs::read_to_string(&v2_path).with_context(|| format!("reading {}", v2_path.display()))?;
     let output = convert_text(cfg, &input);
     fs::write(&v3_path, output).with_context(|| format!("writing {}", v3_path.display()))?;
 
@@ -723,10 +649,7 @@ pub fn convert_all(configs: &[String], overwrite: bool, danger_count: usize) -> 
 
     if overwrite && configs.len() > 1 && configs.len() != danger_count {
         println!(" will not overwrite multiple configurations unless really sure");
-        println!(
-            " If you are really sure, use --dangerWillRobinson={}",
-            configs.len()
-        );
+        println!(" If you are really sure, use --dangerWillRobinson={}", configs.len());
         return Ok(());
     }
 

@@ -3,19 +3,19 @@
 // Copyright (C) Peter Silva, 2026
 //
 
+pub mod gather_file;
 pub mod log;
-pub mod sample;
-pub mod pywrapper;
-pub mod retry;
 pub mod mdelaylatest;
 pub mod nodupe;
-pub mod gather_file;
-pub mod scheduled;
 pub mod poll;
+pub mod pywrapper;
+pub mod retry;
+pub mod sample;
+pub mod scheduled;
 pub mod smc_download_cp;
 
-use crate::message::Message;
 use crate::flow::Worklist;
+use crate::message::Message;
 use crate::Config;
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -35,7 +35,7 @@ use tokio::sync::Mutex;
 pub fn get_plugin(name: &str, config: &Config) -> anyhow::Result<Arc<Mutex<dyn FlowCB>>> {
     let name_lower = name.to_lowercase();
     let short_name = name_lower.split('.').last().unwrap_or(&name_lower);
-    
+
     match short_name {
         "log" => Ok(Arc::new(Mutex::new(log::LogPlugin::new(config)))),
         "sample" => Ok(Arc::new(Mutex::new(sample::SamplePlugin::new("sample", "reject_me")))),
@@ -49,10 +49,7 @@ pub fn get_plugin(name: &str, config: &Config) -> anyhow::Result<Arc<Mutex<dyn F
         "scheduled" => Ok(Arc::new(Mutex::new(scheduled::ScheduledPlugin::new(config)))),
         "poll" => Ok(Arc::new(Mutex::new(poll::PollPlugin::new(config)))),
         "smc_download_cp" | "download_cp" => Ok(Arc::new(Mutex::new(smc_download_cp::SmcDownloadCpPlugin::new(config)))),
-        _ => {
-            pywrapper::PyWrapperPlugin::new(name, config)
-                .map(|plugin| Arc::new(Mutex::new(plugin)) as Arc<Mutex<dyn FlowCB>>)
-        }
+        _ => pywrapper::PyWrapperPlugin::new(name, config).map(|plugin| Arc::new(Mutex::new(plugin)) as Arc<Mutex<dyn FlowCB>>),
     }
 }
 
@@ -246,8 +243,7 @@ pub trait FlowCB: Send + Sync {
     }
 
     /// Called when a stop has been requested, allowing for graceful wrap-up.
-    async fn please_stop(&mut self) {
-    }
+    async fn please_stop(&mut self) {}
 
     /// Called during the gather phase.
     async fn gather(&mut self, _worklist: &mut Worklist) -> anyhow::Result<()> {

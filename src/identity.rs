@@ -1,10 +1,10 @@
-use std::io::{self, Read};
 use std::fs::File;
+use std::io::{self, Read};
 
-pub mod md5;
-pub mod sha512;
-pub mod random;
 pub mod arbitrary;
+pub mod md5;
+pub mod random;
+pub mod sha512;
 
 pub trait Identity: Send + Sync {
     fn registered_as(&self) -> &'static str;
@@ -27,7 +27,6 @@ pub trait Identity: Send + Sync {
         Ok(())
     }
 }
-
 
 pub fn factory(method: &str) -> Option<Box<dyn Identity>> {
     match method.to_lowercase().as_str() {
@@ -67,10 +66,10 @@ mod tests {
     fn test_update_file() {
         let mut file = NamedTempFile::new().unwrap();
         write!(file, "randomstring").unwrap();
-        
+
         let mut identity = factory("sha512").unwrap();
         let result = identity.update_file(file.path().to_str().unwrap());
-        
+
         assert!(result.is_ok());
     }
 
@@ -78,7 +77,7 @@ mod tests {
     fn test_property_value() {
         let mut file = NamedTempFile::new().unwrap();
         write!(file, "randomstring").unwrap();
-        
+
         let mut identity = factory("sha512").unwrap();
         identity.update_file(file.path().to_str().unwrap()).unwrap();
 

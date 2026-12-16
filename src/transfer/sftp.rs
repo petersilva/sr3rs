@@ -7,16 +7,16 @@ use crate::message::Message;
 use crate::transfer::Transfer;
 use crate::Config;
 use async_trait::async_trait;
-use std::path::Path;
-use std::net::TcpStream;
+use lazy_static::lazy_static;
 use ssh2::Session;
-use ssh2_config_rs::SshConfig;
 use ssh2_config_rs::ParseRule;
+use ssh2_config_rs::SshConfig;
+use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::collections::HashMap;
-use lazy_static::lazy_static;
 
 struct CachedSftpSession {
     _session: Session,
@@ -33,9 +33,7 @@ pub struct SftpTransfer {
 
 impl SftpTransfer {
     pub fn new(config: &Config) -> Self {
-        Self {
-            config: config.clone(),
-        }
+        Self { config: config.clone() }
     }
 
     fn get_sftp(&self, base_url: &str) -> anyhow::Result<()> {
@@ -53,7 +51,10 @@ impl SftpTransfer {
 
     fn connect_to(&self, url_str: &str) -> anyhow::Result<Session> {
         let url = url::Url::parse(url_str)?;
-        let mut host = url.host_str().ok_or_else(|| anyhow::anyhow!("No host in URL: {}", url_str))?.to_string();
+        let mut host = url
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!("No host in URL: {}", url_str))?
+            .to_string();
         let mut port = url.port().unwrap_or(22);
         let mut user = url.username().to_string();
         let password = url.password();
@@ -64,7 +65,7 @@ impl SftpTransfer {
 
         if let Ok(ssh_config) = SshConfig::parse_default_file(ParseRule::ALLOW_UNKNOWN_FIELDS) {
             let params = ssh_config.query(&host);
-            
+
             if let Some(hostname) = params.host_name {
                 host = hostname;
             }
@@ -81,10 +82,10 @@ impl SftpTransfer {
                 // but SshConfig might return a single PathBuf, or a Vec<PathBuf> depending on library version.
                 // Assuming `ids` is a `Vec<String>` or similar based on docs. If it's a Vec<PathBuf> or Option<Vec<String>>
                 // Let's handle it safely by parsing whatever it gives us as strings.
-                
+
                 // Let's assume ssh2-config-rs returns `Option<Vec<String>>` or `Option<String>`
                 // We'll map whatever it is into our identity_files vec.
-                
+
                 // Actually ssh2_config_rs returns a `Option<Vec<String>>` for identity_file.
                 for id in ids {
                     identity_files.push(id.to_string_lossy().to_string());
@@ -111,7 +112,7 @@ impl SftpTransfer {
             // Try agent first
             if sess.userauth_agent(&final_user).is_err() {
                 let mut authenticated = false;
-                
+
                 // Try identities from ssh config
                 for id_file in identity_files {
                     let path = if id_file.starts_with("~/") {
@@ -119,7 +120,7 @@ impl SftpTransfer {
                     } else {
                         PathBuf::from(id_file)
                     };
-                    
+
                     if path.exists() {
                         if sess.userauth_pubkey_file(&final_user, None, &path, None).is_ok() {
                             authenticated = true;
@@ -127,14 +128,14 @@ impl SftpTransfer {
                         }
                     }
                 }
-                
+
                 // If not authenticated, try standard default keys
                 if !authenticated {
                     let ssh_dir = home_dir.join(".ssh");
                     let ed25519 = ssh_dir.join("id_ed25519");
                     let rsa = ssh_dir.join("id_rsa");
                     let dsa = ssh_dir.join("id_dsa");
-                    
+
                     if ed25519.exists() && sess.userauth_pubkey_file(&final_user, None, &ed25519, None).is_ok() {
                         // success
                     } else if rsa.exists() && sess.userauth_pubkey_file(&final_user, None, &rsa, None).is_ok() {
@@ -160,10 +161,13 @@ impl SftpTransfer {
         tokio::task::spawn_blocking(move || {
             self_clone.get_sftp(&url)?;
             let cache = SFTP_CACHE.lock().unwrap();
-            let cached = cache.get(&url).ok_or_else(|| anyhow::anyhow!("SFTP cache missing for {}", url))?;
+            let cached = cache
+                .get(&url)
+                .ok_or_else(|| anyhow::anyhow!("SFTP cache missing for {}", url))?;
             let entries = cached.sftp.readdir(&path)?;
             Ok(entries)
-        }).await?
+        })
+        .await?
     }
 
     pub async fn readlink(&self, url_str: &str, path: &Path) -> anyhow::Result<PathBuf> {
@@ -188,12 +192,14 @@ impl Transfer for SftpTransfer {
         let rel_path = msg.rel_path.clone();
         let local_path = local_file.to_path_buf();
         let base_url = msg.base_url.clone();
-        
+
         let self_clone = Self::new(&self.config);
         tokio::task::spawn_blocking(move || {
             self_clone.get_sftp(&base_url)?;
             let cache = SFTP_CACHE.lock().unwrap();
-            let cached = cache.get(&base_url).ok_or_else(|| anyhow::anyhow!("SFTP cache missing for {}", base_url))?;
+            let cached = cache
+                .get(&base_url)
+                .ok_or_else(|| anyhow::anyhow!("SFTP cache missing for {}", base_url))?;
             let sftp = &cached.sftp;
 
             let remote_url = match url::Url::parse(&base_url) {
@@ -223,7 +229,7 @@ impl Transfer for SftpTransfer {
             };
 
             let mut remote_file = sftp.open(&full_remote_path)?;
-            
+
             // Ensure parent directory exists
             if let Some(parent) = local_path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -243,13 +249,14 @@ impl Transfer for SftpTransfer {
             }
 
             Ok(downloaded)
-        }).await?
+        })
+        .await?
     }
 
     async fn put(&self, msg: &Message, local_file: &Path, remote_file_name: &str) -> anyhow::Result<u64> {
         let local_path = local_file.to_path_buf();
         let remote_file_str = remote_file_name.to_string();
-        
+
         let target_url = if let Some(st) = &self.config.send_to {
             st.clone()
         } else {
@@ -260,9 +267,9 @@ impl Transfer for SftpTransfer {
         tokio::task::spawn_blocking(move || {
             let sess = self_clone.connect_to(&target_url)?;
             let sftp = sess.sftp()?;
-            
+
             let remote_p = Path::new(&remote_file_str);
-            
+
             // Basic mkdir -p equivalent for remote path
             if let Some(parent) = remote_p.parent() {
                 let mut current = std::path::PathBuf::new();
@@ -272,10 +279,10 @@ impl Transfer for SftpTransfer {
                     let _ = sftp.mkdir(&current, 0o775);
                 }
             }
-            
+
             let mut remote_f = sftp.create(remote_p)?;
             let mut local_f = std::fs::File::open(&local_path)?;
-            
+
             let mut buffer = [0; 16384];
             let mut uploaded = 0;
 
@@ -289,7 +296,8 @@ impl Transfer for SftpTransfer {
             }
 
             Ok(uploaded)
-        }).await?
+        })
+        .await?
     }
 
     async fn mkdir(&self, remote_dir: &str) -> anyhow::Result<()> {
@@ -304,18 +312,19 @@ impl Transfer for SftpTransfer {
         tokio::task::spawn_blocking(move || {
             let sess = self_clone.connect_to(&target_url)?;
             let sftp = sess.sftp()?;
-            
+
             let remote_p = Path::new(&remote_dir_str);
-            
+
             // Basic mkdir -p equivalent for remote path
             let mut current = std::path::PathBuf::new();
             for part in remote_p.components() {
                 current.push(part);
                 let _ = sftp.mkdir(&current, 0o775); // ignore error if it already exists
             }
-            
+
             Ok(())
-        }).await?
+        })
+        .await?
     }
 
     async fn remove(&self, remote_file: &str) -> anyhow::Result<()> {
@@ -333,7 +342,8 @@ impl Transfer for SftpTransfer {
             let remote_p = Path::new(&remote_file_str);
             let _ = sftp.unlink(remote_p).or_else(|_| sftp.rmdir(remote_p));
             Ok(())
-        }).await?
+        })
+        .await?
     }
 
     async fn rename(&self, old_file: &str, new_file: &str) -> anyhow::Result<()> {
@@ -361,7 +371,8 @@ impl Transfer for SftpTransfer {
             let _ = sftp.unlink(new_p); // remove existing destination if any
             sftp.rename(old_p, new_p, None)?;
             Ok(())
-        }).await?
+        })
+        .await?
     }
 
     async fn symlink(&self, target: &str, link_path: &str) -> anyhow::Result<()> {
@@ -388,7 +399,8 @@ impl Transfer for SftpTransfer {
             let _ = sftp.unlink(link_p);
             sftp.symlink(Path::new(&target_str), link_p)?;
             Ok(())
-        }).await?
+        })
+        .await?
     }
 
     async fn hardlink(&self, _target: &str, link_path: &str) -> anyhow::Result<()> {

@@ -3,8 +3,8 @@
 // Copyright (C) Peter Silva, 2026
 //
 
+use crate::flow::flowcb::{Decision, FlowCB};
 use crate::flow::Worklist;
-use crate::flow::flowcb::{FlowCB, Decision};
 use async_trait::async_trait;
 use std::collections::HashMap;
 
@@ -35,10 +35,14 @@ impl FlowCB for SamplePlugin {
 
     async fn after_accept(&self, wl: &mut Worklist) -> anyhow::Result<()> {
         let mut cursor = wl.incoming_cursor();
-        
+
         while let Some(msg) = cursor.next(wl) {
             if msg.rel_path.contains(&self.reject_pattern) {
-                crate::info!("SamplePlugin: rejecting {} because it contains '{}'", msg.rel_path, self.reject_pattern);
+                crate::info!(
+                    "SamplePlugin: rejecting {} because it contains '{}'",
+                    msg.rel_path,
+                    self.reject_pattern
+                );
                 cursor.step(wl, Decision::Reject);
             } else {
                 // Modify the message
@@ -46,18 +50,18 @@ impl FlowCB for SamplePlugin {
                 cursor.step(wl, Decision::Keep);
             }
         }
-        
+
         Ok(())
     }
 
     async fn after_work(&self, wl: &mut Worklist) -> anyhow::Result<()> {
         let mut cursor = wl.ok_cursor();
-        
+
         while let Some(msg) = cursor.next(wl) {
             crate::info!("SamplePlugin: processed successful transfer of {}", msg.rel_path);
             cursor.advance();
         }
-        
+
         Ok(())
     }
 

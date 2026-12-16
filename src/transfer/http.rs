@@ -7,9 +7,9 @@ use crate::message::Message;
 use crate::transfer::Transfer;
 use crate::utils::redact_url;
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use std::path::Path;
 use tokio::io::AsyncWriteExt;
-use futures_util::StreamExt;
 
 pub struct HttpTransfer {
     client: reqwest::Client,

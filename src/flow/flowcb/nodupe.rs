@@ -22,10 +22,13 @@ pub fn derive_key(msg: &Message) -> String {
 
     // 2nd priority: derive from file_operation if link/slink/hlink or non-remove directory
     if !msg.file_operation.is_empty() {
-        if let Some(link_target) = msg.file_operation.get("link")
+        if let Some(link_target) = msg
+            .file_operation
+            .get("link")
             .or_else(|| msg.file_operation.get("slink"))
-            .or_else(|| msg.file_operation.get("hlink")) {
-                return format!("link,{}", link_target);
+            .or_else(|| msg.file_operation.get("hlink"))
+        {
+            return format!("link,{}", link_target);
         } else if msg.file_operation.get("directory").is_some() {
             if !msg.file_operation.contains_key("remove") && !msg.file_operation.contains_key("delete") {
                 return msg.rel_path.clone();
@@ -72,7 +75,7 @@ pub fn derive_key(msg: &Message) -> String {
 mod tests {
     use super::*;
     use crate::message::Message;
-    use chrono::{Utc, TimeZone};
+    use chrono::{TimeZone, Utc};
 
     fn make_message() -> Message {
         let mut m = Message::new("https://NotARealURL", "ThisIsAPath/To/A/File.txt");
@@ -84,7 +87,7 @@ mod tests {
     #[test]
     fn test_derive_key() {
         let mut msg = make_message();
-        
+
         // Default: path,mtime
         assert_eq!(derive_key(&msg), "ThisIsAPath/To/A/File.txt,20180118151048");
 
@@ -103,7 +106,8 @@ mod tests {
         assert_eq!(derive_key(&msg), "ThisIsAPath/To/A/File.txt,20180118151048,28234");
 
         // nodupe_override key
-        msg.fields.insert("_nodupe_override_key".to_string(), "SomeKeyValue".to_string());
+        msg.fields
+            .insert("_nodupe_override_key".to_string(), "SomeKeyValue".to_string());
         assert_eq!(derive_key(&msg), "SomeKeyValue");
 
         // ... set the way the modifiers set it, in delete_on_post
@@ -119,11 +123,15 @@ mod tests {
         assert_eq!(derive_key(&msg2), "link,SomeLinkTarget");
 
         let mut msg_slink = make_message();
-        msg_slink.file_operation.insert("slink".to_string(), "SomeSlinkTarget".to_string());
+        msg_slink
+            .file_operation
+            .insert("slink".to_string(), "SomeSlinkTarget".to_string());
         assert_eq!(derive_key(&msg_slink), "link,SomeSlinkTarget");
 
         let mut msg_hlink = make_message();
-        msg_hlink.file_operation.insert("hlink".to_string(), "SomeHlinkTarget".to_string());
+        msg_hlink
+            .file_operation
+            .insert("hlink".to_string(), "SomeHlinkTarget".to_string());
         assert_eq!(derive_key(&msg_hlink), "link,SomeHlinkTarget");
 
         // fileOp link with identity set: file_operation priority MUST win
@@ -137,4 +145,3 @@ mod tests {
         assert_eq!(derive_key(&msg3), "ThisIsAPath/To/A/File.txt");
     }
 }
-

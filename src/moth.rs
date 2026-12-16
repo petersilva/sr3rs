@@ -3,10 +3,10 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use async_trait::async_trait;
 use crate::broker::Broker;
 use crate::message::Message;
 use anyhow::Result;
+use async_trait::async_trait;
 
 pub mod amqp091;
 pub mod amqp1;
@@ -27,7 +27,7 @@ pub trait Moth: Send + Sync {
 
     /// Subscribe to topics (for consumers)
     async fn subscribe(&mut self, topics: &[String], exchange: &str, queue_name: &str) -> Result<()>;
-    
+
     /// Start consuming messages
     async fn start_consume(&mut self) -> Result<()>;
 
@@ -36,13 +36,13 @@ pub trait Moth: Send + Sync {
 
     /// Try to get next message immediately from local prefetch buffer without waiting
     async fn consume_now(&mut self) -> Result<Option<Message>>;
-    
+
     /// Acknowledge a message
     async fn ack(&mut self, ack_id: &str) -> Result<()>;
 
     /// Negative-acknowledge a message (requeue)
     async fn nack(&mut self, ack_id: &str) -> Result<()>;
-    
+
     /// Publish a message
     async fn publish(&mut self, exchange: &str, topic: &str, msg: &Message, options: &serde_json::Value) -> Result<()>;
 
@@ -149,11 +149,7 @@ impl MothFactory {
     /// Purge persistent MQTT subscriber sessions for every configured
     /// instance of a queue. Other protocols manage queue cleanup through
     /// `delete_queue` and do not need this operation.
-    pub async fn purge_mqtt_sessions(
-        broker: &Broker,
-        queue_name: &str,
-        instances: u32,
-    ) -> Result<()> {
+    pub async fn purge_mqtt_sessions(broker: &Broker, queue_name: &str, instances: u32) -> Result<()> {
         if !matches!(broker.url.scheme(), "mqtt" | "mqtts") {
             return Ok(());
         }
