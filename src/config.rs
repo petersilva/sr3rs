@@ -77,6 +77,8 @@ pub struct Config {
     pub report_exchange: Option<String>,
     pub queue_name: String,
     pub prefetch: u32,
+    #[serde(default)]
+    pub queue_type: Option<String>,
     #[serde(default = "default_message_count_in_flight_receive_max")]
     pub message_count_in_flight_receive_max: u32,
     pub queue_declare: bool,
@@ -217,13 +219,14 @@ impl Default for Config {
             instance: None,
             report_exchange: None,
             queue_name: "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}".to_string(),
-            prefetch: 10,
+            prefetch: 25,
+            queue_type: None,
             message_count_in_flight_receive_max: default_message_count_in_flight_receive_max(),
             queue_declare: true,
             queue_bind: true,
             accel_threshold: 0,
             strip: None,
-            expire: None,
+            expire: Some(std::time::Duration::from_secs(7 * 60 * 60)),
             cluster: None,
             hostname: None,
             report: false,
@@ -322,6 +325,14 @@ impl Config {
     pub fn new() -> Self {
         let mut cfg = Self::default();
         let config_dir = paths::get_user_config_dir();
+        let credentials_path = config_dir.join("credentials.conf");
+        if let Err(e) = cfg.credentials.load(&credentials_path) {
+            log::warn!(
+                "Failed to load credentials from {}: {}",
+                credentials_path.display(),
+                e
+            );
+        }
         cfg.load_global_defaults_in(&config_dir);
         cfg
     }
@@ -560,7 +571,14 @@ impl Config {
             let k = parts[0];
             let v = if parts.len() > 1 {
                 let value_raw = line[k.len()..].trim();
-                let value_expanded = variable_expansion::expand_variables(value_raw, &vars);
+                // queueName is a template, not a value to resolve while parsing. Its
+                // `${BROKER_USER}`/`${COMPONENT}` placeholders are expanded per
+                // subscription once the broker and config identity are known.
+                let value_expanded = if k == "queueName" {
+                    value_raw.to_string()
+                } else {
+                    variable_expansion::expand_variables(value_raw, &vars)
+                };
                 Some(value_expanded)
             } else {
                 None
@@ -686,6 +704,12 @@ impl Config {
                 "queueName" => {
                     if let Some(ref val) = v {
                         self.queue_name = val.to_string();
+                    }
+                    Ok(())
+                }
+                "queueType" | "queue_type" => {
+                    if let Some(ref val) = v {
+                        self.queue_type = Some(val.to_string());
                     }
                     Ok(())
                 }
@@ -914,11 +938,23 @@ impl Config {
                         if self.post_broker.is_some() {
                             self.parse_publisher();
                         }
-                        self.post_broker = Some(Broker::parse(val).map_err(|e| ConfigError::ParseContext {
+                        let broker = Broker::parse(val).map_err(|e| ConfigError::ParseContext {
                             file: filename.to_string(),
                             line: line_no,
                             message: format!("post_broker error: {} (raw: {})", e, val),
-                        })?);
+                        })?;
+                        // Python only replaces post_broker when its credential lookup
+                        // succeeds. If credentials are already available and this URL
+                        // has no matching entry, keep the previously valid publisher.
+                        // With an empty DB, retain the Rust behavior of accepting
+                        // anonymous/uncredentialed broker URLs.
+                        let credential_missing = self.post_broker.is_some()
+                            && !self.credentials.credentials.is_empty()
+                            && broker.password.is_none()
+                            && self.credentials.get(&broker.url.to_string()).is_none();
+                        if !credential_missing {
+                            self.post_broker = Some(broker);
+                        }
                     }
                     Ok(())
                 }
@@ -1274,6 +1310,8 @@ impl Config {
                             });
                         }
                         sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
+                        sub.queue.prefetch = self.prefetch;
+                        sub.queue.queue_type = self.queue_type.clone();
                         sub.queue.message_count_in_flight_receive_max =
                             self.message_count_in_flight_receive_max;
                         sub.queue.declare = self.queue_declare;
@@ -1295,6 +1333,8 @@ impl Config {
                     topic,
                 );
                 new_sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
+                new_sub.queue.prefetch = self.prefetch;
+                new_sub.queue.queue_type = self.queue_type.clone();
                 new_sub.queue.message_count_in_flight_receive_max =
                     self.message_count_in_flight_receive_max;
                 new_sub.queue.declare = self.queue_declare;
@@ -1331,6 +1371,7 @@ impl Config {
             let mut publ = Publisher::new(Some(cred), exchanges, topic_prefix, format);
             publ.base_dir = self.post_base_dir.clone();
             publ.base_url = self.post_base_url.clone();
+            publ.message_debug_dump = self.message_debug_dump;
 
             if !self.publishers.contains(&publ) {
                 self.publishers.push(publ);
@@ -1532,6 +1573,15 @@ impl Config {
     }
 
     pub fn finalize(&mut self) -> Result<(), ConfigError> {
+        if let Some(directory) = self.directory.to_str() {
+            if directory == "~" || directory.starts_with("~/") {
+                if let Some(home) = std::env::var_os("HOME") {
+                    let suffix = directory.strip_prefix("~/").unwrap_or("");
+                    self.directory = PathBuf::from(home).join(suffix);
+                }
+            }
+        }
+
         if !(1..=u16::MAX as u32).contains(&self.message_count_in_flight_receive_max) {
             return Err(ConfigError::Parse(format!(
                 "messageCountInFlightReceiveMax must be between 1 and {}, got {}",

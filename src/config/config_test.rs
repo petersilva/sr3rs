@@ -815,6 +815,92 @@ fn test_subscription() {
 }
 
 #[test]
+fn test_broker_finalize() {
+    let mut config = Config::default();
+    config.component = "subscribe".to_string();
+    config.configname = Some("ex1".to_string());
+
+    let credential = Credential::parse("amqp://bunnypeer:passthepoi@localhost").unwrap();
+    let key = config.credentials.make_key(&credential.url);
+    config.credentials.credentials.insert(key, credential);
+
+    config
+        .parse_string("broker amqp://bunnypeer@localhost", "subscribe/ex1")
+        .unwrap();
+    config
+        .parse_string("post_broker amqp://bunnypeer@localhost", "subscribe/ex1")
+        .unwrap();
+
+    assert_eq!(config.broker.as_ref().unwrap().url.username(), "bunnypeer");
+    assert_eq!(config.broker.as_ref().unwrap().url.password(), None);
+    assert_eq!(config.exchange, "xpublic");
+    assert_eq!(config.post_exchange, None);
+    assert!(config.retry_ttl.is_zero());
+
+    config
+        .parse_string("directory ~/ex1", "subscribe/ex1")
+        .unwrap();
+    config.parse_string("no 1", "subscribe/ex1").unwrap();
+
+    assert!(config.subscriptions.is_empty());
+    assert_eq!(config.directory, PathBuf::from("~/ex1"));
+    assert_eq!(
+        config.queue_name,
+        "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}"
+    );
+
+    config.finalize().unwrap();
+
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    assert_eq!(config.directory, home.join("ex1"));
+    assert_eq!(config.post_exchange.as_deref(), Some("xs_bunnypeer"));
+    assert_eq!(
+        config.retry_ttl,
+        std::time::Duration::from_secs(7 * 60 * 60)
+    );
+    assert_eq!(
+        config.queue_name,
+        "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}"
+    );
+    assert_eq!(config.subscriptions.len(), 1);
+    assert_eq!(config.subscriptions[0].bindings.len(), 1);
+    assert!(config.subscriptions[0]
+        .queue
+        .name
+        .starts_with("q_bunnypeer.subscribe.ex1."));
+    assert_eq!(
+        config.subscriptions[0].bindings[0].exchange.as_deref(),
+        Some("xs_bunnypeer")
+    );
+    assert_eq!(
+        config.subscriptions[0]
+            .broker
+            .as_ref()
+            .unwrap()
+            .url
+            .password(),
+        Some("passthepoi")
+    );
+    assert_eq!(config.nodupe_ttl, std::time::Duration::ZERO);
+    assert_eq!(config.publishers.len(), 1);
+    assert!(config.flow_callbacks.iter().any(|callback| callback == "retry"));
+
+    // Rust computes these paths through helpers instead of storing them as Config fields.
+    let metrics = paths::get_metrics_filename(Some("test-host"), "subscribe", Some("ex1"), 1);
+    assert_eq!(
+        metrics.file_name().and_then(|name| name.to_str()),
+        Some("subscribe_ex1_01.json")
+    );
+    let pid = paths::get_pid_filename(Some("test-host"), "subscribe", Some("ex1"), 1);
+    assert_eq!(
+        pid.file_name().and_then(|name| name.to_str()),
+        Some("subscribe_ex1_01.pid")
+    );
+    // Retry queues are scoped to a flow run in Rust rather than exposed through a
+    // per-config `retry_path`; there is likewise no separate `novipFilename` field.
+}
+
+#[test]
 fn test_broker_replacement_resolves_pending_subscription() {
     let mut config = Config::default();
     config.apply_component_defaults("subscribe");
@@ -885,6 +971,117 @@ fn test_multi_publishers_inherit_flow_settings() {
         assert_eq!(publ.exchange, vec!["xsarra".to_string()]);
         assert_eq!(publ.topic_prefix, vec!["v03".to_string(), "post".to_string()]);
     }
+}
+
+#[test]
+fn test_multi() {
+    let mut config = Config::default();
+    config.component = "subscribe".to_string();
+    config.configname = Some("multi1".to_string());
+
+    for line in [
+        "amqp://sr3rstestsource:passthepoi@localhost",
+        "amqp://sr3rstestfeed:passthepoi@localhost",
+    ] {
+        let credential = Credential::parse(line).unwrap();
+        let key = config.credentials.make_key(&credential.url);
+        config.credentials.credentials.insert(key, credential);
+    }
+
+    for line in [
+        "broker amqps://dd.weather.gc.ca/",
+        "queueName q_${BROKER_USER}.${COMPONENT}.${CONFIG}",
+        "queueType quorum",
+        "topicPrefix v02.post",
+        "subtopic *.WXO-DD.bulletins.alphanumeric.#",
+        "broker amqps://hpfx.collab.science.gc.ca/",
+        "subtopic *.WXO-DD.bulletins.alphanumeric.#",
+        "directory /tmp/dual_amis/",
+        "post_broker amqp://sr3rstestsource@localhost",
+        "post_baseUrl http://localhost/",
+        "post_baseDir /tmp/dual_amis/",
+        "post_topicPrefix v02.post",
+        "post_format v02",
+        "post_broker amqp://sr3rstestsource@localhost",
+        "post_baseUrl http://localhost/",
+        "post_baseDir /tmp/dual_amis/",
+        "topicPrefix v03",
+        "post_format v03",
+        "post_broker amqp://sr3rstestfeed@fractal",
+        "post_baseUrl file:",
+        "post_baseDir /",
+        "post_format v02",
+        "post_exchangeSuffix hoho",
+        "post_exchangeSplit 6",
+    ] {
+        config.parse_string(line, "subscribe/multi1").unwrap();
+    }
+    config.finalize().unwrap();
+
+    assert_eq!(config.subscriptions.len(), 2);
+    assert_eq!(config.publishers.len(), 3);
+
+    assert_eq!(config.publishers[0].exchange, vec!["xs_sr3rstestsource"]);
+    assert_eq!(config.publishers[1].exchange, vec!["xs_sr3rstestsource"]);
+    assert_eq!(
+        config.publishers[2].exchange,
+        vec![
+            "xs_sr3rstestsource_hoho00",
+            "xs_sr3rstestsource_hoho01",
+            "xs_sr3rstestsource_hoho02",
+            "xs_sr3rstestsource_hoho03",
+            "xs_sr3rstestsource_hoho04",
+            "xs_sr3rstestsource_hoho05",
+        ]
+    );
+
+    let first = &config.publishers[0];
+    let first_broker = first.broker.as_ref().unwrap();
+    assert_eq!(first_broker.url.scheme(), "amqp");
+    assert_eq!(first_broker.url.username(), "sr3rstestsource");
+    assert_eq!(first_broker.url.host_str(), Some("localhost"));
+    assert_eq!(first_broker.url.password(), Some("passthepoi"));
+    assert_eq!(first.base_dir, Some(PathBuf::from("/tmp/dual_amis/")));
+    assert_eq!(first.base_url.as_deref(), Some("http://localhost/"));
+    assert_eq!(first.format, "v02");
+    assert!(first.exchange_declare);
+    assert!(first.durable);
+    assert!(first.persistent);
+    assert!(!first.auto_delete);
+    assert_eq!(first.message_age_max, 0);
+    assert!(!first.message_debug_dump);
+    assert_eq!(first.timeout, 300);
+    assert_eq!(first.topic_prefix, vec!["v02", "post"]);
+
+    let expected_binding = Binding {
+        exchange: Some("xpublic".to_string()),
+        topic: "v02.post.*.WXO-DD.bulletins.alphanumeric.#".to_string(),
+    };
+    assert_eq!(config.subscriptions[0].bindings, vec![expected_binding]);
+    assert_eq!(
+        config.subscriptions[0].queue.name,
+        "q_anonymous.subscribe.multi1"
+    );
+    assert_eq!(
+        config.subscriptions[0].queue.template,
+        "q_${BROKER_USER}.${COMPONENT}.${CONFIG}"
+    );
+    assert!(!config.subscriptions[0].queue.auto_delete);
+    assert!(config.subscriptions[0].queue.durable);
+    assert!(config.subscriptions[0].queue.bind);
+    assert!(config.subscriptions[0].queue.declare);
+    assert_eq!(config.subscriptions[0].queue.mismatch, Vec::<String>::new());
+    assert_eq!(config.subscriptions[0].queue.tls_rigour, "normal");
+    assert_eq!(config.subscriptions[0].queue.cleanup_needed, None);
+    assert_eq!(config.subscriptions[0].queue.prefetch, 25);
+    assert_eq!(
+        config.subscriptions[0].queue.expire,
+        Some(7.0 * 60.0 * 60.0)
+    );
+    assert_eq!(
+        config.subscriptions[0].queue.queue_type.as_deref(),
+        Some("quorum")
+    );
 }
 
 #[test]

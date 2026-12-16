@@ -143,7 +143,9 @@ impl CredentialDb {
             }
             if let Ok(cred) = Credential::parse(line) {
                 let key = self.make_key(&cred.url);
-                self.credentials.insert(key, cred);
+                // Credentials explicitly attached to a Config (for example by an
+                // embedding application) take precedence over the on-disk defaults.
+                self.credentials.entry(key).or_insert(cred);
             }
         }
         Ok(())

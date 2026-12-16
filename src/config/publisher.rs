@@ -19,6 +19,8 @@ pub struct Publisher {
     pub durable: bool,
     pub exchange_declare: bool,
     pub message_age_max: u32,
+    #[serde(default)]
+    pub message_debug_dump: bool,
     pub persistent: bool,
     pub timeout: u32,
 }
@@ -41,6 +43,7 @@ impl Publisher {
             durable: true,
             exchange_declare: true,
             message_age_max: 0,
+            message_debug_dump: false,
             persistent: true,
             timeout: 300,
         }
