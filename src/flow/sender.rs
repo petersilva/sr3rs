@@ -7,6 +7,7 @@ use crate::flow::{
     subscribe::{MothConsumer, MothPublisher},
     BaseFlow, Flow, Worklist,
 };
+use crate::message::Message;
 use crate::moth::{DisconnectedMoth, Moth, MothFactory};
 use crate::transfer::get_transfer;
 use crate::utils::redact_url;
@@ -207,6 +208,10 @@ impl Flow for SenderFlow {
 
     fn callbacks(&self) -> Vec<Arc<Mutex<dyn crate::flow::flowcb::FlowCB>>> {
         self.base.callbacks.clone()
+    }
+
+    fn run_destfn_script(&self, script: &str, msg: &mut Message) -> Option<String> {
+        <BaseFlow as Flow>::run_destfn_script(&self.base, script, msg)
     }
 
     fn last_post_time(&self) -> Arc<Mutex<std::time::Instant>> {

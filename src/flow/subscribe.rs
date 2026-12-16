@@ -453,6 +453,10 @@ impl Flow for SubscribeFlow {
         self.base.callbacks.clone()
     }
 
+    fn run_destfn_script(&self, script: &str, msg: &mut Message) -> Option<String> {
+        <crate::flow::BaseFlow as Flow>::run_destfn_script(&self.base, script, msg)
+    }
+
     fn last_post_time(&self) -> Arc<Mutex<std::time::Instant>> {
         self.base.last_post_time.clone()
     }

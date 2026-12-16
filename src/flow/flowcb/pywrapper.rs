@@ -490,6 +490,31 @@ class MockConfig:
         Ok(msg)
     }
 
+    /// Call a Python destination-filename plugin with the current message.
+    pub fn destfn(&self, msg: &mut Message) -> anyhow::Result<Option<String>> {
+        let (filename, updated) = Python::with_gil(|py| -> PyResult<(Option<String>, Message)> {
+            let dict = self.msg_to_py(py, msg)?;
+            let result = self.instance.as_ref(py).call_method1("destfn", (dict,))?;
+            let filename = if result.is_none() {
+                None
+            } else {
+                Some(result.extract::<String>()?)
+            };
+            Ok((filename, self.py_to_msg(dict)?))
+        })?;
+
+        msg.base_url = updated.base_url;
+        msg.rel_path = updated.rel_path;
+        msg.pub_time = updated.pub_time;
+        msg.fields = updated.fields;
+        msg.identity = updated.identity;
+        msg.file_operation = updated.file_operation;
+        msg.delete_on_post = updated.delete_on_post;
+        msg.ack_id = updated.ack_id;
+
+        Ok(filename)
+    }
+
     fn vec_to_py_list<'py>(&self, py: Python<'py>, vec: &[Message]) -> PyResult<&'py PyList> {
         let list = PyList::empty(py);
         for msg in vec {
@@ -719,6 +744,28 @@ mod tests {
             split_factory_path("filter.myPlugin"),
             ("filter.myPlugin".to_string(), "Myplugin".to_string())
         );
+    }
+
+    #[test]
+    fn test_destfn_plugin_can_rename_and_update_message_fields() {
+        let plugin = Python::with_gil(|py| -> PyResult<PyWrapperPlugin> {
+            let module = pyo3::types::PyModule::from_code(
+                py,
+                "class Rename:\n    def destfn(self, msg):\n        msg['destfn_called'] = 'yes'\n        return 'renamed.txt'\n",
+                "destfn_test.py",
+                "destfn_test",
+            )?;
+            let instance = module.getattr("Rename")?.call0()?;
+            Ok(PyWrapperPlugin {
+                name: "destfn_test.Rename".to_string(),
+                instance: instance.into(),
+            })
+        })
+        .unwrap();
+
+        let mut msg = Message::new("http://host/", "original.txt");
+        assert_eq!(plugin.destfn(&mut msg).unwrap().as_deref(), Some("renamed.txt"));
+        assert_eq!(msg.fields.get("destfn_called").map(String::as_str), Some("yes"));
     }
 
     #[test]

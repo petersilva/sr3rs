@@ -137,6 +137,114 @@ fn join_url(base_url: &str, rel_path: &str) -> String {
     }
 }
 
+/// Apply Sarracenia's Sundew filename transformations.
+fn sundew_destination_filename(
+    message: &mut Message,
+    filename: &str,
+    filename_option: Option<&str>,
+    mut run_destfn: impl FnMut(&str, &mut Message) -> Option<String>,
+) -> Option<String> {
+    let Some(filename_option) = filename_option.filter(|value| *value != "None") else {
+        return Some(filename.to_string());
+    };
+
+    let mut parts: Vec<String> = filename.split(':').map(str::to_string).collect();
+    let first_part = parts.first().cloned().unwrap_or_default();
+    let mut full_filename = filename.to_string();
+    if let Some(extension) = message.fields.get("sundew_extension") {
+        parts = std::iter::once(first_part.clone())
+            .chain(extension.split(':').map(str::to_string))
+            .collect();
+        full_filename = parts.join(":");
+    }
+
+    let mut dest_filename = full_filename.clone();
+    let mut satnet = String::new();
+    let mut time_suffix = String::new();
+
+    for spec in filename_option.split(':') {
+        match spec {
+            "WHATFN" => dest_filename = first_part.clone(),
+            "HEADFN" => {
+                let mut fields = first_part.split('_');
+                let first = fields.next().unwrap_or_default();
+                dest_filename = match fields.next() {
+                    Some(second) => format!("{first}_{second}"),
+                    None => first.to_string(),
+                };
+            }
+            "SENDER" => {
+                if let Some(index) = full_filename.find("SENDER=") {
+                    dest_filename = full_filename[index + "SENDER=".len()..]
+                        .split(':')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string();
+                    if dest_filename.ends_with(':') {
+                        dest_filename.pop();
+                    }
+                }
+            }
+            "NONE" | "NONESENDER" => {
+                if let Some(sender_index) = full_filename.find("SENDER=") {
+                    if spec == "NONE" {
+                        dest_filename = full_filename[..sender_index].to_string();
+                    } else {
+                        // Preserve the legacy Sundew slicing behavior.
+                        let separator = full_filename[sender_index..].find(':').map(|offset| sender_index + offset);
+                        let end = separator
+                            .map(|index| sender_index.saturating_add(index))
+                            .unwrap_or_else(|| sender_index.saturating_sub(1))
+                            .min(full_filename.len());
+                        dest_filename = full_filename[..end].to_string();
+                    }
+                } else if parts.len() >= 6 {
+                    let keep = if parts.get(4).is_some_and(|part| part.len() != 1) {
+                        5
+                    } else {
+                        6
+                    };
+                    dest_filename = parts[..keep].join(":");
+                }
+                if dest_filename.ends_with(':') {
+                    dest_filename.pop();
+                }
+            }
+            _ if spec.starts_with("SATNET=") => {
+                satnet.push(':');
+                satnet.push_str(spec);
+            }
+            _ if spec.starts_with("DESTFN=") => {
+                dest_filename = spec["DESTFN=".len()..].to_string();
+            }
+            _ if spec.starts_with("DESTFNSCRIPT=") => {
+                let script = &spec["DESTFNSCRIPT=".len()..];
+                if let Some(script_filename) = run_destfn(script, message) {
+                    dest_filename = script_filename;
+                }
+            }
+            "TIME" => {
+                let existing_time = parts.last().filter(|part| part.len() == 14 && part.starts_with('2'));
+                time_suffix = if let Some(existing_time) = existing_time {
+                    format!(":{existing_time}")
+                } else if let Some(pub_time) = message.fields.get("pubTime") {
+                    format!(":{}", pub_time.split('.').next().unwrap_or(pub_time).replace('T', ""))
+                } else {
+                    let pub_time = message.pub_time.format("%Y%m%dT%H%M%S.%f").to_string();
+                    format!(":{}", pub_time.split('.').next().unwrap_or(&pub_time).replace('T', ""))
+                };
+            }
+            "" => satnet.push(':'),
+            _ => {
+                crate::error!("invalid DESTFN parameter: {}", spec);
+                return None;
+            }
+        }
+    }
+
+    Some(format!("{dest_filename}{satnet}{time_suffix}"))
+}
+
 /// Report a message that cannot be turned into a transfer because a required
 /// field is absent.
 ///
@@ -160,6 +268,9 @@ pub trait Flow: Send + Sync {
     fn callbacks(&self) -> Vec<Arc<Mutex<dyn crate::flow::flowcb::FlowCB>>> {
         Vec::new()
     }
+    fn run_destfn_script(&self, _script: &str, _msg: &mut Message) -> Option<String> {
+        None
+    }
     fn last_post_time(&self) -> Arc<Mutex<std::time::Instant>> {
         Arc::new(Mutex::new(std::time::Instant::now()))
     }
@@ -178,6 +289,15 @@ pub trait Flow: Send + Sync {
     }
 
     fn message_adjust_filter_with_groups(&self, msg: &mut Message, captures: Option<&[Option<String>]>) {
+        self.message_adjust_filter_with_filename(msg, captures, None);
+    }
+
+    fn message_adjust_filter_with_filename(
+        &self,
+        msg: &mut Message,
+        captures: Option<&[Option<String>]>,
+        filename_option: Option<&str>,
+    ) {
         let mirror = msg.delete_on_post.get("_mirror").map(|s| s == "true").unwrap_or(false);
         let raw_dest_dir = msg
             .delete_on_post
@@ -259,7 +379,7 @@ pub trait Flow: Send + Sync {
         let parts: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
         let is_dir_msg = msg.file_operation.contains_key("directory");
 
-        let (dir_parts, filename) = if is_dir_msg {
+        let (dir_parts, mut filename) = if is_dir_msg {
             (rel_path.clone(), "".to_string())
         } else if parts.len() > 1 {
             (parts[..parts.len() - 1].join("/"), parts.last().unwrap_or(&"").to_string())
@@ -275,9 +395,26 @@ pub trait Flow: Send + Sync {
                 }
                 new_dir.push_str(&dir_parts);
             } else {
-                new_dir = dir_parts;
+                new_dir = dir_parts.clone();
             }
         }
+
+        if !is_dir_msg {
+            if let Some(mode) = filename_option {
+                if let Some(renamed) =
+                    sundew_destination_filename(msg, &filename, Some(mode), |script, msg| self.run_destfn_script(script, msg))
+                {
+                    filename = renamed;
+                    let new_rel_path = if dir_parts.is_empty() {
+                        filename.clone()
+                    } else {
+                        format!("{dir_parts}/{filename}")
+                    };
+                    msg.delete_on_post.insert("new_rel_path".to_string(), new_rel_path);
+                }
+            }
+        }
+
         msg.delete_on_post
             .insert("new_dir".to_string(), new_dir.trim_end_matches('/').to_string());
         msg.delete_on_post.insert("new_file".to_string(), filename.to_string());
@@ -366,7 +503,7 @@ pub trait Flow: Send + Sync {
                     if let Some(strip_val) = mask.strip.clone().or_else(|| config.strip.clone()) {
                         msg.delete_on_post.insert("_strip".to_string(), strip_val);
                     }
-                    filtered_incoming.push((msg, captures));
+                    filtered_incoming.push((msg, captures, mask.filename));
                 } else {
                     msg.set_report(404, format!("reject mask {}", mask.pattern));
                     worklist.rejected.push(msg);
@@ -392,7 +529,7 @@ pub trait Flow: Send + Sync {
                 if let Some(strip_val) = config.strip.clone() {
                     msg.delete_on_post.insert("_strip".to_string(), strip_val);
                 }
-                filtered_incoming.push((msg, None));
+                filtered_incoming.push((msg, None, config.filename.clone()));
             } else {
                 let mut msg = m;
                 msg.set_report(404, format!("unmatched pattern {}", url_to_match));
@@ -409,9 +546,9 @@ pub trait Flow: Send + Sync {
 
         let mut final_incoming = Vec::with_capacity(filtered_incoming.len());
 
-        for (mut msg, captures) in filtered_incoming {
+        for (mut msg, captures, filename_option) in filtered_incoming {
             // this loop is updateFieldsAccepted from python...
-            self.message_adjust_filter_with_groups(&mut msg, captures.as_deref());
+            self.message_adjust_filter_with_filename(&mut msg, captures.as_deref(), filename_option.as_deref());
             crate::debug!("updatedFields for Accepted message : {:?} ", msg);
             final_incoming.push(msg);
         }
@@ -906,14 +1043,21 @@ pub trait Flow: Send + Sync {
             p.base_dir
         );
 
+        let mut rel_path_updated = false;
         if let Some(base_dir) = &p.base_dir {
             match new_full_path.strip_prefix(base_dir) {
                 Ok(new_rel_path) => {
                     m.rel_path = new_rel_path.to_string_lossy().into_owned();
+                    rel_path_updated = true;
                 }
                 Err(_) => {
                     crate::debug!("strip_prefix {:?} from {:?} failed", base_dir, new_full_path);
                 }
+            }
+        }
+        if !rel_path_updated {
+            if let Some(new_rel_path) = m.delete_on_post.get("new_rel_path") {
+                m.rel_path = new_rel_path.clone();
             }
         }
         m.delete_on_post.insert("format".to_string(), p.format.clone());
@@ -1315,11 +1459,30 @@ pub trait Flow: Send + Sync {
     }
 }
 
+fn configured_destfn_scripts(config: &Config) -> Vec<String> {
+    let filename_options = config
+        .filename
+        .iter()
+        .chain(config.masks.iter().filter_map(|mask| mask.filename.as_ref()));
+    let mut scripts = std::collections::BTreeSet::new();
+    for mode in filename_options {
+        for spec in mode.split(':') {
+            if let Some(script) = spec.strip_prefix("DESTFNSCRIPT=") {
+                if !script.is_empty() {
+                    scripts.insert(script.to_string());
+                }
+            }
+        }
+    }
+    scripts.into_iter().collect()
+}
+
 pub struct BaseFlow {
     pub config: Config,
     pub logger: Arc<Mutex<FlowLog>>,
     pub metrics: Arc<Mutex<Metrics>>,
     pub callbacks: Vec<Arc<Mutex<dyn crate::flow::flowcb::FlowCB>>>,
+    pub destfn_plugins: std::collections::HashMap<String, crate::flow::flowcb::pywrapper::PyWrapperPlugin>,
     pub last_post_time: Arc<Mutex<std::time::Instant>>,
 }
 
@@ -1350,11 +1513,19 @@ impl BaseFlow {
             callbacks.push(plugin);
         }
 
+        let mut destfn_plugins = std::collections::HashMap::new();
+        for script in configured_destfn_scripts(&config) {
+            let plugin = crate::flow::flowcb::pywrapper::PyWrapperPlugin::new(&script, &config)
+                .with_context(|| format!("loading destination filename plugin '{}'", script))?;
+            destfn_plugins.insert(script, plugin);
+        }
+
         Ok(Self {
             config,
             logger: Arc::new(Mutex::new(FlowLog::new())),
             metrics: Arc::new(Mutex::new(Metrics::new())),
             callbacks,
+            destfn_plugins,
             last_post_time: Arc::new(Mutex::new(std::time::Instant::now())),
         })
     }
@@ -1376,6 +1547,21 @@ impl Flow for BaseFlow {
 
     fn callbacks(&self) -> Vec<Arc<Mutex<dyn crate::flow::flowcb::FlowCB>>> {
         self.callbacks.clone()
+    }
+
+    fn run_destfn_script(&self, script: &str, msg: &mut Message) -> Option<String> {
+        let plugin = self.destfn_plugins.get(script)?;
+        match plugin.destfn(msg) {
+            Ok(Some(filename)) => Some(filename),
+            Ok(None) => {
+                crate::error!("DESTFNSCRIPT {} returned no filename", script);
+                None
+            }
+            Err(error) => {
+                crate::error!("DESTFNSCRIPT {} failed: {}", script, error);
+                None
+            }
+        }
     }
 
     fn last_post_time(&self) -> Arc<Mutex<std::time::Instant>> {
@@ -1445,6 +1631,98 @@ fn derive_source(config: &Config, msg: &mut Message) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_sundew_filename_transformations() {
+        let mut msg = Message::new("http://host/", "input.txt");
+
+        assert_eq!(
+            sundew_destination_filename(&mut msg, "first:second", Some("WHATFN"), |_, _| None).as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            sundew_destination_filename(&mut msg, "AAA_BBB_CCC.txt", Some("HEADFN"), |_, _| None).as_deref(),
+            Some("AAA_BBB")
+        );
+        assert_eq!(
+            sundew_destination_filename(&mut msg, "prefix:SENDER=alice:extra", Some("SENDER"), |_, _| None).as_deref(),
+            Some("alice")
+        );
+        assert_eq!(
+            sundew_destination_filename(&mut msg, "prefix:SENDER=alice:extra", Some("NONE"), |_, _| None).as_deref(),
+            Some("prefix")
+        );
+        assert_eq!(
+            sundew_destination_filename(&mut msg, "a:b:c:d:xx:f:g", Some("NONESENDER"), |_, _| None).as_deref(),
+            Some("a:b:c:d:xx")
+        );
+        assert_eq!(
+            sundew_destination_filename(&mut msg, "original.txt", Some("DESTFN=renamed.txt"), |_, _| None).as_deref(),
+            Some("renamed.txt")
+        );
+        assert_eq!(
+            sundew_destination_filename(&mut msg, "original.txt", Some("SATNET=1"), |_, _| None).as_deref(),
+            Some("original.txt:SATNET=1")
+        );
+        assert_eq!(
+            sundew_destination_filename(&mut msg, "original.txt", Some("None"), |_, _| None).as_deref(),
+            Some("original.txt")
+        );
+
+        msg.fields
+            .insert("pubTime".to_string(), "2022-05-01T04:05:06.000Z".to_string());
+        assert_eq!(
+            sundew_destination_filename(&mut msg, "original.txt", Some("NONE:TIME"), |_, _| None).as_deref(),
+            Some("original.txt:2022-05-0104:05:06")
+        );
+
+        msg.fields
+            .insert("sundew_extension".to_string(), "EXT:SENDER=alice".to_string());
+        assert_eq!(
+            sundew_destination_filename(&mut msg, "original.txt", Some("SENDER"), |_, _| None).as_deref(),
+            Some("alice")
+        );
+
+        assert_eq!(
+            sundew_destination_filename(
+                &mut msg,
+                "original.txt",
+                Some("DESTFNSCRIPT=custom.module.Rename"),
+                |script, message| {
+                    assert_eq!(script, "custom.module.Rename");
+                    message.fields.insert("destfn_called".to_string(), "yes".to_string());
+                    Some("script-renamed.txt".to_string())
+                },
+            )
+            .as_deref(),
+            Some("script-renamed.txt")
+        );
+        assert_eq!(msg.fields.get("destfn_called").map(String::as_str), Some("yes"));
+    }
+
+    #[tokio::test]
+    async fn test_filename_option_changes_accepted_destination_name() {
+        let mut config = Config::default();
+        config.accept_unmatched = false;
+        config
+            .parse_string("filename DESTFN=renamed.txt\naccept .*", "subscribe/test")
+            .unwrap();
+        let flow = BaseFlow::new(config).unwrap();
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(Message::new("http://host/", "original.txt"));
+
+        flow.filter(&mut worklist).await.unwrap();
+
+        assert_eq!(worklist.incoming.len(), 1);
+        assert_eq!(
+            worklist.incoming[0].delete_on_post.get("new_file").map(String::as_str),
+            Some("renamed.txt")
+        );
+        assert_eq!(
+            worklist.incoming[0].delete_on_post.get("new_rel_path").map(String::as_str),
+            Some("renamed.txt")
+        );
+    }
 
     #[test]
     fn test_worklist_initialization() {
