@@ -399,19 +399,38 @@ pub trait Flow: Send + Sync {
             }
         }
 
+        let original_filename = filename.clone();
         if !is_dir_msg {
             if let Some(mode) = filename_option {
                 if let Some(renamed) =
                     sundew_destination_filename(msg, &filename, Some(mode), |script, msg| self.run_destfn_script(script, msg))
                 {
                     filename = renamed;
-                    let new_rel_path = if dir_parts.is_empty() {
-                        filename.clone()
-                    } else {
-                        format!("{dir_parts}/{filename}")
-                    };
-                    msg.delete_on_post.insert("new_rel_path".to_string(), new_rel_path);
                 }
+            }
+
+            // An in-place block is fetched from a range of the original source,
+            // but stored locally as a temporary per-block file. Python uses this
+            // suffix to mark the local file for the reassembly callback.
+            if config.download {
+                if let Ok(Some(blocks)) = crate::block::Blocks::from_message(msg) {
+                    if blocks.method == "inplace" {
+                        if let Some(number) = blocks.number.filter(|number| *number >= 0) {
+                            if !filename.contains("§block_") {
+                                filename.push_str(&format!("§block_{:04},{}bytes_§", number, blocks.size));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if filename != original_filename {
+                let new_rel_path = if dir_parts.is_empty() {
+                    filename.clone()
+                } else {
+                    format!("{dir_parts}/{filename}")
+                };
+                msg.delete_on_post.insert("new_rel_path".to_string(), new_rel_path);
             }
         }
 
@@ -609,6 +628,19 @@ pub trait Flow: Send + Sync {
                     continue;
                 }
             };
+
+            if let Ok(Some(blocks)) = crate::block::Blocks::from_message(&m) {
+                if blocks.method == "inplace" && blocks.number.is_some() && scheme != "http" && scheme != "https" {
+                    crate::error!(
+                        "WORK: in-place block range retrieval is only supported over HTTP(S), not {}",
+                        scheme
+                    );
+                    m.set_report(501, "in-place block transfer is not supported for this protocol");
+                    worklist.rejected.push(m);
+                    rejected_count += 1;
+                    continue;
+                }
+            }
 
             if let Some(transfer) = get_transfer(&scheme, config) {
                 let dest_dir = m
@@ -975,7 +1007,53 @@ pub trait Flow: Send + Sync {
                 match transfer_res.unwrap() {
                     Ok(size) => {
                         crate::info!("WORK: downloaded {} to {} ({} bytes)", m.rel_path, local_file.display(), size);
+                        if let Ok(Some(blocks)) = crate::block::Blocks::from_message(&m) {
+                            if blocks.method == "inplace" && blocks.number.is_some() {
+                                if let (Some(method), Some(expected)) = (m.identity.get("method"), m.identity.get("value")) {
+                                    if matches!(method.as_str(), "md5" | "sha512") {
+                                        match Message::compute_identity_range(&local_file, method, 0, size) {
+                                            Ok(actual) if &actual == expected => {}
+                                            Ok(actual) => {
+                                                crate::error!(
+                                                    "WORK: checksum mismatch for block {} of {}",
+                                                    blocks.number.unwrap_or_default(),
+                                                    m.rel_path
+                                                );
+                                                crate::debug!("block checksum expected {}, got {}", expected, actual);
+                                                let _ = std::fs::remove_file(&local_file);
+                                                worklist.failed.push(m);
+                                                failed_count += 1;
+                                                continue;
+                                            }
+                                            Err(error) => {
+                                                crate::error!(
+                                                    "WORK: could not validate block {} of {}: {}",
+                                                    blocks.number.unwrap_or_default(),
+                                                    m.rel_path,
+                                                    error
+                                                );
+                                                let _ = std::fs::remove_file(&local_file);
+                                                worklist.failed.push(m);
+                                                failed_count += 1;
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         m.fields.insert("size".to_string(), size.to_string());
+                        if let Ok(Some(mut blocks)) = crate::block::Blocks::from_message(&m) {
+                            if blocks.method == "inplace" && blocks.number.is_some() {
+                                blocks.method = "separate".to_string();
+                                if let Err(e) = blocks.write_to_message(&mut m) {
+                                    crate::error!("WORK: could not update downloaded block metadata: {}", e);
+                                    worklist.failed.push(m);
+                                    failed_count += 1;
+                                    continue;
+                                }
+                            }
+                        }
                         set_local_file_attributes(&local_file, &m, config);
                         worklist.ok.push(m);
                         ok_count += 1;
@@ -1236,6 +1314,9 @@ pub trait Flow: Send + Sync {
         self.filter(worklist).await?;
         self.accept(worklist).await?;
         self.work(worklist).await?;
+        for msg in &mut worklist.ok {
+            self.message_adjust_work(msg);
+        }
 
         for cb_mutex in self.callbacks() {
             let cb = cb_mutex.lock().await;
@@ -1722,6 +1803,116 @@ mod tests {
             worklist.incoming[0].delete_on_post.get("new_rel_path").map(String::as_str),
             Some("renamed.txt")
         );
+    }
+
+    #[tokio::test]
+    async fn test_http_range_work_marks_downloaded_blocks_separate() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let count = socket.read(&mut chunk).await.unwrap();
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-5/10\r\nContent-Length: 3\r\nConnection: close\r\n\r\ndef",
+                )
+                .await
+                .unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("download");
+        let mut config = Config::default();
+        config.download = true;
+        config.directory = destination.clone();
+        let flow = BaseFlow::new(config).unwrap();
+        let mut msg = Message::new(&format!("http://{address}/"), "full.bin");
+        let blocks = crate::block::Blocks {
+            method: "inplace".to_string(),
+            size: 4,
+            number: Some(1),
+            manifest: std::collections::BTreeMap::from([
+                (0, crate::block::BlockManifestEntry { size: 3, identity: None }),
+                (1, crate::block::BlockManifestEntry { size: 3, identity: None }),
+            ]),
+            count: None,
+            remainder: None,
+        };
+        blocks.write_to_message(&mut msg).unwrap();
+        let expected_file = dir.path().join("expected-block");
+        std::fs::write(&expected_file, b"def").unwrap();
+        let expected_identity = Message::compute_identity_range(&expected_file, "sha512", 0, 3).unwrap();
+        msg.identity.insert("method".to_string(), "sha512".to_string());
+        msg.identity.insert("value".to_string(), expected_identity);
+        msg.fields.insert("size".to_string(), "3".to_string());
+        msg.delete_on_post
+            .insert("new_dir".to_string(), destination.to_string_lossy().to_string());
+        msg.delete_on_post
+            .insert("new_file".to_string(), "full.bin§block_0001,4bytes_§".to_string());
+
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(msg);
+        flow.work(&mut worklist).await.unwrap();
+        server.await.unwrap();
+
+        assert_eq!(worklist.ok.len(), 1);
+        let received_blocks = crate::block::Blocks::from_message(&worklist.ok[0]).unwrap().unwrap();
+        assert_eq!(received_blocks.method, "separate");
+        assert_eq!(
+            std::fs::read(destination.join("full.bin§block_0001,4bytes_§")).unwrap(),
+            b"def"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_inplace_block_download_uses_a_temporary_part_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.download = true;
+        config.directory = dir.path().to_path_buf();
+        config.mirror = false;
+        let flow = BaseFlow::new(config).unwrap();
+        let mut msg = Message::new("http://host/", "large.bin");
+        let blocks = crate::block::Blocks {
+            method: "inplace".to_string(),
+            size: 4,
+            number: Some(1),
+            manifest: std::collections::BTreeMap::from([
+                (0, crate::block::BlockManifestEntry { size: 4, identity: None }),
+                (1, crate::block::BlockManifestEntry { size: 2, identity: None }),
+            ]),
+            count: None,
+            remainder: None,
+        };
+        blocks.write_to_message(&mut msg).unwrap();
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(msg);
+
+        flow.filter(&mut worklist).await.unwrap();
+
+        assert_eq!(
+            worklist.incoming[0].delete_on_post.get("new_file").map(String::as_str),
+            Some("large.bin§block_0001,4bytes_§")
+        );
+        assert_eq!(
+            worklist.incoming[0].delete_on_post.get("new_rel_path").map(String::as_str),
+            Some("large.bin§block_0001,4bytes_§")
+        );
+        flow.message_adjust_work(&mut worklist.incoming[0]);
+        assert_eq!(worklist.incoming[0].rel_path, "large.bin§block_0001,4bytes_§");
     }
 
     #[test]

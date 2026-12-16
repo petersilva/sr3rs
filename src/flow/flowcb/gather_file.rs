@@ -3,6 +3,7 @@
 // Copyright (C) Peter Silva, 2026
 //
 
+use crate::block::{BlockManifestEntry, Blocks};
 use crate::flow::flowcb::FlowCB;
 use crate::flow::Worklist;
 use crate::message::Message;
@@ -10,6 +11,7 @@ use crate::Config;
 use async_trait::async_trait;
 use notify::event::{AccessKind, AccessMode, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -205,8 +207,8 @@ impl GatherFilePlugin {
     pub fn walk(&mut self, dir: &Path, base_dir: &Path) -> Vec<Message> {
         let mut messages = Vec::new();
         if dir.is_file() {
-            match self.make_message(dir, base_dir) {
-                Ok(msg) => messages.push(msg),
+            match self.make_messages(dir, base_dir) {
+                Ok(mut msgs) => messages.append(&mut msgs),
                 Err(_) => {
                     if !self.pending_paths.contains(&dir.to_path_buf()) {
                         self.pending_paths.push(dir.to_path_buf());
@@ -221,8 +223,8 @@ impl GatherFilePlugin {
             .unwrap_or_else(|_| dir == base_dir);
 
         if !is_root {
-            match self.make_message(dir, base_dir) {
-                Ok(msg) => messages.push(msg),
+            match self.make_messages(dir, base_dir) {
+                Ok(mut msgs) => messages.append(&mut msgs),
                 Err(_) => {
                     if !self.pending_paths.contains(&dir.to_path_buf()) {
                         self.pending_paths.push(dir.to_path_buf());
@@ -237,8 +239,8 @@ impl GatherFilePlugin {
                 let is_symlink = entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(false);
 
                 if is_symlink && !self.config.follow_symlinks {
-                    match self.make_message(&path, base_dir) {
-                        Ok(msg) => messages.push(msg),
+                    match self.make_messages(&path, base_dir) {
+                        Ok(mut msgs) => messages.append(&mut msgs),
                         Err(_) => {
                             if !self.pending_paths.contains(&path) {
                                 self.pending_paths.push(path);
@@ -251,8 +253,8 @@ impl GatherFilePlugin {
                         messages.append(&mut sub);
                     }
                 } else if path.is_file() || is_symlink {
-                    match self.make_message(&path, base_dir) {
-                        Ok(msg) => messages.push(msg),
+                    match self.make_messages(&path, base_dir) {
+                        Ok(mut msgs) => messages.append(&mut msgs),
                         Err(_) => {
                             if !self.pending_paths.contains(&path) {
                                 self.pending_paths.push(path);
@@ -263,6 +265,70 @@ impl GatherFilePlugin {
             }
         }
         messages
+    }
+
+    fn make_messages(&mut self, path: &Path, base_dir: &Path) -> anyhow::Result<Vec<Message>> {
+        let message = self.make_message(path, base_dir)?;
+        let file_size = message
+            .fields
+            .get("size")
+            .and_then(|size| size.parse::<u64>().ok())
+            .unwrap_or(0);
+        if !message.file_operation.is_empty() || file_size == 0 {
+            return Ok(vec![message]);
+        }
+
+        let block_size = match self.config.block_size {
+            0 => 50 * 1024 * 1024,
+            1 => file_size,
+            size => size,
+        };
+        if block_size == 0 || block_size >= file_size {
+            return Ok(vec![message]);
+        }
+
+        let block_count = file_size.div_ceil(block_size);
+        let identity_method = message
+            .identity
+            .get("method")
+            .cloned()
+            .unwrap_or_else(|| self.config.identity_method.clone());
+        let mut manifest = BTreeMap::new();
+        for number in 0..block_count {
+            let offset = number * block_size;
+            let length = block_size.min(file_size - offset);
+            let identity = Message::compute_identity_range(path, &identity_method, offset, length)?;
+            manifest.insert(
+                number,
+                BlockManifestEntry {
+                    size: length,
+                    identity: Some(serde_json::Value::String(identity)),
+                },
+            );
+        }
+
+        let mut messages = Vec::with_capacity(block_count as usize);
+        for number in 0..block_count {
+            let mut block_message = message.clone();
+            let entry = manifest.get(&number).expect("block manifest was created for every block");
+            block_message.fields.insert("size".to_string(), entry.size.to_string());
+            block_message.identity.insert("method".to_string(), identity_method.clone());
+            if let Some(identity) = entry.identity.as_ref().and_then(serde_json::Value::as_str) {
+                block_message.identity.insert("value".to_string(), identity.to_string());
+            }
+            Blocks {
+                method: "inplace".to_string(),
+                size: block_size,
+                number: Some(number as i64),
+                manifest: manifest.clone(),
+                count: None,
+                remainder: None,
+            }
+            .write_to_message(&mut block_message)?;
+            messages.push(block_message);
+        }
+
+        Ok(messages)
     }
 
     fn make_message(&mut self, path: &Path, base_dir: &Path) -> anyhow::Result<Message> {
@@ -659,9 +725,9 @@ impl FlowCB for GatherFilePlugin {
                         let walked = self.walk(&path, &base_dir);
                         worklist.incoming.extend(walked);
                     } else {
-                        match self.make_message(&path, &base_dir) {
-                            Ok(msg) => {
-                                worklist.incoming.push(msg);
+                        match self.make_messages(&path, &base_dir) {
+                            Ok(messages) => {
+                                worklist.incoming.extend(messages);
                             }
                             Err(_) => {
                                 remaining.push(path);
@@ -735,10 +801,10 @@ impl FlowCB for GatherFilePlugin {
                                 count += walked.len();
                                 worklist.incoming.extend(walked);
                             } else {
-                                match self.make_message(&path, &base_dir) {
-                                    Ok(msg) => {
-                                        worklist.incoming.push(msg);
-                                        count += 1;
+                                match self.make_messages(&path, &base_dir) {
+                                    Ok(messages) => {
+                                        count += messages.len();
+                                        worklist.incoming.extend(messages);
                                     }
                                     Err(_) => {
                                         if !self.pending_paths.contains(&path) {
@@ -754,12 +820,14 @@ impl FlowCB for GatherFilePlugin {
                             continue;
                         }
                         let base_dir = self.longest_base_dir(&path);
-                        if let Ok(mut msg) = self.make_message(&path, &base_dir) {
-                            if !target.is_empty() {
-                                msg.file_operation.insert("link".to_string(), target);
+                        if let Ok(mut messages) = self.make_messages(&path, &base_dir) {
+                            for msg in &mut messages {
+                                if !target.is_empty() {
+                                    msg.file_operation.insert("link".to_string(), target.clone());
+                                }
                             }
-                            worklist.incoming.push(msg);
-                            count += 1;
+                            count += messages.len();
+                            worklist.incoming.extend(messages);
                         } else if !self.pending_paths.contains(&path) {
                             self.pending_paths.push(path);
                         }
@@ -769,12 +837,14 @@ impl FlowCB for GatherFilePlugin {
                             continue;
                         }
                         let base_dir = self.longest_base_dir(&path);
-                        if let Ok(mut msg) = self.make_message(&path, &base_dir) {
-                            if !target.is_empty() {
-                                msg.file_operation.insert("hlink".to_string(), target);
+                        if let Ok(mut messages) = self.make_messages(&path, &base_dir) {
+                            for msg in &mut messages {
+                                if !target.is_empty() {
+                                    msg.file_operation.insert("hlink".to_string(), target.clone());
+                                }
                             }
-                            worklist.incoming.push(msg);
-                            count += 1;
+                            count += messages.len();
+                            worklist.incoming.extend(messages);
                         } else if !self.pending_paths.contains(&path) {
                             self.pending_paths.push(path);
                         }
@@ -805,10 +875,12 @@ impl FlowCB for GatherFilePlugin {
                             .trim_start_matches('/')
                             .to_string();
 
-                        if let Ok(mut msg) = self.make_message(&dst, &base_dir) {
-                            msg.file_operation.insert("rename".to_string(), src_rel);
-                            worklist.incoming.push(msg);
-                            count += 1;
+                        if let Ok(mut messages) = self.make_messages(&dst, &base_dir) {
+                            for msg in &mut messages {
+                                msg.file_operation.insert("rename".to_string(), src_rel.clone());
+                            }
+                            count += messages.len();
+                            worklist.incoming.extend(messages);
                         } else if !self.pending_paths.contains(&dst) {
                             self.pending_paths.push(dst);
                         }
@@ -882,10 +954,10 @@ impl FlowCB for GatherFilePlugin {
                             let walked = self.walk(&path, &base_dir);
                             worklist.incoming.extend(walked);
                         } else {
-                            match self.make_message(&path, &base_dir) {
-                                Ok(msg) => {
-                                    worklist.incoming.push(msg);
-                                    count += 1;
+                            match self.make_messages(&path, &base_dir) {
+                                Ok(messages) => {
+                                    count += messages.len();
+                                    worklist.incoming.extend(messages);
                                 }
                                 Err(_) => {
                                     remaining.push(path);
@@ -917,6 +989,45 @@ impl FlowCB for GatherFilePlugin {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn test_block_size_generates_one_message_per_inplace_block() {
+        let dir = tempdir().unwrap();
+        let file_path = dir.path().join("large.bin");
+        fs::write(&file_path, vec![b'x'; 450]).unwrap();
+
+        let mut config = Config::default();
+        config.block_size = 200;
+        config.identity_method = "sha512".to_string();
+        let mut plugin = GatherFilePlugin::new(&config);
+
+        let messages = plugin.make_messages(&file_path, dir.path()).unwrap();
+
+        assert_eq!(messages.len(), 3);
+        let first = Blocks::from_message(&messages[0]).unwrap().unwrap();
+        assert_eq!(first.method, "inplace");
+        assert_eq!(first.size, 200);
+        assert_eq!(first.number, Some(0));
+        assert_eq!(first.manifest[&0].size, 200);
+        assert_eq!(first.manifest[&1].size, 200);
+        assert_eq!(first.manifest[&2].size, 50);
+
+        for (number, message) in messages.iter().enumerate() {
+            let blocks = Blocks::from_message(message).unwrap().unwrap();
+            assert_eq!(blocks.number, Some(number as i64));
+            assert_eq!(
+                message.fields.get("size").map(String::as_str),
+                Some(blocks.manifest[&(number as u64)].size.to_string().as_str())
+            );
+            assert_eq!(
+                message.identity.get("value").map(String::as_str),
+                blocks.manifest[&(number as u64)]
+                    .identity
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
+            );
+        }
+    }
 
     #[test]
     fn test_walk_directory_messages() {

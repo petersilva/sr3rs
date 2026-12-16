@@ -3,6 +3,7 @@
 // Copyright (C) Peter Silva, 2026
 //
 
+pub mod block_reassembly;
 pub mod gather_file;
 pub mod log;
 pub mod mdelaylatest;
@@ -46,6 +47,7 @@ pub fn get_plugin(name: &str, config: &Config) -> anyhow::Result<Arc<Mutex<dyn F
         "path_only" => Ok(Arc::new(Mutex::new(nodupe::modifiers::PathOnlyPlugin::new()))),
         "data_only" => Ok(Arc::new(Mutex::new(nodupe::modifiers::DataOnlyPlugin::new()))),
         "file" => Ok(Arc::new(Mutex::new(gather_file::GatherFilePlugin::new(config)))),
+        "block_reassembly" => Ok(Arc::new(Mutex::new(block_reassembly::BlockReassemblyPlugin::new(config)))),
         "scheduled" => Ok(Arc::new(Mutex::new(scheduled::ScheduledPlugin::new(config)))),
         "poll" => Ok(Arc::new(Mutex::new(poll::PollPlugin::new(config)))),
         "smc_download_cp" | "download_cp" => Ok(Arc::new(Mutex::new(smc_download_cp::SmcDownloadCpPlugin::new(config)))),

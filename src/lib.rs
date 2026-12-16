@@ -3,6 +3,7 @@
 // Copyright (C) Peter Silva, 2026
 //
 
+pub mod block;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod broker;
 #[cfg(not(target_arch = "wasm32"))]

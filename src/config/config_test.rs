@@ -738,6 +738,24 @@ fn test_read_line_counts() {
 }
 
 #[test]
+fn test_block_size_parsing() {
+    let mut config = Config::default();
+    assert_eq!(config.block_size, 1, "default sends each file as one message");
+
+    config.parse_string("blocksize 200", "test.conf").unwrap();
+    assert_eq!(config.block_size, 200);
+
+    config.parse_string("blockSize 1k", "test.conf").unwrap();
+    assert_eq!(config.block_size, 1000);
+
+    config.parse_string("blockSize 1kb", "test.conf").unwrap();
+    assert_eq!(config.block_size, 1024);
+
+    config.parse_string("blockSize 0", "test.conf").unwrap();
+    assert_eq!(config.block_size, 0, "zero selects the gatherer's default block size");
+}
+
+#[test]
 fn test_read_line_perms() {
     let mut config = Config::default();
 
@@ -1436,6 +1454,16 @@ fn test_inflight_file_age_min_parsing() {
     let mut config4 = Config::default();
     config4.parse_string("inflight None", "test.conf").unwrap();
     assert!(config4.file_age_min.is_zero());
+}
+
+#[test]
+fn test_callback_prepend_alias() {
+    let mut config = Config::default();
+    config.parse_string("callback log", "test.conf").unwrap();
+    config.parse_string("callback_prepend block_reassembly", "test.conf").unwrap();
+
+    assert_eq!(config.flow_callbacks.first().map(String::as_str), Some("block_reassembly"));
+    assert_eq!(config.flow_callbacks.get(1).map(String::as_str), Some("log"));
 }
 
 #[test]

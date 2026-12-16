@@ -35,6 +35,8 @@ So this was developed initially mostly with Google Gemini,
 
 ## ToDo
 
+ * in partitioned\_flow, config/subscribe/amqp\_f30 does not show in the ui.
+   * I think it is because directory is all variables. it needs to use the resolved version.
  * time interval display format?  sec+usec isn't doing it for me.
  * audits.
    * log rotation?

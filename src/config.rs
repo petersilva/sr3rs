@@ -45,6 +45,10 @@ fn default_message_count_in_flight_receive_max() -> u32 {
     20_000
 }
 
+fn default_block_size() -> u64 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub appname: String,
@@ -149,6 +153,10 @@ pub struct Config {
     pub message_age_max: std::time::Duration,
     pub post_message_age_max: std::time::Duration,
     pub file_size_max: u64,
+    /// Partition outgoing regular files into ranges when their size exceeds this value.
+    /// `1` preserves the usual single-message behavior; `0` selects Python's 50 MiB default.
+    #[serde(default = "default_block_size")]
+    pub block_size: u64,
     pub overwrite: bool,
     pub recursive: bool,
     pub follow_symlinks: bool,
@@ -277,6 +285,7 @@ impl Default for Config {
             message_age_max: std::time::Duration::ZERO,
             post_message_age_max: std::time::Duration::ZERO,
             file_size_max: 0,
+            block_size: 1,
             overwrite: true,
             recursive: true,
             follow_symlinks: false,
@@ -1098,6 +1107,12 @@ impl Config {
                     }
                     Ok(())
                 }
+                "blockSize" | "blocksize" | "block_size" => {
+                    if let Some(ref val) = v {
+                        self.block_size = parse_size(val);
+                    }
+                    Ok(())
+                }
                 "overwrite" => {
                     let val_str = v.as_deref().unwrap_or("true");
                     self.overwrite = is_true(val_str);
@@ -1199,7 +1214,7 @@ impl Config {
                     }
                     Ok(())
                 }
-                "flowCallbackPrepend" | "callbackPrepend" => {
+                "flowCallbackPrepend" | "callbackPrepend" | "callback_prepend" | "flow_callback_prepend" => {
                     if let Some(ref val) = v {
                         if !self.flow_callbacks.contains(val) {
                             self.flow_callbacks.insert(0, val.to_string());
@@ -1558,6 +1573,9 @@ impl Config {
         }
         if Path::new(filename).exists() {
             return self.read_file(filename);
+        }
+        if filename == "block_reassembly.inc" {
+            return self.parse_string(include_str!("config/includes/block_reassembly.inc"), filename);
         }
         Err(ConfigError::FileNotFound(filename.to_string()))
     }
@@ -2013,6 +2031,37 @@ fn parse_bytes(s: &str) -> u64 {
     }
 }
 
+/// Match Python's `humanfriendly.parse_size` behavior used by blockSize:
+/// bare `k/m/g` suffixes are decimal, while `b`/`i` suffixes are binary.
+fn parse_size(s: &str) -> u64 {
+    let value = s.trim().to_ascii_lowercase();
+    let (number, multiplier) = [
+        ("kib", 1024_f64.powi(1)),
+        ("mib", 1024_f64.powi(2)),
+        ("gib", 1024_f64.powi(3)),
+        ("tib", 1024_f64.powi(4)),
+        ("kb", 1024_f64.powi(1)),
+        ("mb", 1024_f64.powi(2)),
+        ("gb", 1024_f64.powi(3)),
+        ("tb", 1024_f64.powi(4)),
+        ("bytes", 1.0),
+        ("byte", 1.0),
+        ("b", 1.0),
+        ("k", 1000.0),
+        ("m", 1000_f64.powi(2)),
+        ("g", 1000_f64.powi(3)),
+        ("t", 1000_f64.powi(4)),
+    ]
+    .into_iter()
+    .find_map(|(suffix, multiplier)| value.strip_suffix(suffix).map(|number| (number, multiplier)))
+    .unwrap_or((value.as_str(), 1.0));
+
+    number
+        .parse::<f64>()
+        .map(|number| (number * multiplier).max(0.0) as u64)
+        .unwrap_or(0)
+}
+
 fn parse_octal(s: &str) -> u32 {
     if s.starts_with('0') {
         u32::from_str_radix(&s[1..], 8).unwrap_or(0)
@@ -2163,6 +2212,21 @@ mod tests {
 
         assert_eq!(config.exchange, "main_ex");
         assert_eq!(config.prefetch, 42);
+    }
+
+    #[test]
+    fn test_builtin_block_reassembly_include() {
+        let mut config = Config::default();
+        config.config_search_paths.clear();
+        config
+            .parse_string("include block_reassembly.inc", "subscribe/amqp_f30.conf")
+            .unwrap();
+
+        assert_eq!(config.masks.len(), 2);
+        assert_eq!(config.masks[0].pattern, ".*flufl_lock.*");
+        assert_eq!(config.masks[1].pattern, ".*§block_manifest§.*");
+        assert_eq!(config.flow_callbacks.first().map(String::as_str), Some("block_reassembly"));
+        assert!(crate::flow::BaseFlow::new(config).is_ok());
     }
 
     #[test]

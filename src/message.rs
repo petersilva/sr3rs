@@ -271,6 +271,35 @@ impl Message {
         Ok(())
     }
 
+    pub fn compute_identity_range(path: &std::path::Path, method: &str, offset: u64, length: u64) -> anyhow::Result<String> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let mut identity =
+            crate::identity::factory(method).ok_or_else(|| anyhow::anyhow!("unsupported identity method '{}'", method))?;
+        identity.set_path(path.to_string_lossy().as_ref());
+
+        let mut file = std::fs::File::open(path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut remaining = length;
+        let mut buffer = vec![0u8; 1024 * 1024];
+        while remaining > 0 {
+            let read_len = remaining.min(buffer.len() as u64) as usize;
+            let bytes_read = file.read(&mut buffer[..read_len])?;
+            if bytes_read == 0 {
+                anyhow::bail!(
+                    "unexpected end of file while hashing range {}..{} of {}",
+                    offset,
+                    offset.saturating_add(length),
+                    path.display()
+                );
+            }
+            identity.update(&buffer[..bytes_read]);
+            remaining -= bytes_read as u64;
+        }
+
+        Ok(identity.value())
+    }
+
     pub fn put_content_inline(&mut self, path: &std::path::Path, inline_byte_max: u64) {
         if self.fields.contains_key("content") {
             return;

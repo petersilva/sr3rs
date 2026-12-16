@@ -19,6 +19,9 @@ use tokio::sync::Mutex;
 static CONNECTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const PUBLISH_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MQTT_DEFAULT_MESSAGE_COUNT_IN_FLIGHT_RECEIVE_MAX: u16 = 20_000;
+// Block manifests are repeated on each partition message and can exceed
+// rumqttc's 10 KiB default by several orders of magnitude.
+const MQTT_DEFAULT_MAX_PACKET_SIZE: u32 = 64 * 1024 * 1024;
 const MQTT_INBOUND_WARN_AT_PERCENT: usize = 60;
 const MQTT_INBOUND_ERROR_AT_PERCENT: usize = 80;
 const MQTT_INBOUND_WARN_RESET_PERCENT: usize = 50;
@@ -148,6 +151,7 @@ impl Mqtt {
             properties.session_expiry_interval = Some(session_expiry_interval);
             options.set_connect_properties(properties);
         }
+        options.set_max_packet_size(Some(MQTT_DEFAULT_MAX_PACKET_SIZE));
 
         if let Some(user) = &broker.user {
             let pass = broker.password.as_deref().unwrap_or("");
@@ -281,16 +285,18 @@ impl Mqtt {
         if self.is_subscriber {
             options.set_receive_maximum(Some(receive_maximum));
             log::info!(
-                "MOTH MQTT in-flight receive limit: messageCountInFlightReceiveMax={} request_capacity={} inbound_capacity={}",
+                "MOTH MQTT in-flight receive limit: messageCountInFlightReceiveMax={} request_capacity={} inbound_capacity={} max_packet_size={}",
                 receive_maximum,
                 cap,
-                cap
+                cap,
+                MQTT_DEFAULT_MAX_PACKET_SIZE
             );
         } else {
             log::info!(
-                "MOTH MQTT request capacity={} (messageCountInFlightReceiveMax={} is only advertised by subscribers)",
+                "MOTH MQTT request capacity={} (messageCountInFlightReceiveMax={} is only advertised by subscribers) max_packet_size={}",
                 cap,
-                receive_maximum
+                receive_maximum,
+                MQTT_DEFAULT_MAX_PACKET_SIZE
             );
         }
         let (client, mut eventloop) = AsyncClient::new(options, cap);
@@ -811,6 +817,20 @@ mod tests {
                 .connect_properties()
                 .and_then(|properties| properties.session_expiry_interval),
             Some(0)
+        );
+    }
+
+    #[test]
+    fn test_connection_options_allow_large_block_manifest_packets() {
+        let broker = Broker::parse("mqtt://alice@localhost/").unwrap();
+        let options = Mqtt::connection_options(&broker, "q1_i01".to_string(), false, Some(u32::MAX));
+
+        assert_eq!(options.max_packet_size(), Some(MQTT_DEFAULT_MAX_PACKET_SIZE));
+        assert_eq!(
+            options
+                .connect_properties()
+                .and_then(|properties| properties.session_expiry_interval),
+            Some(u32::MAX)
         );
     }
 

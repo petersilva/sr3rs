@@ -211,6 +211,7 @@ impl PostFormat for V03 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::Blocks;
 
     #[test]
     fn test_v03_pub_time_preservation() {
@@ -224,5 +225,37 @@ mod tests {
 
         let (exported_body, _, _) = plugin.export_mine(&msg, &serde_json::Value::Null).unwrap();
         assert!(exported_body.contains("20261201T122500"));
+    }
+
+    #[test]
+    fn test_v03_block_manifest_round_trip() {
+        let json_body = r#"{
+            "baseUrl":"http://host/",
+            "relPath":"file.bin",
+            "pubTime":"20261201T122500.123456",
+            "size":2,
+            "identity":{"method":"sha512","value":"last"},
+            "blocks":{
+                "method":"inplace",
+                "size":4,
+                "number":1,
+                "manifest":{
+                    "0":{"size":4,"identity":"first"},
+                    "1":{"size":2,"identity":"last"}
+                }
+            }
+        }"#;
+        let plugin = V03;
+        let msg = plugin
+            .import_mine(json_body.as_bytes(), &HashMap::new(), &serde_json::Value::Null)
+            .unwrap();
+        let blocks = Blocks::from_message(&msg).unwrap().unwrap();
+        assert_eq!(blocks.method, "inplace");
+        assert_eq!(blocks.range(1).unwrap(), (4, 2));
+
+        let (exported_body, _, _) = plugin.export_mine(&msg, &serde_json::Value::Null).unwrap();
+        let exported: serde_json::Value = serde_json::from_str(&exported_body).unwrap();
+        assert_eq!(exported["blocks"]["method"], "inplace");
+        assert_eq!(exported["blocks"]["manifest"]["1"]["size"], 2);
     }
 }
