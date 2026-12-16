@@ -216,6 +216,15 @@ impl CredentialDb {
 mod tests {
     use super::*;
 
+    fn load_credential_lines(content: &str) -> CredentialDb {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.conf");
+        std::fs::write(&path, content).unwrap();
+        let mut db = CredentialDb::new();
+        db.load(&path).unwrap();
+        db
+    }
+
     #[test]
     fn test_parse_credential_with_options() {
         let line = "sftp://alice@herhost/ ssh_keyfile=/home/myself/mykeys/.ssh.id_dsa, passive=false";
@@ -226,6 +235,106 @@ mod tests {
         // Note: we don't have active=true, but passive=false was used via passive keyword override if implemented
         // Actually my parse implementation sets passive=true if it sees "passive".
         // Let's re-verify: "active" sets passive=false.
+    }
+
+    #[test]
+    fn test_normal_password_unquoted() {
+        let url = Url::parse("amqps://user:plainpass@broker.example.com/").unwrap();
+        assert_eq!(url.password(), Some("plainpass"));
+        assert_eq!(url.username(), "user");
+    }
+
+    #[test]
+    fn test_percent_encoded_hash_in_password() {
+        let url = Url::parse("amqps://user:pass%23word@broker.example.com/").unwrap();
+        assert_eq!(urlencoding::decode(url.password().unwrap()).unwrap(), "pass#word");
+        assert!(url.as_str().contains("pass%23word"));
+    }
+
+    #[test]
+    fn test_percent_encoded_at_in_password() {
+        let url = Url::parse("amqps://user:pass%40word@broker.example.com/").unwrap();
+        assert_eq!(urlencoding::decode(url.password().unwrap()).unwrap(), "pass@word");
+        assert!(url.as_str().contains("pass%40word"));
+    }
+
+    #[test]
+    fn test_percent_encoded_colon_in_password() {
+        let url = Url::parse("amqps://user:pass%3aword@broker.example.com/").unwrap();
+        assert_eq!(urlencoding::decode(url.password().unwrap()).unwrap(), "pass:word");
+        assert!(url.password().unwrap().contains("%3"));
+    }
+
+    #[test]
+    fn test_none_password_stays_none() {
+        let url = Url::parse("amqps://broker.example.com/").unwrap();
+        assert_eq!(url.password(), None);
+    }
+
+    #[test]
+    fn test_raw_password_used_for_key_stripping() {
+        let mut db = CredentialDb::new();
+        let url = Url::parse("amqps://user:pass%23word@broker.example.com/").unwrap();
+        let credential = Credential::new(url.clone());
+        let key = db.make_key(&url);
+        db.credentials.insert(key.clone(), credential);
+
+        assert!(!key.contains("pass%23word"));
+        assert!(key.contains("broker.example.com"));
+        assert!(db.get("amqps://user@broker.example.com/").is_some());
+    }
+
+    #[test]
+    fn test_hash_in_password_is_rejected() {
+        let result = Credential::parse("amqps://user:pass#word@broker.example.com/");
+        assert!(
+            result.is_err(),
+            "a literal # must not silently turn the rest of the credential into a URL fragment"
+        );
+    }
+
+    #[test]
+    fn test_hash_in_password_reports_redacted_credential() {
+        let error = Credential::parse("amqps://user:pass#word@broker.example.com/").unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("<secret>"));
+        assert!(!message.contains("pass#word"));
+    }
+
+    #[test]
+    fn test_hash_detection_does_not_add_credential() {
+        let db = load_credential_lines("amqps://user:pass#word@broker.example.com/\n");
+        assert!(db.credentials.is_empty());
+    }
+
+    #[test]
+    fn test_valid_credential_not_falsely_flagged() {
+        let db = load_credential_lines("amqps://user:plainpass@broker.example.com/\n");
+        assert_eq!(db.credentials.len(), 1);
+    }
+
+    #[test]
+    fn test_encoded_hash_not_flagged() {
+        let db = load_credential_lines("amqps://user:pass%23word@broker.example.com/\n");
+        assert_eq!(db.credentials.len(), 1);
+        assert!(db.get("amqps://user@broker.example.com/").is_some());
+    }
+
+    #[test]
+    fn test_anonymous_url_not_flagged() {
+        let db = load_credential_lines("amqps://broker.example.com/\n");
+        assert_eq!(db.credentials.len(), 1);
+    }
+
+    #[test]
+    fn test_add_encoded_password_key_strips_correctly() {
+        let mut db = CredentialDb::new();
+        let credential = Credential::parse("amqps://user:pass%23word@broker.example.com/").unwrap();
+        let key = db.make_key(&credential.url);
+        db.credentials.insert(key.clone(), credential);
+
+        assert!(!key.contains("pass%23word"));
+        assert!(key.contains("broker.example.com"));
     }
 
     #[test]
