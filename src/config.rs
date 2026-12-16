@@ -85,6 +85,9 @@ pub struct Config {
     pub subtopics: Vec<String>,
     pub topic_prefix: Vec<String>,
     pub masks: Vec<Filter>,
+    /// Filename transformation option inherited by masks that don't specify one inline.
+    #[serde(default)]
+    pub filename: Option<String>,
     pub accept_unmatched: bool,
     /// Local destination directory used when this flow writes downloaded files.
     pub directory: PathBuf,
@@ -230,6 +233,7 @@ impl Default for Config {
             subtopics: Vec::new(),
             topic_prefix: vec!["v03".to_string(), "post".to_string()],
             masks: Vec::new(),
+            filename: None,
             max_inflight_messages: 0,
             accept_unmatched: true,
             directory: PathBuf::from("."),
@@ -725,6 +729,14 @@ impl Config {
                     }
                     Ok(())
                 }
+                "filename" => {
+                    if let Some(ref val) = v {
+                        // Python distinguishes the sentinel `None` from the literal
+                        // filename mode `NONE`.
+                        self.filename = (val != "None").then(|| val.to_string());
+                    }
+                    Ok(())
+                }
                 "topicPrefix" => {
                     if let Some(ref val) = v {
                         self.topic_prefix = split_topic_prefix(val);
@@ -733,27 +745,29 @@ impl Config {
                 }
                 "accept" => {
                     if let Some(ref val) = v {
-                        self.masks
-                            .push(Filter::new(val, true, self.directory.clone(), self.mirror).map_err(|e| {
-                                ConfigError::ParseContext {
-                                    file: filename.to_string(),
-                                    line: line_no,
-                                    message: format!("Accept error: {}", e),
-                                }
-                            })?);
+                        let mut filter = Filter::new(val, true, self.directory.clone(), self.mirror).map_err(|e| {
+                            ConfigError::ParseContext {
+                                file: filename.to_string(),
+                                line: line_no,
+                                message: format!("Accept error: {}", e),
+                            }
+                        })?;
+                        filter.filename = inline_filename_option(val).or_else(|| self.filename.clone());
+                        self.masks.push(filter);
                     }
                     Ok(())
                 }
                 "reject" => {
                     if let Some(ref val) = v {
-                        self.masks
-                            .push(Filter::new(val, false, self.directory.clone(), self.mirror).map_err(|e| {
-                                ConfigError::ParseContext {
-                                    file: filename.to_string(),
-                                    line: line_no,
-                                    message: format!("Reject error: {}", e),
-                                }
-                            })?);
+                        let mut filter = Filter::new(val, false, self.directory.clone(), self.mirror).map_err(|e| {
+                            ConfigError::ParseContext {
+                                file: filename.to_string(),
+                                line: line_no,
+                                message: format!("Reject error: {}", e),
+                            }
+                        })?;
+                        filter.filename = inline_filename_option(val).or_else(|| self.filename.clone());
+                        self.masks.push(filter);
                     }
                     Ok(())
                 }
@@ -1929,6 +1943,16 @@ fn split_topic_prefix(v: &str) -> Vec<String> {
     } else {
         v.split('.').map(|s| s.to_string()).collect()
     }
+}
+
+fn inline_filename_option(mask: &str) -> Option<String> {
+    let option = mask.split_whitespace().nth(1)?;
+    let kind = option.split(':').next()?.split('=').next()?;
+    matches!(
+        kind,
+        "None" | "DESTFN" | "DESTFNSCRIPT" | "HEADFN" | "NONE" | "NONESENDER" | "SATNET" | "SENDER" | "WHATFN"
+    )
+    .then(|| option.to_string())
 }
 
 fn parse_count(s: &str) -> u32 {

@@ -17,6 +17,8 @@ pub struct Filter {
     pub directory: PathBuf,
     pub mirror: bool,
     pub strip: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
 }
 
 fn dummy_regex() -> Regex {
@@ -48,6 +50,7 @@ impl Filter {
             directory,
             mirror,
             strip,
+            filename: None,
         })
     }
 
