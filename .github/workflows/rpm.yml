@@ -1,0 +1,101 @@
+name: Build RPM package
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-rpm:
+    name: ${{ matrix.distro }} ${{ matrix.version }} (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Add Fedora/RHEL-compatible targets here as they are validated.
+        include:
+          - distro: fedora
+            version: "45"
+            arch: x86_64
+            image: fedora:45
+
+    steps:
+      - name: Install RPM build dependencies
+        run: |
+          dnf install -y \
+            ca-certificates \
+            cmake \
+            curl \
+            gcc \
+            gcc-c++ \
+            git \
+            gzip \
+            libX11-devel \
+            libXcursor-devel \
+            libXext-devel \
+            libXi-devel \
+            libXinerama-devel \
+            libXrandr-devel \
+            libxcb-devel \
+            libssh2-devel \
+            libxkbcommon-devel \
+            libxkbcommon-x11-devel \
+            make \
+            mesa-libGL-devel \
+            nodejs \
+            openssl-devel \
+            pkgconf-pkg-config \
+            python3-devel \
+            rpm-build \
+            tar \
+            wayland-devel \
+            zlib-devel
+
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+
+      - name: Build RPM
+        shell: bash
+        run: |
+          topdir="${RUNNER_TEMP}/rpmbuild"
+          mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+
+          git archive --format=tar \
+            --prefix=metpx-sr3rs-0.1.0/ HEAD \
+            | gzip -n > "$topdir/SOURCES/metpx-sr3rs-0.1.0.tar.gz"
+          cp packaging/rpm/metpx-sr3rs.spec "$topdir/SPECS/"
+
+          rpmbuild -bb \
+            --define "_topdir $topdir" \
+            "$topdir/SPECS/metpx-sr3rs.spec"
+
+          mkdir -p artifacts
+          find "$topdir/RPMS" -type f -name '*.rpm' \
+            -exec cp -- '{}' artifacts/ \;
+          test -n "$(find artifacts -maxdepth 1 -type f -name '*.rpm' -print -quit)"
+          rpm -qip artifacts/*.rpm
+
+      - name: Upload RPM artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: metpx-sr3rs-${{ matrix.distro }}-${{ matrix.version }}-${{ matrix.arch }}
+          path: artifacts/*.rpm
+          if-no-files-found: error
+          retention-days: 5
