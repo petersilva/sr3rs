@@ -36,7 +36,7 @@ jobs:
             runner: ubuntu-22.04
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Ensure Rustup is available
         shell: bash
@@ -72,9 +72,9 @@ jobs:
           dpkg-deb --info artifacts/*.deb
 
       - name: Upload package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: metpx-sr3rs-ubuntu-${{ matrix.ubuntu }}-${{ matrix.arch }}
           path: artifacts/*.deb
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 5
