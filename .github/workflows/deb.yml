@@ -44,7 +44,7 @@ jobs:
             debian/control
 
       - name: Build binary package
-        run: debuild -us -uc -b
+        run: debuild --prepend-path="$HOME/.cargo/bin" -us -uc -b
 
       - name: Collect and inspect package
         run: |
