@@ -18,6 +18,9 @@ pub trait Moth: Send + Sync {
     /// size the corresponding application buffers.
     fn set_message_count_in_flight_receive_max(&mut self, _maximum: u16) {}
 
+    /// Set the maximum inbound MQTT packet size in bytes.
+    fn set_mqtt_max_message_size(&mut self, _maximum: u32) {}
+
     /// Configure whether subscription setup should declare and/or bind its
     /// queue. Implementations assume the resource already exists when disabled.
     fn set_queue_options(&mut self, _declare: bool, _bind: bool) {}

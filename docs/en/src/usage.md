@@ -32,3 +32,5 @@ Differences from the Python implementation:
        stalling transits. If this number is too low, messages may be lost. Too high, waste of resources.
        sr3rs will produce warnings when it is getting too full.
        This MQTTv5 standard setting establishes the *receive_maximum* setting for consuming flows.
+     * mqttMessageMaxBytes: maximum inbound MQTT packet size in bytes (default 1MiB). Increase it
+       when large block manifests exceed the limit.

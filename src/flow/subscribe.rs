@@ -46,6 +46,7 @@ pub struct MothPublisher {
     pub options: serde_json::Value,
     pub moth: Box<dyn Moth>,
     pub broker: crate::broker::Broker,
+    pub mqtt_max_message_size: u32,
     pub exchanges: Vec<String>,
     pub exchange_declare: bool,
     pub declared: bool,
@@ -66,6 +67,7 @@ impl MothConsumer {
         );
         fresh_moth.set_queue_options(sub.queue.declare, sub.queue.bind);
         fresh_moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
+        fresh_moth.set_mqtt_max_message_size(config.mqtt_max_message_size);
 
         if let Err(error) = subscribe_all_bindings(&mut fresh_moth, sub).await {
             let _ = fresh_moth.close().await;
@@ -86,6 +88,7 @@ impl MothPublisher {
         log::warn!("Reconnecting publisher to broker: {}", self.broker.redacted());
         let _ = self.moth.close().await;
         self.moth = MothFactory::new(&self.broker, false).await?;
+        self.moth.set_mqtt_max_message_size(self.mqtt_max_message_size);
         if self.exchange_declare && !self.declared {
             let mut all_ok = true;
             for exchange in &self.exchanges {
@@ -189,6 +192,7 @@ impl SubscribeFlow {
                 log::info!("Connecting publisher to broker: {}", broker.redacted());
                 let (moth, declared) = match MothFactory::new(&broker, false).await {
                     Ok(mut m) => {
+                        m.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
                         let mut all_ok = true;
                         if declare && p_cfg.exchange_declare {
                             for exchange in &p_cfg.exchange {
@@ -219,6 +223,7 @@ impl SubscribeFlow {
                     options,
                     moth,
                     broker,
+                    mqtt_max_message_size: self.base.config.mqtt_max_message_size,
                     exchanges: p_cfg.exchange.clone(),
                     exchange_declare: p_cfg.exchange_declare,
                     declared,
@@ -252,6 +257,7 @@ impl SubscribeFlow {
                 );
                 m.set_queue_options(sub.queue.declare, sub.queue.bind);
                 m.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
+                m.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
                 let mut setup_ok = true;
                 if declare {
                     if let Err(e) = subscribe_all_bindings(&mut m, sub).await {
@@ -374,6 +380,7 @@ impl SubscribeFlow {
                                         fresh_moth.set_message_count_in_flight_receive_max(
                                             sub.queue.message_count_in_flight_receive_max as u16,
                                         );
+                                        fresh_moth.set_mqtt_max_message_size(config_clone.mqtt_max_message_size);
                                         if subscribe_all_bindings(&mut fresh_moth, sub).await.is_ok() {
                                             if fresh_moth.start_consume().await.is_ok() {
                                                 log::info!("Consumer {} reconnected successfully to {}", idx, broker_clone.redacted());
@@ -395,6 +402,7 @@ impl SubscribeFlow {
                                         fresh_moth.set_message_count_in_flight_receive_max(
                                             sub.queue.message_count_in_flight_receive_max as u16,
                                         );
+                                        fresh_moth.set_mqtt_max_message_size(config_clone.mqtt_max_message_size);
                                         if subscribe_all_bindings(&mut fresh_moth, sub).await.is_ok() {
                                             if fresh_moth.start_consume().await.is_ok() {
                                                 log::info!("Consumer {} reconnected successfully to {}", idx, broker_clone.redacted());
@@ -482,6 +490,7 @@ impl Flow for SubscribeFlow {
                 broker.redacted()
             );
             let mut moth = MothFactory::new(&broker, false).await?;
+            moth.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
 
             for exchange in &p_cfg.exchange {
                 log::info!("Declaring publisher exchange: {}", exchange);
@@ -518,6 +527,7 @@ impl Flow for SubscribeFlow {
             );
             moth.set_queue_options(sub.queue.declare, sub.queue.bind);
             moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
+            moth.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
             moth.declare_queue(&sub.queue.name).await?;
             self.declaration_moths.push(Arc::new(Mutex::new(moth)));
         }
@@ -549,6 +559,7 @@ impl Flow for SubscribeFlow {
             );
             moth.set_queue_options(sub.queue.declare, sub.queue.bind);
             moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
+            moth.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
             // Group bindings by exchange: one subscription may span multiple
             // exchanges (e.g. multi_static_flow's cdnld_f21).
             let mut by_exchange: Vec<(String, Vec<String>)> = Vec::new();

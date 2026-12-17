@@ -45,6 +45,13 @@ fn default_message_count_in_flight_receive_max() -> u32 {
     20_000
 }
 
+pub const DEFAULT_MQTT_MAX_MESSAGE_SIZE: u32 = 1024 * 1024;
+pub const MQTT_MAX_MESSAGE_SIZE_LIMIT: u32 = 268_435_455;
+
+fn default_mqtt_max_message_size() -> u32 {
+    DEFAULT_MQTT_MAX_MESSAGE_SIZE
+}
+
 fn default_block_size() -> u64 {
     1
 }
@@ -81,6 +88,8 @@ pub struct Config {
     pub queue_type: Option<String>,
     #[serde(default = "default_message_count_in_flight_receive_max")]
     pub message_count_in_flight_receive_max: u32,
+    #[serde(default = "default_mqtt_max_message_size")]
+    pub mqtt_max_message_size: u32,
     pub queue_declare: bool,
     pub queue_bind: bool,
     pub cluster: Option<String>,
@@ -229,6 +238,7 @@ impl Default for Config {
             prefetch: 25,
             queue_type: None,
             message_count_in_flight_receive_max: default_message_count_in_flight_receive_max(),
+            mqtt_max_message_size: default_mqtt_max_message_size(),
             queue_declare: true,
             queue_bind: true,
             accel_threshold: 0,
@@ -833,6 +843,12 @@ impl Config {
                 "messageCountInFlightReceiveMax" => {
                     if let Some(ref val) = v {
                         self.message_count_in_flight_receive_max = parse_count(val);
+                    }
+                    Ok(())
+                }
+                "mqttMessageMaxBytes" => {
+                    if let Some(ref val) = v {
+                        self.mqtt_max_message_size = u32::try_from(parse_size(val)).unwrap_or(u32::MAX);
                     }
                     Ok(())
                 }
@@ -1645,6 +1661,12 @@ impl Config {
                 self.message_count_in_flight_receive_max
             )));
         }
+        if !(1..=MQTT_MAX_MESSAGE_SIZE_LIMIT).contains(&self.mqtt_max_message_size) {
+            return Err(ConfigError::Parse(format!(
+                "mqttMessageMaxBytes must be between 1 and {} bytes, got {}",
+                MQTT_MAX_MESSAGE_SIZE_LIMIT, self.mqtt_max_message_size
+            )));
+        }
         for sub in &self.subscriptions {
             if !(1..=u16::MAX as u32).contains(&sub.queue.message_count_in_flight_receive_max) {
                 return Err(ConfigError::Parse(format!(
@@ -2142,6 +2164,19 @@ mod tests {
         config
             .parse_string("messageCountInFlightReceiveMax 65536", "test.conf")
             .unwrap();
+        assert!(config.finalize().is_err());
+    }
+
+    #[test]
+    fn test_parse_mqtt_max_message_size() {
+        let mut config = Config::default();
+        assert_eq!(config.mqtt_max_message_size, 1024 * 1024);
+
+        config.parse_string("mqttMessageMaxBytes 2MiB", "test.conf").unwrap();
+        assert_eq!(config.mqtt_max_message_size, 2 * 1024 * 1024);
+        assert!(config.finalize().is_ok());
+
+        config.parse_string("mqttMessageMaxBytes 256MiB", "test.conf").unwrap();
         assert!(config.finalize().is_err());
     }
 

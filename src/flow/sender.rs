@@ -71,6 +71,7 @@ impl SenderFlow {
                 log::info!("Connecting publisher to broker: {}", broker.redacted());
                 let (moth, declared) = match MothFactory::new(&broker, false).await {
                     Ok(mut m) => {
+                        m.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
                         let mut all_ok = true;
                         if declare && p_cfg.exchange_declare {
                             for exchange in &p_cfg.exchange {
@@ -101,6 +102,7 @@ impl SenderFlow {
                     options,
                     moth,
                     broker,
+                    mqtt_max_message_size: self.base.config.mqtt_max_message_size,
                     exchanges: p_cfg.exchange.clone(),
                     exchange_declare: p_cfg.exchange_declare,
                     declared,
@@ -133,6 +135,7 @@ impl SenderFlow {
                 );
                 m.set_queue_options(sub.queue.declare, sub.queue.bind);
                 m.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
+                m.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
                 let mut setup_ok = true;
                 if declare {
                     let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
@@ -239,6 +242,7 @@ impl Flow for SenderFlow {
                 broker.redacted()
             );
             let mut moth = MothFactory::new(&broker, false).await?;
+            moth.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
 
             for exchange in &p_cfg.exchange {
                 log::info!("Declaring publisher exchange: {}", exchange);
@@ -275,6 +279,7 @@ impl Flow for SenderFlow {
             );
             moth.set_queue_options(sub.queue.declare, sub.queue.bind);
             moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
+            moth.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
             moth.declare_queue(&sub.queue.name).await?;
             self.declaration_moths.push(Arc::new(Mutex::new(moth)));
         }
@@ -306,6 +311,7 @@ impl Flow for SenderFlow {
             );
             moth.set_queue_options(sub.queue.declare, sub.queue.bind);
             moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
+            moth.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
             let topics: Vec<String> = sub.bindings.iter().map(|b| b.topic.clone()).collect();
             let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
             for topic in &topics {

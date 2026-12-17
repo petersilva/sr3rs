@@ -4,6 +4,7 @@
 //
 
 use crate::broker::Broker;
+use crate::config::{DEFAULT_MQTT_MAX_MESSAGE_SIZE, MQTT_MAX_MESSAGE_SIZE_LIMIT};
 use crate::message::Message;
 use crate::moth::Moth;
 use anyhow::{Context, Result};
@@ -19,9 +20,6 @@ use tokio::sync::Mutex;
 static CONNECTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const PUBLISH_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MQTT_DEFAULT_MESSAGE_COUNT_IN_FLIGHT_RECEIVE_MAX: u16 = 20_000;
-// Block manifests are repeated on each partition message and can exceed
-// rumqttc's 10 KiB default by several orders of magnitude.
-const MQTT_DEFAULT_MAX_PACKET_SIZE: u32 = 64 * 1024 * 1024;
 const MQTT_INBOUND_WARN_AT_PERCENT: usize = 60;
 const MQTT_INBOUND_ERROR_AT_PERCENT: usize = 80;
 const MQTT_INBOUND_WARN_RESET_PERCENT: usize = 50;
@@ -54,6 +52,7 @@ pub struct Mqtt {
     queue_name: Option<String>,
     instance: Option<u32>,
     message_count_in_flight_receive_max: u16,
+    max_message_size: u32,
     expire: Option<f64>,
     connection_id: String,
     closed: bool,
@@ -110,6 +109,7 @@ impl Mqtt {
             queue_name: None,
             instance: None,
             message_count_in_flight_receive_max: MQTT_DEFAULT_MESSAGE_COUNT_IN_FLIGHT_RECEIVE_MAX,
+            max_message_size: DEFAULT_MQTT_MAX_MESSAGE_SIZE,
             expire: None,
             connection_id,
             closed: false,
@@ -137,6 +137,7 @@ impl Mqtt {
         client_id: String,
         clean_start: bool,
         session_expiry_interval: Option<u32>,
+        max_message_size: u32,
     ) -> MqttOptions {
         let is_tls = broker.url.scheme() == "mqtts";
         let host = broker.url.host_str().unwrap_or("localhost");
@@ -151,7 +152,7 @@ impl Mqtt {
             properties.session_expiry_interval = Some(session_expiry_interval);
             options.set_connect_properties(properties);
         }
-        options.set_max_packet_size(Some(MQTT_DEFAULT_MAX_PACKET_SIZE));
+        options.set_max_packet_size(Some(max_message_size));
 
         if let Some(user) = &broker.user {
             let pass = broker.password.as_deref().unwrap_or("");
@@ -173,7 +174,7 @@ impl Mqtt {
     /// retained when this cleanup connection disconnects.
     pub async fn purge_session(broker: &Broker, queue_name: &str, instance: u32) -> Result<()> {
         let client_id = Self::format_client_id(Some(queue_name), Some(instance));
-        let options = Self::connection_options(broker, client_id.clone(), true, Some(0));
+        let options = Self::connection_options(broker, client_id.clone(), true, Some(0), DEFAULT_MQTT_MAX_MESSAGE_SIZE);
         let (client, mut eventloop) = AsyncClient::new(options, 16);
         let timeout = std::time::Duration::from_secs(10);
 
@@ -277,6 +278,7 @@ impl Mqtt {
             } else {
                 None
             },
+            self.max_message_size,
         );
         options.set_manual_acks(true);
 
@@ -285,18 +287,18 @@ impl Mqtt {
         if self.is_subscriber {
             options.set_receive_maximum(Some(receive_maximum));
             log::info!(
-                "MOTH MQTT in-flight receive limit: messageCountInFlightReceiveMax={} request_capacity={} inbound_capacity={} max_packet_size={}",
+                "MOTH MQTT in-flight receive limit: messageCountInFlightReceiveMax={} request_capacity={} inbound_capacity={} mqttMessageMaxBytes={}",
                 receive_maximum,
                 cap,
                 cap,
-                MQTT_DEFAULT_MAX_PACKET_SIZE
+                self.max_message_size
             );
         } else {
             log::info!(
-                "MOTH MQTT request capacity={} (messageCountInFlightReceiveMax={} is only advertised by subscribers) max_packet_size={}",
+                "MOTH MQTT request capacity={} (messageCountInFlightReceiveMax={} is only advertised by subscribers) mqttMessageMaxBytes={}",
                 cap,
                 receive_maximum,
-                MQTT_DEFAULT_MAX_PACKET_SIZE
+                self.max_message_size
             );
         }
         let (client, mut eventloop) = AsyncClient::new(options, cap);
@@ -529,6 +531,10 @@ impl Mqtt {
 impl Moth for Mqtt {
     fn set_message_count_in_flight_receive_max(&mut self, maximum: u16) {
         self.message_count_in_flight_receive_max = maximum.max(1);
+    }
+
+    fn set_mqtt_max_message_size(&mut self, maximum: u32) {
+        self.max_message_size = maximum.clamp(1, MQTT_MAX_MESSAGE_SIZE_LIMIT);
     }
 
     fn set_consume_options(&mut self, queue_name: &str, instance: Option<u32>, _prefetch: u16, expire: Option<f64>) {
@@ -808,7 +814,13 @@ mod tests {
     #[test]
     fn test_purge_session_options_reset_the_stored_session() {
         let broker = Broker::parse("mqtt://alice@localhost/").unwrap();
-        let options = Mqtt::connection_options(&broker, Mqtt::format_client_id(Some("q1"), Some(3)), true, Some(0));
+        let options = Mqtt::connection_options(
+            &broker,
+            Mqtt::format_client_id(Some("q1"), Some(3)),
+            true,
+            Some(0),
+            DEFAULT_MQTT_MAX_MESSAGE_SIZE,
+        );
 
         assert_eq!(options.client_id(), "q1_i03");
         assert!(options.clean_start());
@@ -821,17 +833,27 @@ mod tests {
     }
 
     #[test]
-    fn test_connection_options_allow_large_block_manifest_packets() {
+    fn test_connection_options_use_configured_mqtt_max_message_size() {
         let broker = Broker::parse("mqtt://alice@localhost/").unwrap();
-        let options = Mqtt::connection_options(&broker, "q1_i01".to_string(), false, Some(u32::MAX));
+        let configured_size = 2 * 1024 * 1024;
+        let options = Mqtt::connection_options(&broker, "q1_i01".to_string(), false, Some(u32::MAX), configured_size);
 
-        assert_eq!(options.max_packet_size(), Some(MQTT_DEFAULT_MAX_PACKET_SIZE));
+        assert_eq!(options.max_packet_size(), Some(configured_size));
         assert_eq!(
             options
                 .connect_properties()
                 .and_then(|properties| properties.session_expiry_interval),
             Some(u32::MAX)
         );
+    }
+
+    #[tokio::test]
+    async fn test_mqtt_max_message_size_setter_changes_connection_limit() {
+        let broker = Broker::parse("mqtt://alice@localhost/").unwrap();
+        let mut mqtt = Mqtt::new(&broker, true).await.unwrap();
+        mqtt.set_mqtt_max_message_size(2 * 1024 * 1024);
+
+        assert_eq!(mqtt.max_message_size, 2 * 1024 * 1024);
     }
 
     #[test]
