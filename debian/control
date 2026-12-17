@@ -4,7 +4,6 @@ Priority: optional
 Maintainer: Shared Services Canada Supercomputing <ssc.hpc-chp.spc@canada.ca>
 Build-Depends:
  debhelper-compat (= 13),
- rustup,
  pkg-config,
  libssl-dev,
  libssh2-1-dev,

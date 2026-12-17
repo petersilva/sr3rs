@@ -1,0 +1,64 @@
+name: Build Debian package
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-deb:
+    name: Ubuntu ${{ matrix.ubuntu }}
+    runs-on: ubuntu-${{ matrix.ubuntu }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Add supported runner versions here (for example "24.04", "22.04").
+        ubuntu: ["26.04"]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Ensure Rustup is available
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup --version
+
+      - name: Install package build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends devscripts equivs
+          sudo mk-build-deps \
+            --install \
+            --remove \
+            --tool "apt-get -y --no-install-recommends" \
+            debian/control
+
+      - name: Build binary package
+        run: debuild -us -uc -b
+
+      - name: Collect and inspect package
+        run: |
+          mkdir -p artifacts
+          find .. -maxdepth 1 -type f \
+            -name 'metpx-sr3rs_*.deb' \
+            -exec cp -- '{}' artifacts/ \;
+          test -n "$(find artifacts -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          dpkg-deb --info artifacts/*.deb
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: metpx-sr3rs-ubuntu-${{ matrix.ubuntu }}
+          path: artifacts/*.deb
+          if-no-files-found: error
+          retention-days: 14
