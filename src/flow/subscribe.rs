@@ -9,6 +9,7 @@ use crate::message::Message;
 use crate::moth::{DisconnectedMoth, Moth, MothFactory};
 use crate::utils::redact_url;
 use crate::Config;
+use anyhow::Context;
 use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -34,6 +35,38 @@ async fn subscribe_all_bindings(moth: &mut Box<dyn Moth>, sub: &Subscription) ->
         }
     }
     Ok(())
+}
+
+async fn reconnect_subscriber_moth(
+    broker: &crate::broker::Broker,
+    config: &Config,
+    idx: usize,
+) -> anyhow::Result<Box<dyn Moth>> {
+    let sub = config
+        .subscriptions
+        .get(idx)
+        .ok_or_else(|| anyhow::anyhow!("subscription index {} is out of range", idx))?;
+    let mut fresh_moth = MothFactory::new(broker, true).await.context("connecting to broker")?;
+    fresh_moth.set_consume_options(
+        &sub.queue.name,
+        config.moth_instance(),
+        config.prefetch as u16,
+        sub.queue.expire,
+    );
+    fresh_moth.set_queue_options(sub.queue.declare, sub.queue.bind);
+    fresh_moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
+    fresh_moth.set_mqtt_max_message_size(config.mqtt_max_message_size);
+
+    if let Err(error) = subscribe_all_bindings(&mut fresh_moth, sub).await {
+        let _ = fresh_moth.close().await;
+        return Err(error).context("restoring subscription bindings");
+    }
+    if let Err(error) = fresh_moth.start_consume().await {
+        let _ = fresh_moth.close().await;
+        return Err(error).context("starting consumer");
+    }
+
+    Ok(fresh_moth)
 }
 
 pub struct MothConsumer {
@@ -312,6 +345,7 @@ impl SubscribeFlow {
             let handle = tokio::spawn(async move {
                 let mut current_moth = moth;
                 let mut backoff_secs = 1;
+                let mut reconnect_attempt = 0u64;
 
                 loop {
                     tokio::select! {
@@ -361,6 +395,7 @@ impl SubscribeFlow {
                             match msg_res {
                                 Ok(Some(mut msg)) => {
                                     backoff_secs = 1;
+                                    reconnect_attempt = 0;
                                     msg.delete_on_post.insert("_consumer_idx".to_string(), idx_str.clone());
                                     msg.delete_on_post.insert("_gathered_from_mq".to_string(), "true".to_string());
                                     if tx.send(msg).await.is_err() {
@@ -369,46 +404,87 @@ impl SubscribeFlow {
                                     }
                                 }
                                 Ok(None) => {
-                                    log::warn!("Consumer {} stream ended for {}. Attempting reconnect in {}s...", idx, broker_clone.redacted(), backoff_secs);
-                                    tokio::time::sleep(tokio::time::Duration::from_secs(backoff_secs)).await;
-                                    backoff_secs = (backoff_secs * 2).min(30);
+                                    reconnect_attempt += 1;
+                                    let wait_secs = backoff_secs;
+                                    log::warn!(
+                                        "Consumer {} stream ended for {}. Reconnect attempt {} in {}s",
+                                        idx,
+                                        broker_clone.redacted(),
+                                        reconnect_attempt,
+                                        wait_secs
+                                    );
+                                    tokio::time::sleep(tokio::time::Duration::from_secs(wait_secs)).await;
+                                    backoff_secs = (wait_secs * 2).min(30);
 
-                                    if let Ok(mut fresh_moth) = MothFactory::new(&broker_clone, true).await {
-                                        let sub = &config_clone.subscriptions[idx];
-                                        fresh_moth.set_consume_options(&sub.queue.name, config_clone.moth_instance(), config_clone.prefetch as u16, sub.queue.expire);
-                                        fresh_moth.set_queue_options(sub.queue.declare, sub.queue.bind);
-                                        fresh_moth.set_message_count_in_flight_receive_max(
-                                            sub.queue.message_count_in_flight_receive_max as u16,
-                                        );
-                                        fresh_moth.set_mqtt_max_message_size(config_clone.mqtt_max_message_size);
-                                        if subscribe_all_bindings(&mut fresh_moth, sub).await.is_ok() {
-                                            if fresh_moth.start_consume().await.is_ok() {
-                                                log::info!("Consumer {} reconnected successfully to {}", idx, broker_clone.redacted());
-                                                current_moth = fresh_moth;
-                                                backoff_secs = 1;
-                                            }
+                                    log::info!(
+                                        "Consumer {} reconnect attempt {}: connecting to {}",
+                                        idx,
+                                        reconnect_attempt,
+                                        broker_clone.redacted()
+                                    );
+                                    match reconnect_subscriber_moth(&broker_clone, &config_clone, idx).await {
+                                        Ok(fresh_moth) => {
+                                            log::info!(
+                                                "Consumer {} reconnect attempt {} succeeded for {}",
+                                                idx,
+                                                reconnect_attempt,
+                                                broker_clone.redacted()
+                                            );
+                                            current_moth = fresh_moth;
+                                            backoff_secs = 1;
+                                            reconnect_attempt = 0;
+                                        }
+                                        Err(e) => {
+                                            log::warn!(
+                                                "Consumer {} reconnect attempt {} failed for {}: {:#}",
+                                                idx,
+                                                reconnect_attempt,
+                                                broker_clone.redacted(),
+                                                e
+                                            );
                                         }
                                     }
                                 }
                                 Err(e) => {
-                                    log::error!("Consumer {} error from {}: {}. Reconnecting in {}s...", idx, broker_clone.redacted(), e, backoff_secs);
-                                    tokio::time::sleep(tokio::time::Duration::from_secs(backoff_secs)).await;
-                                    backoff_secs = (backoff_secs * 2).min(30);
+                                    reconnect_attempt += 1;
+                                    let wait_secs = backoff_secs;
+                                    log::warn!(
+                                        "Consumer {} consume failed from {}: {:#}. Reconnect attempt {} in {}s",
+                                        idx,
+                                        broker_clone.redacted(),
+                                        e,
+                                        reconnect_attempt,
+                                        wait_secs
+                                    );
+                                    tokio::time::sleep(tokio::time::Duration::from_secs(wait_secs)).await;
+                                    backoff_secs = (wait_secs * 2).min(30);
 
-                                    if let Ok(mut fresh_moth) = MothFactory::new(&broker_clone, true).await {
-                                        let sub = &config_clone.subscriptions[idx];
-                                        fresh_moth.set_consume_options(&sub.queue.name, config_clone.moth_instance(), config_clone.prefetch as u16, sub.queue.expire);
-                                        fresh_moth.set_queue_options(sub.queue.declare, sub.queue.bind);
-                                        fresh_moth.set_message_count_in_flight_receive_max(
-                                            sub.queue.message_count_in_flight_receive_max as u16,
-                                        );
-                                        fresh_moth.set_mqtt_max_message_size(config_clone.mqtt_max_message_size);
-                                        if subscribe_all_bindings(&mut fresh_moth, sub).await.is_ok() {
-                                            if fresh_moth.start_consume().await.is_ok() {
-                                                log::info!("Consumer {} reconnected successfully to {}", idx, broker_clone.redacted());
-                                                current_moth = fresh_moth;
-                                                backoff_secs = 1;
-                                            }
+                                    log::info!(
+                                        "Consumer {} reconnect attempt {}: connecting to {}",
+                                        idx,
+                                        reconnect_attempt,
+                                        broker_clone.redacted()
+                                    );
+                                    match reconnect_subscriber_moth(&broker_clone, &config_clone, idx).await {
+                                        Ok(fresh_moth) => {
+                                            log::info!(
+                                                "Consumer {} reconnect attempt {} succeeded for {}",
+                                                idx,
+                                                reconnect_attempt,
+                                                broker_clone.redacted()
+                                            );
+                                            current_moth = fresh_moth;
+                                            backoff_secs = 1;
+                                            reconnect_attempt = 0;
+                                        }
+                                        Err(e) => {
+                                            log::warn!(
+                                                "Consumer {} reconnect attempt {} failed for {}: {:#}",
+                                                idx,
+                                                reconnect_attempt,
+                                                broker_clone.redacted(),
+                                                e
+                                            );
                                         }
                                     }
                                 }
