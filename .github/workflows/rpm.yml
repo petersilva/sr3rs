@@ -77,7 +77,7 @@ jobs:
           topdir="${RUNNER_TEMP}/rpmbuild"
           mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
 
-          git archive --format=tar \
+          git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar \
             --prefix=metpx-sr3rs-0.1.0/ HEAD \
             | gzip -n > "$topdir/SOURCES/metpx-sr3rs-0.1.0.tar.gz"
           cp packaging/rpm/metpx-sr3rs.spec "$topdir/SPECS/"
