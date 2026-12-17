@@ -9,7 +9,6 @@ on:
       - hoho
 
     paths-ignore:
-      - '.github/**'
       - 'debian/changelog'
       - 'TODO.txt'
 
@@ -23,7 +22,11 @@ on:
 
 jobs:
 
+  build-deb:
+    uses: ./.github/workflows/deb.yml
+
   run_sr_insects_tests:
+    needs: build-deb
 
     strategy:
       # Don't cancel the entire matrix when one job fails
@@ -58,11 +61,17 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Download sr3rs package for this Ubuntu release
+        uses: actions/download-artifact@v4
+        with:
+          name: metpx-sr3rs-${{ matrix.osver }}-amd64
+          path: ${{ runner.temp }}/sr3rs-deb
 
       - name: Install dependencies
         run: |
-          travis/add_sr3rs.sh
+          cd "${RUNNER_TEMP}/sr3rs-deb"
+          sudo apt-get update
+          sudo apt-get install -y ./*.deb
           travis/flow_autoconfig.sh
           travis/ssh_localhost.sh
 

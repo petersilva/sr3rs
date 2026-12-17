@@ -2,6 +2,7 @@ name: Build Debian package
 
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     tags:
       - "v*"
@@ -11,13 +12,25 @@ permissions:
 
 jobs:
   build-deb:
-    name: Ubuntu ${{ matrix.ubuntu }}
-    runs-on: ubuntu-${{ matrix.ubuntu }}
+    name: Ubuntu ${{ matrix.ubuntu }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        # Add supported runner versions here (for example "24.04", "22.04").
-        ubuntu: ["26.04"]
+        # Add two entries per Ubuntu release to extend the OS matrix.
+        include:
+          - ubuntu: "26.04"
+            arch: amd64
+            runner: ubuntu-26.04
+          - ubuntu: "26.04"
+            arch: arm64
+            runner: ubuntu-26.04-arm
+          - ubuntu: "24.04"
+            arch: amd64
+            runner: ubuntu-24.04
+          - ubuntu: "24.04"
+            arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -58,7 +71,7 @@ jobs:
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: metpx-sr3rs-ubuntu-${{ matrix.ubuntu }}
+          name: metpx-sr3rs-ubuntu-${{ matrix.ubuntu }}-${{ matrix.arch }}
           path: artifacts/*.deb
           if-no-files-found: error
           retention-days: 14
