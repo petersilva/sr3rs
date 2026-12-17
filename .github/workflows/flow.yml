@@ -6,7 +6,7 @@ on:
     types: [opened, edited, reopened]
   push:
     branches:
-      - main
+      - hoho
 
     paths-ignore:
       - '.github/**'
