@@ -3,3 +3,6 @@
 /docs/**/book
 .aider*
 /public/
+debian/rustup-home/
+debian/metpx-sr3rs/
+debian/build/

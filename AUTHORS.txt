@@ -1,15 +1,18 @@
 
-The thing that wrote the vast majority of the code is Gemini-AI
-With extensive guided by Peter Silva.
+The thing that wrote the vast majority of the code is written by AI
+with extensive guided by Peter Silva.
 
 https://github.com/MetPX/sarracenia/commits?author=petersilva
 
 It is a proof of concept for Peter to learn some rust and AI at the same time.
 
-The implementation method was to tell Gemini to re-implement the python version, ( https://github.com/MetPX/sarracenia )
-copying the design, in Rust. Proceeding iteratively from a small core, towards a reasonable subset.
-Lots of copying of tests from there also. So realistically, everyone who contributed to the Python
-version also contributed to this one, since it is a copy.
+The implementation method started by asking Gemini to re-implement the python version, ( https://github.com/MetPX/sarracenia )
+copying the design in Rust. Proceeding iteratively from a small core, towards a reasonable subset.
+Lots of copying of tests from there also.  Gemini got expensive, so switched to OpenCode,
+and used many diferent models: Flint, GPT, MiMo, and they are all working well. It's
+just a matter of minimal spending.
+
+So realistically, everyone who contributed to the Python version also contributed to this one, since it is a copy.
 
 https://github.com/MetPX/sarracenia/blob/development/AUTHORS.rst
 

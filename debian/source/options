@@ -1,0 +1,5 @@
+--tar-ignore=target
+--tar-ignore=dist
+--tar-ignore=debian/build
+--tar-ignore=debian/cargo-home
+--tar-ignore=debian/rustup-home

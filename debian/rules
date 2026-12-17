@@ -1,0 +1,28 @@
+#!/usr/bin/make -f
+
+export CARGO_TARGET_DIR = $(CURDIR)/debian/build
+export CARGO_HOME = $(CURDIR)/debian/cargo-home
+export RUSTUP_HOME = $(CURDIR)/debian/rustup-home
+
+RUST_TOOLCHAIN = 1.99.1
+
+%:
+	dh $@ --buildsystem=none
+
+override_dh_auto_configure:
+	rustup toolchain install $(RUST_TOOLCHAIN) --profile minimal --no-self-update
+
+override_dh_auto_build:
+	rustup run $(RUST_TOOLCHAIN) cargo build --locked --release \
+		--bin sr3rs \
+		--bin sr3rs_post \
+		--bin sr3rs_ui
+
+override_dh_auto_test:
+	rustup run $(RUST_TOOLCHAIN) cargo test --locked --release --lib
+
+override_dh_auto_install:
+	:
+
+override_dh_auto_clean:
+	rm -rf debian/build

@@ -1,0 +1,5 @@
+metpx-sr3rs (0.1.0~ppa1) resolute; urgency=medium
+
+  * Initial Ubuntu 26.04 PPA package.
+
+ -- Peter Silva <peter@bsqt.homeip.net>  Thu, 17 Dec 2026 00:00:00 +0000

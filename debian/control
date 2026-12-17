@@ -1,0 +1,40 @@
+Source: metpx-sr3rs
+Section: net
+Priority: optional
+Maintainer: Shared Services Canada Supercomputing <ssc.hpc-chp.spc@canada.ca>
+Build-Depends:
+ debhelper-compat (= 13),
+ rustup,
+ pkg-config,
+ libssl-dev,
+ libssh2-1-dev,
+ python3-dev,
+ libgl-dev,
+ libwayland-dev,
+ libx11-dev,
+ libxkbcommon-dev,
+ libxkbcommon-x11-dev,
+ libxcb1-dev,
+ libxcb-randr0-dev,
+ libxcb-shape0-dev,
+ libxcb-xfixes0-dev,
+ libxcb-xinerama0-dev,
+ libxcb-render0-dev,
+ libxcb-shm0-dev,
+ libxcb-keysyms1-dev,
+ libxcb-icccm4-dev
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/petersilva/sr3rs
+
+Package: metpx-sr3rs
+Architecture: any
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends}
+Recommends: python3
+Suggests: rabbitmq-server
+Description: Rust implementation of Sarracenia v3
+ sr3rs publishes and consumes file-advertisement messages to distribute
+ files through configurable data flows. It includes the sr3rs command-line
+ tools and native configuration UI.

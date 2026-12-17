@@ -1,0 +1,11 @@
+This is an initial Launchpad PPA packaging pass targeting Ubuntu 26.04
+(resolute). The build installs the Rust 1.99.1 toolchain with the Ubuntu
+rustup package and uses the repository's Cargo.lock unchanged.
+
+The build downloads the pinned Rust toolchain and resolves crates from
+crates.io. If the Launchpad builder does not permit that network access, the
+source package will need to provide the toolchain and/or vendored crate
+sources.
+
+The package installs the CLI, file poster, and native UI together. It does
+not install a systemd service or create a system account/configuration.
