@@ -31,6 +31,9 @@ jobs:
           - ubuntu: "24.04"
             arch: arm64
             runner: ubuntu-24.04-arm
+          - ubuntu: "22.04"
+            arch: amd64
+            runner: ubuntu-22.04
     steps:
       - name: Check out source
         uses: actions/checkout@v4

@@ -69,9 +69,8 @@ jobs:
 
       - name: Install dependencies
         run: |
-          cd "${RUNNER_TEMP}/sr3rs-deb"
           sudo apt-get update
-          sudo apt-get install -y ./*.deb
+          sudo apt-get install -y "${RUNNER_TEMP}/sr3rs-deb/"*.deb
           travis/flow_autoconfig.sh
           travis/ssh_localhost.sh
 
