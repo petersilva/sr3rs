@@ -6,7 +6,7 @@ on:
     types: [opened, edited, reopened]
   push:
     branches:
-      - hoho
+      - main
 
     paths-ignore:
       - 'debian/changelog'
