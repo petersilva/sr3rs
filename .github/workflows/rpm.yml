@@ -34,13 +34,15 @@ jobs:
             image: rockylinux/rockylinux:10
 
     steps:
-      - name: Enable Rocky CRB repository
+      - name: Enable Rocky CRB and EPEL repositories
         if: ${{ matrix.distro == 'rocky' }}
         shell: bash
         run: |
           sed -i '/^\[crb\]/,/^\[/{s/^enabled=0$/enabled=1/;}' \
             /etc/yum.repos.d/rocky.repo
-          dnf repolist --enabled crb
+          dnf install -y \
+            "https://dl.fedoraproject.org/pub/epel/epel-release-latest-${{ matrix.version }}.noarch.rpm"
+          dnf repolist --enabled
 
       - name: Install RPM build dependencies
         run: |
