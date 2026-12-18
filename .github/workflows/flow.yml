@@ -93,6 +93,56 @@ jobs:
       - name: Install MQTT broker (mosquitto)
         if: ${{ matrix.mqp == 'mqtt' || matrix.always_needs_mqtt == true }}
         run: travis/flow_autoconfig_add_mosquitto.sh
+
+      - name: Diagnose dynamic-flow broker connectivity
+        if: ${{ matrix.which_test == 'dynamic_flow' }}
+        continue-on-error: true
+        run: |
+          timeout 40s python3 -u - <<'PY'
+          import socket
+          import ssl
+          import time
+
+          host = "hpfx.collab.science.gc.ca"
+          port = 5671
+          print(f"Runner: {socket.gethostname()}")
+          try:
+              answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+          except OSError as error:
+              print(f"DNS lookup FAILED for {host}: {error}")
+              answers = []
+
+          seen = set()
+          for family, socktype, proto, _, address in answers:
+              key = (family, address)
+              if key in seen:
+                  continue
+              seen.add(key)
+              family_name = "IPv6" if family == socket.AF_INET6 else "IPv4"
+              raw = socket.socket(family, socktype, proto)
+              raw.settimeout(5)
+              started = time.monotonic()
+              try:
+                  raw.connect(address)
+                  print(f"{family_name} TCP {address}: connected in {time.monotonic() - started:.2f}s")
+                  try:
+                      tls = ssl.create_default_context().wrap_socket(raw, server_hostname=host)
+                      print(f"{family_name} TLS {address}: {tls.version()} handshake succeeded")
+                      tls.close()
+                  except Exception as error:
+                      print(f"{family_name} TLS {address}: handshake FAILED: {error}")
+                      raw.close()
+              except OSError as error:
+                  print(f"{family_name} TCP {address}: connect FAILED after {time.monotonic() - started:.2f}s: {error}")
+                  raw.close()
+
+          for port in (5672, 1883):
+              try:
+                  with socket.create_connection(("127.0.0.1", port), timeout=2):
+                      print(f"Local TCP 127.0.0.1:{port}: connected")
+              except OSError as error:
+                  print(f"Local TCP 127.0.0.1:{port}: unavailable: {error}")
+          PY
         
       - name: Setup ${{ matrix.which_test }} test.
         run: |
