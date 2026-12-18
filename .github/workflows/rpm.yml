@@ -27,11 +27,11 @@ jobs:
           - distro: ubi
             version: "9"
             arch: x86_64
-            image: registry.access.redhat.com/ubi9/ubi:9
+            image: registry.access.redhat.com/ubi9/ubi:9.7
           - distro: ubi
             version: "10"
             arch: x86_64
-            image: registry.access.redhat.com/ubi10/ubi:10
+            image: registry.access.redhat.com/ubi10/ubi:10.1
 
     steps:
       - name: Install RPM build dependencies
