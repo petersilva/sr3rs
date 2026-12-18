@@ -13,8 +13,14 @@ The documentation there should apply to this software, just replacing sr3 with s
 
 
 ## Contents
-- [Architecture](architecture.md)
+
+- [Installation](install.md)
 - [Usage](usage.md)
-- [Status](status.md)
 - [Rust API documentation](/rustapi/)
+
+
+## Development & Contributions
+
+- [Architecture](architecture.md)
+- [Status](status.md)
 

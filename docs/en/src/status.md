@@ -4,11 +4,15 @@
 Tracking what is going on in the project.
 
 Got to this point by running flow tests:
- * static, no\_mirror, flakey, restart, dynamic, multi\_static now all pass.
+ * static, no\_mirror, flakey, restart, dynamic, multi\_static, and partitioned now all pass.
  * ubuntu 24.04 and 26.04
  * on mqtt and amqp 0.91
 
-So can use those for re-factoring and regression testing.
+In December 2026, this is passing more tests than the Python implementation, but
+there is zero real-world use of sr3rs so far.
+
+Now that all these tests are passing, we have a baseline we 
+can use for re-factoring and regression testing.
 
 
 This was initially done using the python version as a crutch:
@@ -142,6 +146,7 @@ will override the presence of the rust implementation and run sr3
 
 Elements already addressed in the current implementation.
 
+ * github building debian and rpm packages.
  * GUI add show button to see resolved configuration.
  * GUI auto layout with barycenter method for much prettier start point.
  * GUI group selection.
@@ -171,7 +176,7 @@ Elements already addressed in the current implementation.
  * NEW/STOPPED subscriptions.json created
  * post of a directory posts whole tree.
  * enable and disable actions.
- * edit edit action.
+ * edit action.
  * de-duplication in subscriptions.json.
  * refactor to reproduce moth class with mqtt v5 support
  * flowcb plugin architecture. but for now, no dynamic ones.

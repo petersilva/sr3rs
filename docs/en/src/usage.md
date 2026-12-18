@@ -6,7 +6,7 @@ main documentation for that is at https://metpx.github.io/sarracenia/
 
 Behaviours and options defined over there should, in general, work the same in sr3rs.
 
-Differences from the Python implementation:
+Differences from sr3 (the Python implementation):
 
  * All components defaults in \<component\>/default.inc so they are user visible, and can be changed by the user.
    This means we can be a bit more opinionated about defaults, since users can change them if they disagree.
