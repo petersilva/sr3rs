@@ -1738,6 +1738,9 @@ impl Config {
             vars.insert("BROKER_USER".to_string(), "anonymous".to_string());
         }
         vars.insert("COMPONENT".to_string(), self.component.clone());
+        // Python's config expansion supports these legacy aliases as well as the
+        // canonical Rust-facing names.
+        vars.insert("PROGRAM".to_string(), self.component.clone());
         vars.insert(
             "CONFIG".to_string(),
             self.configname.clone().unwrap_or_else(|| "unknown".to_string()),
@@ -1745,13 +1748,16 @@ impl Config {
 
         let user = std::env::var("USER").unwrap_or_else(|_| "unknown".to_string());
         let hostname = "localhost".to_string();
-        let queue_share = format!("{}_{}", user, hostname);
+        let queue_share = format!("{}_{}_{}", user, hostname, self.rand8);
 
         vars.insert("QUEUESHARE".to_string(), queue_share);
         vars.insert("HOSTNAME".to_string(), hostname);
         vars.insert("USER".to_string(), user);
         vars.insert("RAND4".to_string(), self.rand4.clone());
         vars.insert("RAND8".to_string(), self.rand8.clone());
+        // RANDID is a per-configuration four-hex identifier in Python. Use the
+        // persisted rand4 value so the expanded queue name remains stable across runs.
+        vars.insert("RANDID".to_string(), self.rand4.clone());
 
         variable_expansion::expand_variables(&self.queue_name, &vars)
     }

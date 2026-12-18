@@ -803,6 +803,35 @@ fn test_subscription() {
 }
 
 #[test]
+fn test_queue_name_expands_python_aliases() {
+    let mut config = Config::default();
+    config.component = "shovel".to_string();
+    config.configname = Some("t_dd1_f00".to_string());
+    config.rand4 = "1a2b".to_string();
+    config.rand8 = "1234abcd".to_string();
+    config.queue_name = "q_${BROKER_USER}.${PROGRAM}.${CONFIG}.${HOSTNAME}.${RANDID}".to_string();
+    config
+        .parse_string("broker amqp://tfeed@localhost", "shovel/t_dd1_f00")
+        .unwrap();
+
+    assert_eq!(config.resolve_queue_name(), "q_tfeed.shovel.t_dd1_f00.localhost.1a2b");
+}
+
+#[test]
+fn test_default_queue_share_includes_persisted_rand8() {
+    let mut config = Config::default();
+    config.component = "subscribe".to_string();
+    config.configname = Some("example".to_string());
+    config.rand8 = "1234abcd".to_string();
+
+    let user = std::env::var("USER").unwrap_or_else(|_| "unknown".to_string());
+    assert_eq!(
+        config.resolve_queue_name(),
+        format!("q_anonymous.subscribe.example.{user}_localhost_1234abcd")
+    );
+}
+
+#[test]
 fn test_broker_finalize() {
     let mut config = Config::default();
     config.component = "subscribe".to_string();
