@@ -50,7 +50,7 @@ jobs:
           dnf install -y \
             ca-certificates \
             cmake \
-            curl \
+            curl-minimal \
             gcc \
             gcc-c++ \
             git \
