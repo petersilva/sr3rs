@@ -11,6 +11,7 @@ use async_trait::async_trait;
 pub mod amqp091;
 pub mod amqp1;
 pub mod mqtt;
+pub mod publisher;
 
 #[async_trait]
 pub trait Moth: Send + Sync {

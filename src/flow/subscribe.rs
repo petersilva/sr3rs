@@ -6,6 +6,7 @@
 use crate::config::subscription::Subscription;
 use crate::flow::{BaseFlow, Flow, Worklist};
 use crate::message::Message;
+pub use crate::moth::publisher::MothPublisher;
 use crate::moth::{DisconnectedMoth, Moth, MothFactory};
 use crate::utils::redact_url;
 use crate::Config;
@@ -75,16 +76,6 @@ pub struct MothConsumer {
     pub subscription_idx: usize,
 }
 
-pub struct MothPublisher {
-    pub options: serde_json::Value,
-    pub moth: Box<dyn Moth>,
-    pub broker: crate::broker::Broker,
-    pub mqtt_max_message_size: u32,
-    pub exchanges: Vec<String>,
-    pub exchange_declare: bool,
-    pub declared: bool,
-}
-
 impl MothConsumer {
     pub async fn reconnect(&mut self, config: &Config) -> anyhow::Result<()> {
         log::warn!("Reconnecting consumer to broker: {}", self.broker.redacted());
@@ -112,29 +103,6 @@ impl MothConsumer {
         }
         self.moth = fresh_moth;
 
-        Ok(())
-    }
-}
-
-impl MothPublisher {
-    pub async fn reconnect(&mut self) -> anyhow::Result<()> {
-        log::warn!("Reconnecting publisher to broker: {}", self.broker.redacted());
-        let _ = self.moth.close().await;
-        self.moth = MothFactory::new(&self.broker, false).await?;
-        self.moth.set_mqtt_max_message_size(self.mqtt_max_message_size);
-        if self.exchange_declare && !self.declared {
-            let mut all_ok = true;
-            for exchange in &self.exchanges {
-                log::info!("Declaring publisher exchange: {}", exchange);
-                if let Err(e) = self.moth.declare_exchange(exchange, "topic").await {
-                    log::warn!("Failed to declare publisher exchange {}: {}", exchange, e);
-                    all_ok = false;
-                }
-            }
-            if all_ok {
-                self.declared = true;
-            }
-        }
         Ok(())
     }
 }
@@ -212,55 +180,9 @@ impl SubscribeFlow {
         // Always connect publishers if consuming or explicitly requested
         if consume {
             let publishers_config = self.base.config.publishers.clone();
-            for (idx, p_cfg) in publishers_config.into_iter().enumerate() {
-                let cred = p_cfg
-                    .broker
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("Publisher missing broker credentials"))?;
-
-                let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
-                broker.user = Some(cred.url.username().to_string());
-                broker.password = cred.url.password().map(String::from);
-
-                log::info!("Connecting publisher to broker: {}", broker.redacted());
-                let (moth, declared) = match MothFactory::new(&broker, false).await {
-                    Ok(mut m) => {
-                        m.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
-                        let mut all_ok = true;
-                        if declare && p_cfg.exchange_declare {
-                            for exchange in &p_cfg.exchange {
-                                if let Err(e) = m.declare_exchange(exchange, "topic").await {
-                                    log::warn!("Failed to declare publisher exchange {}: {}", exchange, e);
-                                    all_ok = false;
-                                }
-                            }
-                        }
-                        (m, !p_cfg.exchange_declare || (declare && all_ok))
-                    }
-                    Err(e) => {
-                        log::warn!(
-                            "Initial publisher connect to {} failed ({}); will reconnect on publish",
-                            broker.redacted(),
-                            e
-                        );
-                        (Box::new(DisconnectedMoth) as Box<dyn Moth>, false)
-                    }
-                };
-
-                let mut options = serde_json::to_value(&self.base.config).unwrap_or(serde_json::json!({}));
-                if let Some(obj) = options.as_object_mut() {
-                    obj.insert("publisher_index".to_string(), serde_json::json!(idx));
-                }
-
-                self.publishers.push(Arc::new(Mutex::new(MothPublisher {
-                    options,
-                    moth,
-                    broker,
-                    mqtt_max_message_size: self.base.config.mqtt_max_message_size,
-                    exchanges: p_cfg.exchange.clone(),
-                    exchange_declare: p_cfg.exchange_declare,
-                    declared,
-                })));
+            for idx in 0..publishers_config.len() {
+                let publisher = MothPublisher::connect(&self.base.config, idx, declare).await?;
+                self.publishers.push(Arc::new(Mutex::new(publisher)));
             }
         }
 
@@ -915,112 +837,6 @@ impl Flow for SubscribeFlow {
         for moth_mutex in &self.declaration_moths {
             let mut moth = moth_mutex.lock().await;
             let _ = moth.close().await;
-        }
-        Ok(())
-    }
-}
-
-impl MothPublisher {
-    pub async fn publish_mut(&mut self, msg: &Message) -> anyhow::Result<()> {
-        if self.moth.is_closed() {
-            let _ = self.reconnect().await;
-        }
-
-        let exchanges = self.exchanges.clone();
-        if exchanges.is_empty() {
-            return Ok(());
-        }
-
-        let target_exchanges: Vec<&String> = if exchanges.len() == 1 {
-            vec![&exchanges[0]]
-        } else {
-            let split_path = if let Some(p) = msg.delete_on_post.get("_post_rel_path") {
-                p.clone()
-            } else if !msg.rel_path.is_empty() {
-                msg.rel_path.clone()
-            } else if let Some(p) = msg.fields.get("retrievePath") {
-                p.clone()
-            } else if let (Some(dir), Some(file)) = (msg.delete_on_post.get("new_dir"), msg.delete_on_post.get("new_file")) {
-                if dir.is_empty() || dir == "." {
-                    file.clone()
-                } else {
-                    format!("{}/{}", dir, file)
-                }
-            } else {
-                String::new()
-            };
-
-            let idx = if let Some(override_val) = msg.delete_on_post.get("exchangeSplitOverride") {
-                override_val.parse::<usize>().unwrap_or(0) % exchanges.len()
-            } else if !split_path.is_empty() {
-                let mut crc = flate2::Crc::new();
-                crc.update(split_path.as_bytes());
-                (crc.sum() as usize) % exchanges.len()
-            } else {
-                0
-            };
-            vec![&exchanges[idx]]
-        };
-
-        let attempts = self
-            .options
-            .get("attempts")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as u32)
-            .unwrap_or(3)
-            .max(1);
-
-        for exchange in target_exchanges {
-            let mut last_err = None;
-            let mut published = false;
-
-            for attempt in 1..=attempts {
-                if self.moth.is_closed() {
-                    if let Err(e) = self.reconnect().await {
-                        if attempts > 1 {
-                            log::warn!(
-                                "Publish attempt {}/{} failed to connect for exchange {}: {}. Retrying...",
-                                attempt,
-                                attempts,
-                                exchange,
-                                e
-                            );
-                        }
-                        last_err = Some(e);
-                        if attempt < attempts {
-                            tokio::time::sleep(tokio::time::Duration::from_millis(250 * attempt as u64)).await;
-                        }
-                        continue;
-                    }
-                }
-
-                match self.moth.publish(exchange, "", msg, &self.options).await {
-                    Ok(_) => {
-                        published = true;
-                        break;
-                    }
-                    Err(e) => {
-                        log::warn!(
-                            "Publish attempt {}/{} failed for exchange {}: {}. Retrying reconnect...",
-                            attempt,
-                            attempts,
-                            exchange,
-                            e
-                        );
-                        last_err = Some(e);
-                        let _ = self.reconnect().await;
-                        if attempt < attempts {
-                            tokio::time::sleep(tokio::time::Duration::from_millis(250 * attempt as u64)).await;
-                        }
-                    }
-                }
-            }
-
-            if !published {
-                if let Some(e) = last_err {
-                    return Err(e);
-                }
-            }
         }
         Ok(())
     }

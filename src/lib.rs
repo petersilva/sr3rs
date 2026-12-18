@@ -24,6 +24,8 @@ pub mod moth;
 pub mod filemetadata;
 pub mod identity;
 pub mod postformat;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod posting;
 pub mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod utils;

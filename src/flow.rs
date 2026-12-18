@@ -1089,65 +1089,7 @@ pub trait Flow: Send + Sync {
     }
 
     fn message_adjust_post(&self, m: &mut Message, p: &crate::config::publisher::Publisher) {
-        //crate::info!("message_adjust_post publisher p: {:?}", p );
-        crate::info!(
-            "message_adjust_post new_dir: {:?} new_file: {:?}",
-            m.delete_on_post.get("new_dir").unwrap(),
-            m.delete_on_post.get("new_file").unwrap()
-        );
-
-        let new_dir = match m.delete_on_post.get("new_dir") {
-            Some(v) => v,
-            None => {
-                crate::error!("missing new_dir");
-                return;
-            }
-        };
-
-        let new_file = match m.delete_on_post.get("new_file") {
-            Some(v) => v,
-            None => {
-                crate::error!("missing new_file");
-                return;
-            }
-        };
-
-        let new_full_path = PathBuf::from(new_dir).join(new_file);
-
-        crate::info!(
-            "message_adjust_post new_full_path: {:?}, post_base_url: {:?}, post_base_dir: {:?}",
-            new_full_path,
-            p.base_url,
-            p.base_dir
-        );
-
-        let mut rel_path_updated = false;
-        if let Some(base_dir) = &p.base_dir {
-            match new_full_path.strip_prefix(base_dir) {
-                Ok(new_rel_path) => {
-                    m.rel_path = new_rel_path.to_string_lossy().into_owned();
-                    rel_path_updated = true;
-                }
-                Err(_) => {
-                    crate::debug!("strip_prefix {:?} from {:?} failed", base_dir, new_full_path);
-                }
-            }
-        }
-        if !rel_path_updated {
-            if let Some(new_rel_path) = m.delete_on_post.get("new_rel_path") {
-                m.rel_path = new_rel_path.clone();
-            }
-        }
-        m.delete_on_post.insert("format".to_string(), p.format.clone());
-
-        // deferred: presence of m.delete_on_post.get("post_url") as an override.
-
-        if let Some(base_url) = &p.base_url {
-            m.base_url = base_url.clone();
-        }
-
-        // deferred: convert to windows backslashes in path.
-        crate::info!("message_adjust_post new_rel_path: {:?}", m.rel_path);
+        crate::posting::adjust_post_message(m, p);
     }
 
     async fn post(&self, worklist: &mut Worklist) -> anyhow::Result<()> {

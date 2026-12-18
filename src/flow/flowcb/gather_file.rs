@@ -3,18 +3,18 @@
 // Copyright (C) Peter Silva, 2026
 //
 
-use crate::block::{BlockManifestEntry, Blocks};
+#[cfg(test)]
+use crate::block::Blocks;
 use crate::flow::flowcb::FlowCB;
 use crate::flow::Worklist;
 use crate::message::Message;
+use crate::posting::FileMessageBuilder;
 use crate::Config;
 use async_trait::async_trait;
 use notify::event::{AccessKind, AccessMode, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
@@ -154,54 +154,11 @@ impl GatherFilePlugin {
     /// look for the value of each on in path;
     /// return the longest post_path that is in path.
     fn longest_base_dir(&self, path: &Path) -> PathBuf {
-        if let Some(ref pbd) = self.config.post_base_dir {
-            let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            let abs_pbd = fs::canonicalize(pbd).unwrap_or_else(|_| pbd.clone());
-            if abs_path.starts_with(&abs_pbd) || path.starts_with(pbd) {
-                return pbd.clone();
-            }
-        }
+        self.file_message_builder().base_dir_for(path)
+    }
 
-        let mut longest = PathBuf::from("/");
-        let mut candidates = Vec::new();
-        for p in &self.config.post_paths {
-            if p.is_dir() {
-                candidates.push(p.clone());
-            }
-        }
-        for p in &self.config.path {
-            if p.is_dir() {
-                candidates.push(p.clone());
-            }
-        }
-        candidates.push(self.config.directory.clone());
-
-        let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-
-        for base_dir in candidates {
-            let abs_base = fs::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
-            if let Ok(rel) = abs_path.strip_prefix(&abs_base) {
-                if !rel.as_os_str().is_empty() && abs_base.as_os_str().len() > longest.as_os_str().len() {
-                    longest = abs_base;
-                }
-            } else if let Ok(rel) = path.strip_prefix(&base_dir) {
-                if !rel.as_os_str().is_empty() && base_dir.as_os_str().len() > longest.as_os_str().len() {
-                    longest = base_dir;
-                }
-            }
-        }
-        if longest == PathBuf::from("/") {
-            if let Some(ref pbd) = self.config.post_base_dir {
-                return pbd.clone();
-            }
-            if let Some(parent) = path.parent() {
-                if parent != Path::new("") && parent != Path::new(".") {
-                    return parent.to_path_buf();
-                }
-            }
-            return self.config.directory.clone();
-        }
-        longest
+    fn file_message_builder(&self) -> FileMessageBuilder<'_> {
+        FileMessageBuilder::new(&self.config, self.inode_map.clone())
     }
 
     pub fn walk(&mut self, dir: &Path, base_dir: &Path) -> Vec<Message> {
@@ -268,176 +225,16 @@ impl GatherFilePlugin {
     }
 
     fn make_messages(&mut self, path: &Path, base_dir: &Path) -> anyhow::Result<Vec<Message>> {
-        let message = self.make_message(path, base_dir)?;
-        let file_size = message
-            .fields
-            .get("size")
-            .and_then(|size| size.parse::<u64>().ok())
-            .unwrap_or(0);
-        if !message.file_operation.is_empty() || file_size == 0 {
-            return Ok(vec![message]);
-        }
-
-        let block_size = match self.config.block_size {
-            0 => 50 * 1024 * 1024,
-            1 => file_size,
-            size => size,
-        };
-        if block_size == 0 || block_size >= file_size {
-            return Ok(vec![message]);
-        }
-
-        let block_count = file_size.div_ceil(block_size);
-        let identity_method = message
-            .identity
-            .get("method")
-            .cloned()
-            .unwrap_or_else(|| self.config.identity_method.clone());
-        let mut manifest = BTreeMap::new();
-        for number in 0..block_count {
-            let offset = number * block_size;
-            let length = block_size.min(file_size - offset);
-            let identity = Message::compute_identity_range(path, &identity_method, offset, length)?;
-            manifest.insert(
-                number,
-                BlockManifestEntry {
-                    size: length,
-                    identity: Some(serde_json::Value::String(identity)),
-                },
-            );
-        }
-
-        let mut messages = Vec::with_capacity(block_count as usize);
-        for number in 0..block_count {
-            let mut block_message = message.clone();
-            let entry = manifest.get(&number).expect("block manifest was created for every block");
-            block_message.fields.insert("size".to_string(), entry.size.to_string());
-            block_message.identity.insert("method".to_string(), identity_method.clone());
-            if let Some(identity) = entry.identity.as_ref().and_then(serde_json::Value::as_str) {
-                block_message.identity.insert("value".to_string(), identity.to_string());
-            }
-            Blocks {
-                method: "inplace".to_string(),
-                size: block_size,
-                number: Some(number as i64),
-                manifest: manifest.clone(),
-                count: None,
-                remainder: None,
-            }
-            .write_to_message(&mut block_message)?;
-            messages.push(block_message);
-        }
-
-        Ok(messages)
+        self.file_message_builder().make_messages(path, base_dir)
     }
 
+    #[cfg(test)]
     fn make_message(&mut self, path: &Path, base_dir: &Path) -> anyhow::Result<Message> {
-        // Skip hidden files/directories
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if file_name == "." || file_name == ".." {
-            return Err(anyhow::anyhow!("Skipping . or .."));
-        }
-        let bd = base_dir;
-        let mut msg = Message::from_file(path, &self.config, &bd)?;
-
-        if msg.file_operation.contains_key("directory") && msg.rel_path.is_empty() {
-            return Err(anyhow::anyhow!("Skipping root directory"));
-        }
-
-        #[cfg(unix)]
-        if let Ok(metadata) = fs::symlink_metadata(path) {
-            use std::os::unix::fs::MetadataExt;
-            let dev = metadata.dev();
-            let ino = metadata.ino();
-            let nlink = metadata.nlink();
-
-            let mut map = self.inode_map.lock().unwrap();
-            if nlink > 1 && !msg.file_operation.contains_key("link") && !msg.file_operation.contains_key("directory") {
-                if let Some(target_rel) = map.get(&(dev, ino)) {
-                    if target_rel != &msg.rel_path {
-                        msg.file_operation.insert("hlink".to_string(), target_rel.clone());
-                    }
-                }
-            }
-            if !msg.rel_path.is_empty() {
-                map.insert((dev, ino), msg.rel_path.clone());
-            }
-        }
-
-        if self.config.inline && msg.file_operation.is_empty() {
-            msg.put_content_inline(path, self.config.inline_byte_max);
-        }
-
-        // Check age for regular files
-        if let Ok(metadata) = fs::metadata(path) {
-            if metadata.is_file() {
-                if let Ok(mtime) = metadata.modified() {
-                    if let Ok(duration) = SystemTime::now().duration_since(mtime) {
-                        if !self.config.file_age_min.is_zero() && duration < self.config.file_age_min {
-                            crate::info!(
-                                "GatherFile: file {} is too young (age {:.1}s < file_age_min {:?}), waiting in pending queue...",
-                                path.display(),
-                                duration.as_secs_f64(),
-                                self.config.file_age_min
-                            );
-                            return Err(anyhow::anyhow!("File too young"));
-                        }
-                        if !self.config.file_age_max.is_zero() && duration > self.config.file_age_max {
-                            return Err(anyhow::anyhow!("File too old"));
-                        }
-                    }
-                }
-                if self.config.file_size_max > 0 && metadata.len() > self.config.file_size_max {
-                    return Err(anyhow::anyhow!("File size exceeds fileSizeMax"));
-                }
-            }
-        }
-
-        // Calculate identity only for ordinary data files after all age/size checks pass
-        if msg.file_operation.is_empty() {
-            let _ = msg.compute_identity(path, &self.config);
-        }
-
-        Ok(msg)
+        self.file_message_builder().make_message(path, base_dir)
     }
 
     fn make_remove_message(&self, path: &Path, base_dir: &Path, is_directory: bool) -> anyhow::Result<Message> {
-        let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let abs_base = fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
-
-        let rel_path = match abs_path.strip_prefix(&abs_base) {
-            Ok(rel) => rel.to_string_lossy().to_string(),
-            Err(_) => match path.strip_prefix(base_dir) {
-                Ok(rel) => rel.to_string_lossy().to_string(),
-                Err(_) => path.file_name().unwrap_or_default().to_string_lossy().to_string(),
-            },
-        };
-        let rel_path = rel_path.trim_start_matches('/').to_string();
-
-        if rel_path.is_empty() || rel_path == "." {
-            return Err(anyhow::anyhow!("Invalid rel_path for remove"));
-        }
-
-        let base_url = if let Some(ref pbu) = self.config.post_base_url {
-            pbu.clone()
-        } else {
-            "file:/".to_string()
-        };
-
-        let mut msg = Message::new(&base_url, &rel_path);
-        msg.file_operation.insert("remove".to_string(), "".to_string());
-        if is_directory {
-            msg.file_operation.insert("directory".to_string(), "".to_string());
-        }
-        msg.fields.insert(
-            "pubTime".to_string(),
-            chrono::Utc::now().format("%Y%m%dT%H%M%S.%f").to_string(),
-        );
-        msg.delete_on_post
-            .insert("new_dir".to_string(), self.config.directory.to_string_lossy().to_string());
-        msg.delete_on_post.insert("new_file".to_string(), rel_path);
-
-        Ok(msg)
+        self.file_message_builder().make_remove_message(path, base_dir, is_directory)
     }
 
     fn setup_watcher(&mut self) -> anyhow::Result<()> {

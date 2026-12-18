@@ -58,55 +58,9 @@ impl SenderFlow {
 
         if consume {
             let publishers_config = self.base.config.publishers.clone();
-            for (idx, p_cfg) in publishers_config.into_iter().enumerate() {
-                let cred = p_cfg
-                    .broker
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("Publisher missing broker credentials"))?;
-
-                let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
-                broker.user = Some(cred.url.username().to_string());
-                broker.password = cred.url.password().map(String::from);
-
-                log::info!("Connecting publisher to broker: {}", broker.redacted());
-                let (moth, declared) = match MothFactory::new(&broker, false).await {
-                    Ok(mut m) => {
-                        m.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
-                        let mut all_ok = true;
-                        if declare && p_cfg.exchange_declare {
-                            for exchange in &p_cfg.exchange {
-                                if let Err(e) = m.declare_exchange(exchange, "topic").await {
-                                    log::warn!("Failed to declare publisher exchange {}: {}", exchange, e);
-                                    all_ok = false;
-                                }
-                            }
-                        }
-                        (m, !p_cfg.exchange_declare || (declare && all_ok))
-                    }
-                    Err(e) => {
-                        log::warn!(
-                            "Initial publisher connect to {} failed ({}); will reconnect on publish",
-                            broker.redacted(),
-                            e
-                        );
-                        (Box::new(DisconnectedMoth) as Box<dyn Moth>, false)
-                    }
-                };
-
-                let mut options = serde_json::to_value(&self.base.config).unwrap_or(serde_json::json!({}));
-                if let Some(obj) = options.as_object_mut() {
-                    obj.insert("publisher_index".to_string(), serde_json::json!(idx));
-                }
-
-                self.publishers.push(Arc::new(Mutex::new(MothPublisher {
-                    options,
-                    moth,
-                    broker,
-                    mqtt_max_message_size: self.base.config.mqtt_max_message_size,
-                    exchanges: p_cfg.exchange.clone(),
-                    exchange_declare: p_cfg.exchange_declare,
-                    declared,
-                })));
+            for idx in 0..publishers_config.len() {
+                let publisher = MothPublisher::connect(&self.base.config, idx, declare).await?;
+                self.publishers.push(Arc::new(Mutex::new(publisher)));
             }
         }
         Ok(())
