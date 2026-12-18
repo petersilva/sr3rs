@@ -6,10 +6,23 @@ is quite different. There is a wide variety of installation methods available.
 
 ## Debian packages 
 
+The build produces three packages:
+
+- `metpx-sr3rs` — full CLI and standalone flow poster.
+- `metpx-sr3rs-post` — posting-only C ABI shared library and C header.
+- `metpx-sr3rs-ui` — native configuration UI.
 
 ## from Github
 
-   download the appropriate debian package file from github.
+Download the required `.deb` files from the release. To install all components
+from a local build, use:
+
+```
+sudo apt install ./metpx-sr3rs*.deb
+```
+
+The posting packages install the C ABI library and its development files.
+Link C/C++ applications with `-lsr3rs_post`.
 
 ## local build
 
@@ -31,6 +44,7 @@ is quite different. There is a wide variety of installation methods available.
 
 ## RPM packages
 
+RPM builds produce the corresponding three packages.
 
 
 built on github.
@@ -70,6 +84,7 @@ Obtain source, Compile and install the package.  Binaries will be in ~/.cargo/bi
 ```
     git clone https://github.com/petersilva/sr3rs
     cd sr3rs
-    cargo install --path="." 
+    cargo install --path="."
+    cargo install --path="crates/sr3rs-ui" --bin sr3rs_ui
 
 ```

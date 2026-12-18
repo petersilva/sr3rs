@@ -52,6 +52,7 @@ This should install compiled binaries in ~/.cargo/bin:
    % cd sr3rs
    % install_path=`pwd`
    % cargo install --path=${install_path}
+   % cargo install --path=crates/sr3rs-ui --bin sr3rs_ui
 
 ```
 The main entry point is *sr3rs*, but just like the python version, there is also *sr3rs_post.*
@@ -71,7 +72,7 @@ If you are on linux or perhaps WSL, the local ui might work. to  try it out:
 
    % git clone https://github.com/petersilva/sr3rs.git
    % cd sr3rs
-   % cargo run ui
+   % cargo run -p sr3rs-ui --bin sr3rs_ui
 
 ```
 That should start up the GUI, looking at the default location for the configuration tree: ~/.config/sr3rs.
@@ -80,6 +81,11 @@ operations on configurations with the right click menu (edit|start|stop|enable|d
 
 
 After that, entry points can be invoked in the shell with sr3rs_ui, or sr3rs view.
+
+Debian and RPM builds publish separate app, UI, and posting-library packages.
+The posting package installs `libsr3rs_post.so` and `sr3rs_post.h` for C/C++
+shims; its ABI is declared in
+`crates/sr3rs-post/include/sr3rs_post.h`.
 
 Many deployments store the configuration tree for a cluster in a git repo, and editing happens
 when it isn't in the normal place (eg. ~/sr_config/ddsr ) so there is a  *configDir* option:

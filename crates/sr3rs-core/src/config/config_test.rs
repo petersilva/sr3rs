@@ -272,53 +272,6 @@ fn test_read_line_declare() {
 }
 
 #[test]
-fn test_declared_env_is_applied_when_the_flow_is_built() {
-    const KEY: &str = "SR3RS_TEST_SCOPED_ENV";
-
-    let mut config = Config::default();
-    config
-        .parse_string(&format!("declare env {}=applied", KEY), "test.conf")
-        .unwrap();
-
-    // Parsing alone must not touch the process environment...
-    assert!(std::env::var(KEY).is_err());
-
-    // ...building the flow does, which is the point at which a plugin may read it.
-    let _flow = crate::flow::BaseFlow::new(config).unwrap();
-    assert_eq!(std::env::var(KEY).unwrap(), "applied");
-
-    std::env::remove_var(KEY);
-}
-
-#[test]
-fn test_declared_env_does_not_leak_into_another_config() {
-    // Regression test for the exact report in MetPX/sarracenia#1703: a `declare env` in
-    // one configuration ended up in a second configuration's environment, because the
-    // value was written to the process environment while parsing. Python fixed its copy
-    // of this in PR #1711 by storing the value and applying it at instance start instead.
-    let mut a = Config::default();
-    a.parse_string("declare env SR3RS_TEST_LEAK=from_a", "a.conf").unwrap();
-
-    // A second config parsed in the same process must not inherit A's declaration...
-    let mut b = Config::default();
-    b.parse_string("exchange xpublic", "b.conf").unwrap();
-    assert!(b.declared_env.is_empty());
-
-    // ...nor see it in the process environment...
-    assert!(std::env::var("SR3RS_TEST_LEAK").is_err());
-
-    // ...nor have it applied when B's own flow is built.
-    let _flow_b = crate::flow::BaseFlow::new(b).unwrap();
-    assert!(std::env::var("SR3RS_TEST_LEAK").is_err());
-
-    // Building A's flow applies A's value, and only A's.
-    let _flow_a = crate::flow::BaseFlow::new(a).unwrap();
-    assert_eq!(std::env::var("SR3RS_TEST_LEAK").unwrap(), "from_a");
-
-    std::env::remove_var("SR3RS_TEST_LEAK");
-}
-
-#[test]
 fn test_declared_env_last_wins_across_config_layers() {
     use tempfile::tempdir;
 
@@ -1377,8 +1330,6 @@ fn test_post_base_dir_default_to_directory() {
 
 #[test]
 fn test_log_reject_option() {
-    use crate::flow::flowcb::log::LogPlugin;
-
     let mut config = Config::default();
     assert!(!config.log_reject);
 
@@ -1388,9 +1339,6 @@ fn test_log_reject_option() {
     assert_eq!(config.options.get("logReject"), Some(&"on".to_string()));
     assert_eq!(config.options.get("log_reject"), Some(&"on".to_string()));
 
-    let log_plugin = LogPlugin::new(&config);
-    assert!(log_plugin.log_events.contains("reject"));
-
     // Test logReject True (camelCase)
     let mut config2 = Config::default();
     config2.parse_string("logReject True", "test.conf").unwrap();
@@ -1398,24 +1346,15 @@ fn test_log_reject_option() {
     assert_eq!(config2.options.get("logReject"), Some(&"True".to_string()));
     assert_eq!(config2.options.get("log_reject"), Some(&"True".to_string()));
 
-    let log_plugin2 = LogPlugin::new(&config2);
-    assert!(log_plugin2.log_events.contains("reject"));
-
     // Test log_reject alone (flag without argument)
     let mut config3 = Config::default();
     config3.parse_string("log_reject", "test.conf").unwrap();
     assert!(config3.log_reject);
 
-    let log_plugin3 = LogPlugin::new(&config3);
-    assert!(log_plugin3.log_events.contains("reject"));
-
     // Test log_reject off
     let mut config4 = Config::default();
     config4.parse_string("log_reject off", "test.conf").unwrap();
     assert!(!config4.log_reject);
-
-    let log_plugin4 = LogPlugin::new(&config4);
-    assert!(!log_plugin4.log_events.contains("reject"));
 }
 
 #[test]

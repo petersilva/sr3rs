@@ -137,40 +137,7 @@ pub fn setup_logging_with_perm(level: log::LevelFilter, log_file: Option<PathBuf
 }
 
 pub fn detect_component(config_path: &str) -> String {
-    let config_dir = paths::get_user_config_dir();
-    let path = std::path::Path::new(config_path);
-
-    let abs_path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().unwrap_or_default().join(path)
-    };
-
-    if let Ok(rel) = abs_path.strip_prefix(&config_dir) {
-        if let Some(first) = rel.components().next() {
-            let comp_str = first.as_os_str().to_string_lossy();
-            match comp_str.as_ref() {
-                "subscribe" | "poll" | "post" | "watch" | "winnow" | "shovel" | "sender" | "cpost" | "cpump" | "report"
-                | "sarra" => {
-                    return comp_str.to_string();
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let parts: Vec<&str> = config_path.split('/').collect();
-    for i in (0..parts.len()).rev() {
-        match parts[i] {
-            "subscribe" | "poll" | "post" | "watch" | "winnow" | "shovel" | "sender" | "cpost" | "cpump" | "report"
-            | "sarra" => {
-                return parts[i].to_string();
-            }
-            _ => {}
-        }
-    }
-
-    "subscribe".to_string()
+    crate::config::detect_component(config_path)
 }
 
 pub fn resolve_patterns(patterns: Vec<String>, default_component: &str) -> Vec<String> {

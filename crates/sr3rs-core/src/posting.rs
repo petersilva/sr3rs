@@ -7,11 +7,216 @@ use crate::block::{BlockManifestEntry, Blocks};
 use crate::config::publisher::Publisher;
 use crate::config::Config;
 use crate::message::Message;
+use crate::moth::publisher::MothPublisher;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+/// One operation submitted by a file-posting client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilePostEvent {
+    Announce,
+    RemoveFile,
+    RemoveDirectory,
+}
+
+/// Configured file-publishing session that is independent of SubscribeFlow,
+/// file watchers, transfers, and flow callbacks.
+pub struct PostingService {
+    config: Config,
+    inode_map: Arc<Mutex<HashMap<(u64, u64), String>>>,
+    publishers: Vec<MothPublisher>,
+    min_post_interval: std::time::Duration,
+    defer_to_exit: bool,
+    skip_parent_open_files: bool,
+    last_post: HashMap<PathBuf, std::time::Instant>,
+    pending: HashMap<PathBuf, FilePostEvent>,
+}
+
+impl PostingService {
+    /// Load and finalize one `post` component configuration by name or path.
+    pub async fn open(config_name: &str) -> anyhow::Result<Self> {
+        let mut config = Config::new();
+        config.apply_component_defaults("post");
+        config.load(config_name)?;
+        config.finalize()?;
+        Self::from_config(config).await
+    }
+
+    /// Create a posting session from an already-finalized config.
+    pub async fn from_config(config: Config) -> anyhow::Result<Self> {
+        if config.publishers.is_empty() {
+            anyhow::bail!("posting config has no resolved publishers");
+        }
+
+        let mut publishers = Vec::with_capacity(config.publishers.len());
+        for idx in 0..config.publishers.len() {
+            publishers.push(MothPublisher::connect(&config, idx, true).await?);
+        }
+
+        let min_post_interval = config
+            .options
+            .get("shim_post_minterval")
+            .or_else(|| config.options.get("shimPostMinterval"))
+            .map(|value| crate::config::parse_duration(value))
+            .unwrap_or_else(|| std::time::Duration::from_secs(5));
+        let defer_to_exit = config
+            .options
+            .get("shim_defer_posting_to_exit")
+            .or_else(|| config.options.get("shimDeferPostingToExit"))
+            .map(|value| crate::config::is_true(value))
+            .unwrap_or(false);
+        let skip_parent_open_files = config
+            .options
+            .get("shim_skip_parent_open_files")
+            .or_else(|| config.options.get("shimSkipParentOpenFiles"))
+            .map(|value| crate::config::is_true(value))
+            .unwrap_or(true);
+
+        Ok(Self {
+            config,
+            inode_map: Arc::new(Mutex::new(HashMap::new())),
+            publishers,
+            min_post_interval,
+            defer_to_exit,
+            skip_parent_open_files,
+            last_post: HashMap::new(),
+            pending: HashMap::new(),
+        })
+    }
+
+    /// Announce a file or publish a file/directory removal event.
+    ///
+    /// Returns the number of messages published, or zero when configured masks
+    /// reject the path.
+    pub async fn post(&mut self, path: &Path, event: FilePostEvent) -> anyhow::Result<usize> {
+        let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_post.get(&key) {
+            if now.duration_since(*last) < self.min_post_interval {
+                self.pending.insert(key, event);
+                return Ok(0);
+            }
+        }
+        self.last_post.insert(key.clone(), now);
+        if self.defer_to_exit {
+            self.pending.insert(key, event);
+            return Ok(0);
+        }
+
+        self.post_now(path, event).await
+    }
+
+    async fn post_now(&mut self, path: &Path, event: FilePostEvent) -> anyhow::Result<usize> {
+        let builder = FileMessageBuilder::new(&self.config, self.inode_map.clone());
+        let base_dir = builder.base_dir_for(path);
+        let mut messages = match event {
+            FilePostEvent::Announce => builder.make_messages(path, &base_dir)?,
+            FilePostEvent::RemoveFile => vec![builder.make_remove_message(path, &base_dir, false)?],
+            FilePostEvent::RemoveDirectory => vec![builder.make_remove_message(path, &base_dir, true)?],
+        };
+
+        self.publish_messages(&base_dir, &mut messages).await
+    }
+
+    /// Publish the new-path advertisement for a rename or hard link.
+    pub async fn rename(&mut self, old_path: &Path, new_path: &Path, is_link: bool) -> anyhow::Result<usize> {
+        let builder = FileMessageBuilder::new(&self.config, self.inode_map.clone());
+        let base_dir = builder.base_dir_for(new_path);
+        let old_rel_path = path_relative_to(old_path, &base_dir);
+        let mut messages = builder.make_messages(new_path, &base_dir)?;
+
+        let operation = if is_link { "hlink" } else { "rename" };
+        for message in &mut messages {
+            message.file_operation.insert(operation.to_string(), old_rel_path.clone());
+        }
+
+        self.publish_messages(&base_dir, &mut messages).await
+    }
+
+    /// Close all active publisher connections without deleting broker exchanges.
+    pub async fn close(&mut self) {
+        let _ = self.flush().await;
+        for publisher in &mut self.publishers {
+            let _ = publisher.moth.close().await;
+        }
+    }
+
+    /// Publish any final events held by interval suppression or defer-to-exit.
+    pub async fn flush(&mut self) -> anyhow::Result<usize> {
+        let pending: Vec<(PathBuf, FilePostEvent)> = self.pending.drain().collect();
+        let mut posted = 0;
+        for (path, event) in pending {
+            posted += self.post_now(&path, event).await?;
+        }
+        Ok(posted)
+    }
+
+    /// Whether the C shim should avoid posting files that were already open
+    /// when the process started.
+    pub fn skip_parent_open_files(&self) -> bool {
+        self.skip_parent_open_files
+    }
+
+    async fn publish_messages(&mut self, base_dir: &Path, messages: &mut [Message]) -> anyhow::Result<usize> {
+        let mut posted = 0;
+        for message in messages {
+            if !self.accepts(message) {
+                continue;
+            }
+
+            if let Some(source) = &self.config.source {
+                message.fields.insert("source".to_string(), source.clone());
+            }
+            message
+                .delete_on_post
+                .insert("new_dir".to_string(), base_dir.to_string_lossy().to_string());
+            message
+                .delete_on_post
+                .insert("new_file".to_string(), message.rel_path.clone());
+
+            for (idx, publisher) in self.publishers.iter_mut().enumerate() {
+                let mut outgoing = message.clone();
+                adjust_post_message(&mut outgoing, &self.config.publishers[idx]);
+                publisher.publish_mut(&outgoing).await?;
+            }
+            posted += 1;
+        }
+        Ok(posted)
+    }
+
+    fn accepts(&self, message: &Message) -> bool {
+        let url_to_match = join_url(&message.base_url, &message.rel_path);
+        for mask in &self.config.masks {
+            if mask.matches(&url_to_match) {
+                return mask.accepting;
+            }
+        }
+        self.config.accept_unmatched
+    }
+}
+
+fn join_url(base_url: &str, rel_path: &str) -> String {
+    match (base_url.ends_with('/'), rel_path.starts_with('/')) {
+        (true, true) => format!("{}{}", base_url, &rel_path[1..]),
+        (false, false) => format!("{}/{}", base_url, rel_path),
+        _ => format!("{}{}", base_url, rel_path),
+    }
+}
+
+fn path_relative_to(path: &Path, base_dir: &Path) -> String {
+    let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let abs_base = fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
+    abs_path
+        .strip_prefix(&abs_base)
+        .or_else(|_| path.strip_prefix(base_dir))
+        .unwrap_or(path)
+        .to_string_lossy()
+        .trim_start_matches('/')
+        .to_string()
+}
 
 /// Apply the per-publisher path, format, and base-URL adjustments used before
 /// publishing a message.

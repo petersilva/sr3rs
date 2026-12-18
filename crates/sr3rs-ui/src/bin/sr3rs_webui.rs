@@ -9,7 +9,7 @@ fn main() {
     eframe::WebLogger::init(log::LevelFilter::Debug).ok();
 
     wasm_bindgen_futures::spawn_local(async {
-        use sr3rs::ui::{IoBackend, MyApp, WebBackend};
+        use sr3rs_ui::ui::{IoBackend, MyApp, WebBackend};
         use std::sync::Arc;
 
         let window = eframe::web_sys::window().expect("no global `window` exists");

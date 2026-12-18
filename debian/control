@@ -31,9 +31,28 @@ Architecture: any
 Depends:
  ${shlibs:Depends},
  ${misc:Depends}
-Recommends: python3
+Recommends: metpx-sr3rs-ui, python3
 Suggests: rabbitmq-server
 Description: Rust implementation of Sarracenia v3
  sr3rs publishes and consumes file-advertisement messages to distribute
- files through configurable data flows. It includes the sr3rs command-line
- tools and native configuration UI.
+ files through configurable data flows. This package contains the full
+ command-line application and standalone flow poster.
+
+Package: metpx-sr3rs-post
+Architecture: any
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends}
+Description: C ABI file-posting runtime library for Sarracenia
+ Minimal AMQP/MQTT file-posting shared library for native applications and
+ libc-interposition shims. The package also provides the public C header.
+
+Package: metpx-sr3rs-ui
+Architecture: any
+Depends:
+ metpx-sr3rs,
+ ${shlibs:Depends},
+ ${misc:Depends}
+Description: Native configuration UI for Sarracenia
+ Standalone native graphical UI for viewing and editing Sarracenia
+ configurations.

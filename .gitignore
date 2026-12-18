@@ -4,5 +4,14 @@
 .aider*
 /public/
 debian/rustup-home/
+debian/cargo-home/
 debian/metpx-sr3rs/
+debian/metpx-sr3rs-post/
+debian/metpx-sr3rs-post-dev/
+debian/metpx-sr3rs-ui/
+debian/.debhelper/
+debian/*.substvars
+debian/*.debhelper.log
+debian/files
+debian/debhelper-build-stamp
 debian/build/

@@ -66,7 +66,8 @@ jobs:
         run: |
           mkdir -p artifacts
           find .. -maxdepth 1 -type f \
-            -name 'metpx-sr3rs_*.deb' \
+            -name 'metpx-sr3rs*.deb' \
+            ! -name '*-dbgsym.deb' \
             -exec cp -- '{}' artifacts/ \;
           test -n "$(find artifacts -maxdepth 1 -type f -name '*.deb' -print -quit)"
           dpkg-deb --info artifacts/*.deb

@@ -6,12 +6,16 @@ behavior. A sibling checkout usually exists at `~/Sarracenia/sr3`.
 
 ## Commands
 
-- Build: `cargo build`
+- Build: `cargo build --workspace`
 - Install binaries to `~/.cargo/bin`: `cargo install --path .`
-- Unit tests: `cargo test --lib` (137 tests, ~2s, no broker/services needed)
-- Single test: `cargo test --lib <name-substring>`
-- Native GUI: `cargo run --bin sr3rs_ui` (or installed `sr3rs_ui`)
-- Web UI (WASM): `trunk build`, then `cargo run --bin sr3rs_webui`
+- Install UI binary: `cargo install --path crates/sr3rs-ui --bin sr3rs_ui`
+- Unit tests: `cargo test --workspace --lib` (no broker/services needed)
+- Single test: `cargo test -p sr3rs --lib <name-substring>` or
+  `cargo test -p sr3rs-core --lib <name-substring>` or
+  `cargo test -p sr3rs-ui --lib <name-substring>`
+- Native GUI: `cargo run -p sr3rs-ui --bin sr3rs_ui` (or installed `sr3rs_ui`)
+- Web UI (WASM): `trunk build` from the workspace root; native placeholder:
+  `cargo run -p sr3rs-ui --bin sr3rs_webui`
 
 `.cargo/config.toml` sets `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1`; keep it when building
 the Python plugin wrapper against newer interpreters.
@@ -21,23 +25,27 @@ the Python plugin wrapper against newer interpreters.
 - `src/main.rs` — `sr3rs` CLI, all subcommands (`foreground`, `start`, `status`, `declare`,
   `convert`, `view`, `webui`, ...). Global flags such as `--configDir` and
   `--dangerWillRobinson` precede the subcommand: `sr3rs --wololo convert post/f61.conf`.
-- `src/bin/sr3rs_post.rs` — standalone file poster (used by flow tests as `sr3rs_post`).
-- `src/bin/sr3rs_ui.rs` — native egui app; `src/bin/sr3rs_webui.rs` — wasm-only browser app.
-- `src/config.rs` + `src/config/` — option parsing, defaults, variable expansion, v2→v3 converter.
+- `src/bin/sr3rs_post.rs` — standalone flow-based poster (used by flow tests as `sr3rs_post`).
+- `crates/sr3rs-post/` — posting-only C ABI library and public C header.
+- `crates/sr3rs-ui/` — UI library, `sr3rs_ui` native app, and `sr3rs_webui` browser entrypoint.
+- `crates/sr3rs-core/src/config.rs` + `crates/sr3rs-core/src/config/` — shared option parsing,
+  defaults, variable expansion, v2→v3 converter.
+- `crates/sr3rs-core/` — shared configuration, message, metadata, broker, transport, and posting
+  primitives used by the deployable crates.
 - `src/flow.rs` + `src/flow/` — flow engine and components (`subscribe`, `sender`, `flowcb/` plugins).
-- `src/moth/` — AMQP 0.9.1 / MQTT clients; `src/transfer/` — file/sftp/ftp/http transfer.
+- `crates/sr3rs-core/src/moth/` — AMQP 0.9.1 / MQTT clients; `src/transfer/` — file/sftp/ftp/http transfer.
 - Component is inferred from the config's directory name (`post`, `cpost`, `subscribe`, `poll`,
   `sender`, `watch`, `winnow`, `shovel`, ...), not from a CLI flag.
 
-Most modules are `#[cfg(not(target_arch = "wasm32"))]`. Only `message`, `postformat`, `identity`,
-`filemetadata`, and `ui` build for wasm.
+Most native application modules are `#[cfg(not(target_arch = "wasm32"))]`. The shared-core modules
+`message`, `postformat`, `identity`, and `filemetadata`, plus the UI, are the wasm-facing surface.
 
 ## GUI-only change boundary
 
 When a request is for GUI/UI work, assume it is presentation-only unless the user explicitly
 authorizes runtime behavior changes.
 
-- Keep GUI changes in `src/ui.rs`, `src/bin/sr3rs_ui.rs`, `src/bin/sr3rs_webui.rs`, UI-specific tests,
+- Keep GUI changes in `crates/sr3rs-ui/`, UI-specific tests,
   and UI-only dependencies/documentation as needed.
 - Treat config parsing/defaults/finalization and flow, message, broker, transfer, and CLI behavior as
   read-only during GUI work. In particular, do not change the runtime meaning of config options such

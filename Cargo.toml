@@ -7,8 +7,13 @@ default-run = "sr3rs"
 license-file = "LICENSE.txt"
 authors = [ "Peter Silva", "See AUTHORS.txt" ]
 
+[workspace]
+members = ["crates/sr3rs-core", "crates/sr3rs-post", "crates/sr3rs-ui"]
+resolver = "2"
 
 [dependencies]
+sr3rs-core = { path = "crates/sr3rs-core" }
+sr3rs-ui = { path = "crates/sr3rs-ui" }
 regex = "1.10"
 chrono = { version = "0.4", features = ["serde"] }
 url = "2.5"
@@ -24,13 +29,6 @@ md5 = "0.8.0"
 sha2 = "0.11.0"
 base64 = "0.22.1"
 hex = "0.4.3"
-eframe = { version = "0.27", features = ["persistence"] }
-egui = "0.27"
-image = { version = "0.25", default-features = false, features = ["png"] }
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
-pollster = "0.3"
-getrandom = { version = "0.2", features = ["js"] }
 flate2 = "1.1.9"
 rand = "0.8"
 lazy_static = "1.4"
@@ -70,9 +68,6 @@ reqwest = { version = "0.12", features = ["json", "stream"] }
 
 [target.'cfg(unix)'.dependencies]
 xattr = "1.3"
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["json"] }
 
 [dev-dependencies]
 tempfile = "3.10"

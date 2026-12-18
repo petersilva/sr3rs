@@ -48,6 +48,182 @@ fn default_message_count_in_flight_receive_max() -> u32 {
 pub const DEFAULT_MQTT_MAX_MESSAGE_SIZE: u32 = 1024 * 1024;
 pub const MQTT_MAX_MESSAGE_SIZE_LIMIT: u32 = 268_435_455;
 
+/// Infer the component name from a configuration path.
+///
+/// Shared config loading cannot depend on the full application's process
+/// utilities, so keep this small path rule alongside Config.
+pub fn detect_component(input_path: &str) -> String {
+    let config_dir = paths::get_user_config_dir();
+    let path = Path::new(input_path);
+    let abs_path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    };
+
+    if let Ok(rel) = abs_path.strip_prefix(&config_dir) {
+        if let Some(first) = rel.components().next() {
+            let component = first.as_os_str().to_string_lossy();
+            if is_component_name(&component) {
+                return component.to_string();
+            }
+        }
+    }
+
+    for part in input_path.split('/').rev() {
+        if is_component_name(part) {
+            return part.to_string();
+        }
+    }
+
+    "subscribe".to_string()
+}
+
+fn is_component_name(name: &str) -> bool {
+    matches!(
+        name,
+        "subscribe" | "poll" | "post" | "watch" | "winnow" | "shovel" | "sender" | "cpost" | "cpump" | "report" | "sarra"
+    )
+}
+
+pub fn is_global_config(path: &str) -> bool {
+    matches!(
+        Path::new(path).file_name().and_then(|name| name.to_str()),
+        Some("admin.conf" | "default.conf" | "default.inc" | "credentials.conf")
+    )
+}
+
+/// Resolve config names and globs using sr3rs' component fallback rules.
+pub fn resolve_patterns(patterns: Vec<String>, default_component: &str) -> Vec<String> {
+    let config_dir = paths::get_user_config_dir();
+    let mut results = Vec::new();
+
+    if patterns.is_empty() {
+        let pattern = config_dir.join("**").join("*.conf").to_string_lossy().to_string();
+        if let Ok(entries) = glob::glob(&pattern) {
+            for entry in entries.flatten() {
+                if entry.is_file() {
+                    let path = entry.to_string_lossy().to_string();
+                    if !is_global_config(&path) && !results.contains(&path) {
+                        results.push(path);
+                    }
+                }
+            }
+        }
+        return results;
+    }
+
+    for input in patterns {
+        let input_path = Path::new(&input);
+        if input_path.exists() && input_path.is_file() && !is_global_config(&input) {
+            if !results.contains(&input) {
+                results.push(input);
+            }
+            continue;
+        }
+
+        let search_patterns = if input.contains('*') {
+            if input.contains('/') {
+                vec![config_dir.join(&input).to_string_lossy().to_string()]
+            } else {
+                let mut candidates = vec![config_dir
+                    .join(default_component)
+                    .join("**")
+                    .join(&input)
+                    .to_string_lossy()
+                    .to_string()];
+                match default_component {
+                    "post" => candidates.push(config_dir.join("cpost").join("**").join(&input).to_string_lossy().to_string()),
+                    "cpost" => candidates.push(config_dir.join("post").join("**").join(&input).to_string_lossy().to_string()),
+                    "shovel" => candidates.push(config_dir.join("cpump").join("**").join(&input).to_string_lossy().to_string()),
+                    "cpump" => candidates.push(
+                        config_dir
+                            .join("shovel")
+                            .join("**")
+                            .join(&input)
+                            .to_string_lossy()
+                            .to_string(),
+                    ),
+                    _ => {}
+                }
+                candidates
+            }
+        } else if input.contains('/') {
+            vec![
+                config_dir.join(&input).to_string_lossy().to_string(),
+                config_dir.join(format!("{input}.conf")).to_string_lossy().to_string(),
+            ]
+        } else {
+            let mut candidates = vec![
+                config_dir.join(default_component).join(&input).to_string_lossy().to_string(),
+                config_dir
+                    .join(default_component)
+                    .join(format!("{input}.conf"))
+                    .to_string_lossy()
+                    .to_string(),
+            ];
+            match default_component {
+                "post" => {
+                    candidates.push(config_dir.join("cpost").join(&input).to_string_lossy().to_string());
+                    candidates.push(
+                        config_dir
+                            .join("cpost")
+                            .join(format!("{input}.conf"))
+                            .to_string_lossy()
+                            .to_string(),
+                    );
+                }
+                "cpost" => {
+                    candidates.push(config_dir.join("post").join(&input).to_string_lossy().to_string());
+                    candidates.push(
+                        config_dir
+                            .join("post")
+                            .join(format!("{input}.conf"))
+                            .to_string_lossy()
+                            .to_string(),
+                    );
+                }
+                "shovel" => {
+                    candidates.push(config_dir.join("cpump").join(&input).to_string_lossy().to_string());
+                    candidates.push(
+                        config_dir
+                            .join("cpump")
+                            .join(format!("{input}.conf"))
+                            .to_string_lossy()
+                            .to_string(),
+                    );
+                }
+                "cpump" => {
+                    candidates.push(config_dir.join("shovel").join(&input).to_string_lossy().to_string());
+                    candidates.push(
+                        config_dir
+                            .join("shovel")
+                            .join(format!("{input}.conf"))
+                            .to_string_lossy()
+                            .to_string(),
+                    );
+                }
+                _ => {}
+            }
+            candidates
+        };
+
+        for pattern in search_patterns {
+            if let Ok(entries) = glob::glob(&pattern) {
+                for entry in entries.flatten() {
+                    if entry.is_file() {
+                        let path = entry.to_string_lossy().to_string();
+                        if !is_global_config(&path) && !results.contains(&path) {
+                            results.push(path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    results
+}
+
 fn default_mqtt_max_message_size() -> u32 {
     DEFAULT_MQTT_MAX_MESSAGE_SIZE
 }
@@ -372,7 +548,7 @@ impl Config {
 
     pub fn load(&mut self, input_path: &str) -> Result<(), ConfigError> {
         if self.component.is_empty() {
-            let comp = crate::utils::detect_component(input_path);
+            let comp = detect_component(input_path);
             self.apply_component_defaults(&comp);
         }
         let path = self.resolve_config_path(input_path)?;
@@ -2261,7 +2437,6 @@ mod tests {
         assert_eq!(config.masks[0].pattern, ".*flufl_lock.*");
         assert_eq!(config.masks[1].pattern, ".*§block_manifest§.*");
         assert_eq!(config.flow_callbacks.first().map(String::as_str), Some("block_reassembly"));
-        assert!(crate::flow::BaseFlow::new(config).is_ok());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 target = "webui.html"
 dist = "dist"
 filehash = true
+cargo_args = ["--package", "sr3rs-ui"]
 
 [[bin]]
 name = "sr3rs_webui"

@@ -1,3 +1,2 @@
 debian/build/release/sr3rs usr/bin
 debian/build/release/sr3rs_post usr/bin
-debian/build/release/sr3rs_ui usr/bin

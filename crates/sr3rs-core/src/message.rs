@@ -210,6 +210,7 @@ impl Message {
         Ok(msg)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn compute_identity(&mut self, path: &std::path::Path, config: &crate::Config) -> anyhow::Result<()> {
         if !self.file_operation.is_empty() {
             return Ok(());

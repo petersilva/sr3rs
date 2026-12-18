@@ -1,0 +1,15 @@
+[package]
+name = "sr3rs-post"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE.txt"
+authors = ["Peter Silva", "See AUTHORS.txt"]
+
+[lib]
+name = "sr3rs_post"
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow = "1.0"
+sr3rs-core = { path = "../sr3rs-core", features = ["moth"] }
+tokio = { version = "1.37", features = ["full"] }

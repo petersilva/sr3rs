@@ -207,10 +207,10 @@ pub struct NativeBackend;
 #[async_trait::async_trait]
 impl IoBackend for NativeBackend {
     async fn load_configs(&self) -> Vec<ConfigInfo> {
-        let configs = crate::utils::resolve_patterns(vec![], "subscribe");
+        let configs = crate::config::resolve_patterns(vec![], "subscribe");
         let mut results = Vec::new();
         for config_file in configs {
-            let component = crate::utils::detect_component(&config_file);
+            let component = crate::config::detect_component(&config_file);
             let mut config = crate::Config::new();
             config.apply_component_defaults(&component);
             if config.load(&config_file).is_ok() && config.finalize().is_ok() {
@@ -218,7 +218,7 @@ impl IoBackend for NativeBackend {
                     &config,
                     &config_file,
                     &component,
-                    crate::utils::get_state(&config_file),
+                    crate::runtime_state::get_state(&config_file),
                     None,
                 ));
             }
@@ -381,10 +381,10 @@ impl IoBackend for Sr3Backend {
                 HashMap::new()
             }
         };
-        let config_files = crate::utils::resolve_patterns(vec![], "subscribe");
+        let config_files = crate::config::resolve_patterns(vec![], "subscribe");
         let mut results = Vec::new();
         for config_file in config_files {
-            let component = crate::utils::detect_component(&config_file);
+            let component = crate::config::detect_component(&config_file);
             let mut config = crate::Config::new();
             config.apply_component_defaults(&component);
             if config.load(&config_file).is_ok() && config.finalize().is_ok() {

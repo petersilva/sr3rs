@@ -6218,19 +6218,15 @@ dependencies = [
  "clap",
  "directories",
  "dirs",
- "eframe",
- "egui",
  "env_logger",
  "fern",
  "flate2",
  "futures-util",
  "get_if_addrs",
- "getrandom 0.2.17",
  "glob",
  "hex",
  "hostname",
  "humantime",
- "image 0.25.10",
  "lapin",
  "lazy_static",
  "libc",
@@ -6238,7 +6234,6 @@ dependencies = [
  "md5",
  "notify",
  "percent-encoding",
- "pollster",
  "pyo3",
  "quick-xml 0.39.4",
  "rand 0.8.8",
@@ -6248,6 +6243,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "sr3rs-core",
+ "sr3rs-ui",
  "ssh2",
  "ssh2-config-rs",
  "suppaftp",
@@ -6260,9 +6257,73 @@ dependencies = [
  "tower-http 0.5.2",
  "url",
  "urlencoding",
- "wasm-bindgen",
- "wasm-bindgen-futures",
  "xattr",
+]
+
+[[package]]
+name = "sr3rs-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "directories",
+ "flate2",
+ "futures-util",
+ "get_if_addrs",
+ "glob",
+ "hex",
+ "hostname",
+ "lapin",
+ "lazy_static",
+ "libc",
+ "log",
+ "md5",
+ "percent-encoding",
+ "rand 0.8.8",
+ "regex",
+ "rumqttc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "url",
+ "urlencoding",
+ "xattr",
+]
+
+[[package]]
+name = "sr3rs-post"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "sr3rs-core",
+ "tokio",
+]
+
+[[package]]
+name = "sr3rs-ui"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "clap",
+ "eframe",
+ "image 0.25.10",
+ "log",
+ "percent-encoding",
+ "pollster",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sr3rs-core",
+ "tempfile",
+ "tokio",
+ "url",
+ "urlencoding",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
