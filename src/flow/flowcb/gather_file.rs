@@ -267,7 +267,7 @@ impl GatherFilePlugin {
                             EventKind::Remove(notify::event::RemoveKind::Folder) => {
                                 for path in event.paths {
                                     if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Rmdir(path))) {
-                                        crate::warn!("GatherFile: watcher rmdir event dropped (channel full): {}", e);
+                                        crate::error!("GatherFile: watcher rmdir event dropped (channel full): {}", e);
                                     }
                                 }
                             }
@@ -275,7 +275,7 @@ impl GatherFilePlugin {
                             EventKind::Remove(_) => {
                                 for path in event.paths {
                                     if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Remove(path))) {
-                                        crate::warn!("GatherFile: watcher removal event dropped (channel full): {}", e);
+                                        crate::error!("GatherFile: watcher removal event dropped (channel full): {}", e);
                                     }
                                 }
                             }
@@ -285,7 +285,7 @@ impl GatherFilePlugin {
                                     let src = event.paths[0].clone();
                                     let dst = event.paths[1].clone();
                                     if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Move { src, dst })) {
-                                        crate::warn!("GatherFile: watcher move event dropped (channel full): {}", e);
+                                        crate::error!("GatherFile: watcher move event dropped (channel full): {}", e);
                                     }
                                 } else if let Some(cookie) = event.attrs.tracker() {
                                     let mut map = pending_renames_clone.lock().unwrap();
@@ -301,7 +301,7 @@ impl GatherFilePlugin {
                                                     if let Err(e) =
                                                         tx_clone.try_send(Ok(FileWatcherEvent::Move { src, dst: dst.clone() }))
                                                     {
-                                                        crate::warn!(
+                                                        crate::error!(
                                                             "GatherFile: watcher move event dropped (channel full): {}",
                                                             e
                                                         );
@@ -324,7 +324,7 @@ impl GatherFilePlugin {
                                                         FileWatcherEvent::Modify(dst.clone())
                                                     };
                                                     if let Err(e) = tx_clone.try_send(Ok(evt)) {
-                                                        crate::warn!("GatherFile: watcher event dropped (channel full): {}", e);
+                                                        crate::error!("GatherFile: watcher event dropped (channel full): {}", e);
                                                     }
                                                 }
                                             }
@@ -335,7 +335,7 @@ impl GatherFilePlugin {
                                                     if let Err(e) =
                                                         tx_clone.try_send(Ok(FileWatcherEvent::Move { src, dst: path.clone() }))
                                                     {
-                                                        crate::warn!(
+                                                        crate::error!(
                                                             "GatherFile: watcher move event dropped (channel full): {}",
                                                             e
                                                         );
@@ -362,7 +362,7 @@ impl GatherFilePlugin {
                                             FileWatcherEvent::Modify(path)
                                         };
                                         if let Err(e) = tx_clone.try_send(Ok(evt)) {
-                                            crate::warn!("GatherFile: watcher event dropped (channel full): {}", e);
+                                            crate::error!("GatherFile: watcher event dropped (channel full): {}", e);
                                         }
                                     }
                                 }
@@ -371,7 +371,7 @@ impl GatherFilePlugin {
                             EventKind::Create(notify::event::CreateKind::Folder) => {
                                 for path in event.paths {
                                     if let Err(e) = tx_clone.try_send(Ok(FileWatcherEvent::Mkdir(path))) {
-                                        crate::warn!("GatherFile: watcher mkdir event dropped (channel full): {}", e);
+                                        crate::error!("GatherFile: watcher mkdir event dropped (channel full): {}", e);
                                     }
                                 }
                             }
@@ -410,7 +410,7 @@ impl GatherFilePlugin {
                                         }
                                     };
                                     if let Err(e) = tx_clone.try_send(Ok(evt)) {
-                                        crate::warn!("GatherFile: watcher event dropped (channel full): {}", e);
+                                        crate::error!("GatherFile: watcher event dropped (channel full): {}", e);
                                     }
                                 }
                             }
