@@ -36,7 +36,7 @@ jobs:
     steps:
       - name: Enable Rocky CRB and EPEL repositories
         if: ${{ matrix.distro == 'rocky' }}
-        shell: bash
+        shell: sh
         run: |
           sed -i '/^\[crb\]/,/^\[/{s/^enabled=0$/enabled=1/;}' \
             /etc/yum.repos.d/rocky.repo
@@ -45,6 +45,7 @@ jobs:
           dnf repolist --enabled
 
       - name: Install RPM build dependencies
+        shell: sh
         run: |
           dnf install -y \
             ca-certificates \
@@ -80,7 +81,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install pinned Rust toolchain
-        shell: bash
+        shell: sh
         run: |
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
@@ -91,10 +92,16 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal --no-self-update
 
       - name: Build RPM
-        shell: bash
+        shell: sh
         run: |
           topdir="${RUNNER_TEMP}/rpmbuild"
-          mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+          mkdir -p \
+            "$topdir/BUILD" \
+            "$topdir/BUILDROOT" \
+            "$topdir/RPMS" \
+            "$topdir/SOURCES" \
+            "$topdir/SPECS" \
+            "$topdir/SRPMS"
 
           git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar \
             --prefix=metpx-sr3rs-0.1.0/ HEAD \
