@@ -24,16 +24,24 @@ jobs:
             version: "45"
             arch: x86_64
             image: fedora:45
-          - distro: ubi
+          - distro: rocky
             version: "9"
             arch: x86_64
-            image: registry.access.redhat.com/ubi9/ubi:9.7
-          - distro: ubi
+            image: rockylinux/rockylinux:9
+          - distro: rocky
             version: "10"
             arch: x86_64
-            image: registry.access.redhat.com/ubi10/ubi:10.1
+            image: rockylinux/rockylinux:10
 
     steps:
+      - name: Enable Rocky CRB repository
+        if: ${{ matrix.distro == 'rocky' }}
+        shell: bash
+        run: |
+          sed -i '/^\[crb\]/,/^\[/{s/^enabled=0$/enabled=1/;}' \
+            /etc/yum.repos.d/rocky.repo
+          dnf repolist --enabled crb
+
       - name: Install RPM build dependencies
         run: |
           dnf install -y \
@@ -58,6 +66,7 @@ jobs:
             mesa-libGL-devel \
             nodejs \
             openssl-devel \
+            perl \
             pkgconf-pkg-config \
             python3-devel \
             rpm-build \

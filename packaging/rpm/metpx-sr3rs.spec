@@ -65,4 +65,4 @@ install -Dpm 0755 target/release/sr3rs_ui \
 
 %changelog
 * Thu Dec 17 2026 Peter Silva <peter@bsqt.homeip.net> - 0.1.0-1
-- Initial Fedora RPM packaging.
+- Initial RPM packaging.

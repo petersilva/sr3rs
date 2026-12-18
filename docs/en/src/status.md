@@ -39,8 +39,12 @@ So this was developed initially mostly with Google Gemini,
 
 ## ToDo
 
+ * Consider splitting into two packages: ui vs. command line only.
+   * make the running binaries smaller.
+   * be able to install without graphic dependencies on some machines.
  * in partitioned\_flow, config/subscribe/amqp\_f30 does not show in the ui.
    * I think it is because directory is all variables. it needs to use the resolved version.
+   * then it went away... keep it in mind if it happens again.
  * time interval display format?  sec+usec isn't doing it for me.
  * audits.
    * log rotation?
