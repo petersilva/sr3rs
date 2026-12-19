@@ -1,0 +1,16 @@
+[package]
+name = "sr3rs-shim"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE.txt"
+authors = ["Peter Silva", "See AUTHORS.txt"]
+
+[lib]
+name = "sr3rs_shim"
+crate-type = ["cdylib"]
+
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3.10"

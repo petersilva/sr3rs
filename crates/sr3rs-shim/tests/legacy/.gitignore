@@ -1,0 +1,5 @@
+/shim_dirA/
+/shim_dirB/
+/shim_dirC/
+/*.log
+/libsr3shim.so.*
