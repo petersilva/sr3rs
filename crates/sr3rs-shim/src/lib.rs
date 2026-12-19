@@ -1505,36 +1505,23 @@ core::arch::global_asm!(
     .global sr3rs_syscall_entry
     .type sr3rs_syscall_entry,%function
 sr3rs_syscall_entry:
+    # AArch64 lacks the legacy path syscalls; their libc symbols are still interposed.
     cmp x0, #{sys_renameat2}
     b.eq .Lshim_a64_renameat2
     cmp x0, #{sys_renameat}
     b.eq .Lshim_a64_renameat
-    cmp x0, #{sys_rename}
-    b.eq .Lshim_a64_rename
     cmp x0, #{sys_close}
     b.eq .Lshim_a64_close
-    cmp x0, #{sys_dup2}
-    b.eq .Lshim_a64_dup2
     cmp x0, #{sys_dup3}
     b.eq .Lshim_a64_dup3
-    cmp x0, #{sys_link}
-    b.eq .Lshim_a64_link
     cmp x0, #{sys_linkat}
     b.eq .Lshim_a64_linkat
-    cmp x0, #{sys_mkdir}
-    b.eq .Lshim_a64_mkdir
     cmp x0, #{sys_mkdirat}
     b.eq .Lshim_a64_mkdirat
-    cmp x0, #{sys_rmdir}
-    b.eq .Lshim_a64_rmdir
-    cmp x0, #{sys_symlink}
-    b.eq .Lshim_a64_symlink
     cmp x0, #{sys_symlinkat}
     b.eq .Lshim_a64_symlinkat
     cmp x0, #{sys_truncate}
     b.eq .Lshim_a64_truncate
-    cmp x0, #{sys_unlink}
-    b.eq .Lshim_a64_unlink
     cmp x0, #{sys_unlinkat}
     b.eq .Lshim_a64_unlinkat
 
@@ -1563,10 +1550,6 @@ sr3rs_syscall_entry:
 .Lshim_a64_close:
     mov x0, x1
     b sr3rs_shim_syscall_close
-.Lshim_a64_rename:
-    mov x0, x1
-    mov x1, x2
-    b sr3rs_shim_syscall_rename
 .Lshim_a64_renameat:
     mov x0, x1
     mov x1, x2
@@ -1580,19 +1563,11 @@ sr3rs_syscall_entry:
     mov x3, x4
     mov x4, x5
     b sr3rs_shim_syscall_renameat2
-.Lshim_a64_dup2:
-    mov x0, x1
-    mov x1, x2
-    b sr3rs_shim_syscall_dup2
 .Lshim_a64_dup3:
     mov x0, x1
     mov x1, x2
     mov x2, x3
     b sr3rs_shim_syscall_dup3
-.Lshim_a64_link:
-    mov x0, x1
-    mov x1, x2
-    b sr3rs_shim_syscall_link
 .Lshim_a64_linkat:
     mov x0, x1
     mov x1, x2
@@ -1600,22 +1575,11 @@ sr3rs_syscall_entry:
     mov x3, x4
     mov x4, x5
     b sr3rs_shim_syscall_linkat
-.Lshim_a64_mkdir:
-    mov x0, x1
-    mov x1, x2
-    b sr3rs_shim_syscall_mkdir
 .Lshim_a64_mkdirat:
     mov x0, x1
     mov x1, x2
     mov x2, x3
     b sr3rs_shim_syscall_mkdirat
-.Lshim_a64_rmdir:
-    mov x0, x1
-    b sr3rs_shim_syscall_rmdir
-.Lshim_a64_symlink:
-    mov x0, x1
-    mov x1, x2
-    b sr3rs_shim_syscall_symlink
 .Lshim_a64_symlinkat:
     mov x0, x1
     mov x1, x2
@@ -1625,9 +1589,6 @@ sr3rs_syscall_entry:
     mov x0, x1
     mov x1, x2
     b sr3rs_shim_syscall_truncate
-.Lshim_a64_unlink:
-    mov x0, x1
-    b sr3rs_shim_syscall_unlink
 .Lshim_a64_unlinkat:
     mov x0, x1
     mov x1, x2
@@ -1637,19 +1598,12 @@ sr3rs_syscall_entry:
     "#,
     sys_renameat2 = const libc::SYS_renameat2,
     sys_renameat = const libc::SYS_renameat,
-    sys_rename = const libc::SYS_rename,
     sys_close = const libc::SYS_close,
-    sys_dup2 = const libc::SYS_dup2,
     sys_dup3 = const libc::SYS_dup3,
-    sys_link = const libc::SYS_link,
     sys_linkat = const libc::SYS_linkat,
-    sys_mkdir = const libc::SYS_mkdir,
     sys_mkdirat = const libc::SYS_mkdirat,
-    sys_rmdir = const libc::SYS_rmdir,
-    sys_symlink = const libc::SYS_symlink,
     sys_symlinkat = const libc::SYS_symlinkat,
     sys_truncate = const libc::SYS_truncate,
-    sys_unlink = const libc::SYS_unlink,
     sys_unlinkat = const libc::SYS_unlinkat,
 );
 
