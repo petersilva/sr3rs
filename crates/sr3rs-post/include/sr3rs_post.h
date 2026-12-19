@@ -53,7 +53,8 @@ int sr3_poster_post_immediate(
     const char *path,
     int operation,
     char *error_buffer,
-    size_t error_buffer_capacity
+    size_t error_buffer_capacity,
+    size_t *published_messages
 );
 
 /*
@@ -67,6 +68,17 @@ int sr3_poster_rename(
     int is_link,
     char *error_buffer,
     size_t error_buffer_capacity
+);
+
+/* Rename/link variant returning the number of accepted messages. */
+int sr3_poster_rename_report(
+    Sr3Poster *poster,
+    const char *old_path,
+    const char *new_path,
+    int is_link,
+    char *error_buffer,
+    size_t error_buffer_capacity,
+    size_t *published_messages
 );
 
 /* Publish deferred/final interval-suppressed events. */

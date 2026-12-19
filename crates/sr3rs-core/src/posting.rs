@@ -38,6 +38,7 @@ pub struct PostingService {
 impl PostingService {
     /// Load one poster config by basename from the user's sr3rs configuration tree.
     pub async fn open(config_name: &str) -> anyhow::Result<Self> {
+        shim_debug("resolving poster config");
         let config_root = std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?
@@ -52,6 +53,7 @@ impl PostingService {
                 .ok_or_else(|| anyhow::anyhow!("poster config path is not valid UTF-8"))?,
         )?;
         config.finalize()?;
+        shim_debug("poster config parsed; resolving publishers");
         Self::from_config(config).await
     }
 
@@ -63,7 +65,9 @@ impl PostingService {
 
         let mut publishers = Vec::with_capacity(config.publishers.len());
         for idx in 0..config.publishers.len() {
+            shim_debug("connecting poster publisher");
             publishers.push(MothPublisher::connect(&config, idx, true).await?);
+            shim_debug("poster publisher connected");
         }
 
         let min_post_interval = config
@@ -220,6 +224,17 @@ impl PostingService {
             }
         }
         self.config.accept_unmatched
+    }
+}
+
+fn shim_debug(message: &str) {
+    if std::env::var("SR_SHIMDEBUG")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(0)
+        > 0
+    {
+        eprintln!("SR3RS_POSTING_DEBUG {message}");
     }
 }
 

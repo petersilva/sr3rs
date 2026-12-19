@@ -24,8 +24,9 @@ struct Sr3Poster {
 
 type PosterAbiVersionFn = unsafe extern "C" fn() -> u32;
 type PosterOpenFn = unsafe extern "C" fn(*const c_char, *mut c_char, size_t) -> *mut Sr3Poster;
-type PosterPostFn = unsafe extern "C" fn(*mut Sr3Poster, *const c_char, c_int, *mut c_char, size_t) -> c_int;
-type PosterRenameFn = unsafe extern "C" fn(*mut Sr3Poster, *const c_char, *const c_char, c_int, *mut c_char, size_t) -> c_int;
+type PosterPostFn = unsafe extern "C" fn(*mut Sr3Poster, *const c_char, c_int, *mut c_char, size_t, *mut size_t) -> c_int;
+type PosterRenameFn =
+    unsafe extern "C" fn(*mut Sr3Poster, *const c_char, *const c_char, c_int, *mut c_char, size_t, *mut size_t) -> c_int;
 type PosterFlushFn = unsafe extern "C" fn(*mut Sr3Poster, *mut c_char, size_t) -> c_int;
 type PosterSkipParentFn = unsafe extern "C" fn(*const Sr3Poster) -> c_int;
 type PosterSettingsFn = unsafe extern "C" fn(*const Sr3Poster, *mut u64, *mut c_int) -> c_int;
@@ -68,6 +69,16 @@ impl Drop for BypassGuard {
     fn drop(&mut self) {
         BYPASS_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
     }
+}
+
+#[no_mangle]
+pub extern "C" fn sr3rs_shim_poster_worker_enter() {
+    BYPASS_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+}
+
+#[no_mangle]
+pub extern "C" fn sr3rs_shim_poster_worker_leave() {
+    BYPASS_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
 }
 
 struct Remembered {
@@ -229,7 +240,7 @@ fn poster_api() -> Option<&'static PosterApi> {
                 abi_version: load_poster_symbol(handle, "sr3_poster_abi_version")?,
                 open: load_poster_symbol(handle, "sr3_poster_open")?,
                 post_immediate: load_poster_symbol(handle, "sr3_poster_post_immediate")?,
-                rename: load_poster_symbol(handle, "sr3_poster_rename")?,
+                rename: load_poster_symbol(handle, "sr3_poster_rename_report")?,
                 flush: load_poster_symbol(handle, "sr3_poster_flush")?,
                 skip_parent_open_files: load_poster_symbol(handle, "sr3_poster_skip_parent_open_files")?,
                 shim_settings: load_poster_symbol(handle, "sr3_poster_shim_settings")?,
@@ -275,12 +286,14 @@ fn initialize() {
         eprintln!("sr3rs-shim: poster config basename contains NUL");
         return;
     };
+    shim_debug("loading poster ABI");
     let Some(api) = poster_api() else {
         state.disabled = true;
         eprintln!("sr3rs-shim: cannot load a compatible libsr3rs_post.so.0");
         return;
     };
 
+    shim_debug("opening poster session");
     let mut error = [0 as c_char; ERROR_CAPACITY];
     // SAFETY: the config string and writable error buffer remain valid for the call.
     let poster = unsafe { (api.open)(config_c.as_ptr(), error.as_mut_ptr(), error.len()) };
@@ -289,6 +302,7 @@ fn initialize() {
         eprintln!("sr3rs-shim: cannot open poster: {}", error_string(&error));
         return;
     }
+    shim_debug("poster session opened");
     state.poster = poster as usize;
     // SAFETY: `poster` is a live handle returned by sr3_poster_open and both
     // output pointers point to initialized writable storage.
@@ -378,6 +392,7 @@ fn post_path_impl(path: &Path, rmflags: c_int, force: bool) {
         return;
     };
     let mut error = [0 as c_char; ERROR_CAPACITY];
+    let mut published = 0_usize;
     let operation = if rmflags == 2 {
         REMOVE_DIRECTORY
     } else if rmflags != 0 {
@@ -386,10 +401,52 @@ fn post_path_impl(path: &Path, rmflags: c_int, force: bool) {
         ANNOUNCE
     };
     // SAFETY: poster is a live handle protected by the global mutex and both
-    // C strings remain valid until sr3_poster_post returns.
-    let result = unsafe { (api.post_immediate)(poster, path_c.as_ptr(), operation, error.as_mut_ptr(), error.len()) };
+    // C strings and the count output remain valid until the poster call returns.
+    let result = unsafe {
+        (api.post_immediate)(
+            poster,
+            path_c.as_ptr(),
+            operation,
+            error.as_mut_ptr(),
+            error.len(),
+            &mut published,
+        )
+    };
     if result != 0 {
         eprintln!("sr3rs-shim: posting {} failed: {}", path.display(), error_string(&error));
+    } else if published > 0 {
+        let kind = if rmflags != 0 {
+            "remove"
+        } else {
+            match std::fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.file_type().is_symlink() => "link",
+                Ok(metadata) if metadata.is_dir() => "directory",
+                _ => "sha512",
+            }
+        };
+        debug_post_event(kind, published);
+    }
+}
+
+fn debug_post_event(kind: &str, count: usize) {
+    if std::env::var("SR_SHIMDEBUG")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(0)
+        > 0
+    {
+        eprintln!("SR3RS_SHIM_EVENT kind={kind} count={count}");
+    }
+}
+
+fn shim_debug(message: &str) {
+    if std::env::var("SR_SHIMDEBUG")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(0)
+        > 0
+    {
+        eprintln!("SR3RS_SHIM_DEBUG {message}");
     }
 }
 
@@ -415,6 +472,7 @@ fn post_rename(old_path: &Path, new_path: &Path, is_link: bool) {
         return;
     };
     let mut error = [0 as c_char; ERROR_CAPACITY];
+    let mut published = 0_usize;
     // SAFETY: the poster handle is live under the state mutex and the paths
     // remain valid C strings for the duration of the call.
     let result = unsafe {
@@ -425,10 +483,13 @@ fn post_rename(old_path: &Path, new_path: &Path, is_link: bool) {
             c_int::from(is_link),
             error.as_mut_ptr(),
             error.len(),
+            &mut published,
         )
     };
     if result != 0 {
         eprintln!("sr3rs-shim: rename/link posting failed: {}", error_string(&error));
+    } else if published > 0 {
+        debug_post_event(if is_link { "hlink" } else { "rename" }, published);
     }
 }
 
@@ -1052,7 +1113,9 @@ pub unsafe extern "C" fn close(fd: c_int) -> c_int {
     }
     let path = fd_path(fd);
     if std::env::var_os("SR_POST_READS").is_none() {
-        initialize();
+        if path.as_deref().is_some_and(|path| !is_internal_path(path)) {
+            initialize();
+        }
     }
     // SAFETY: forwards the caller's argument unchanged to libc.
     let status = unsafe { real_close()(fd) };
@@ -1095,7 +1158,9 @@ pub unsafe extern "C" fn fclose(stream: *mut libc::FILE) -> c_int {
     }
     let path = fd_path(fd);
     if std::env::var_os("SR_POST_READS").is_none() {
-        initialize();
+        if path.as_deref().is_some_and(|path| !is_internal_path(path)) {
+            initialize();
+        }
     }
     // SAFETY: forwards the caller's live FILE pointer to libc.
     let status = unsafe { real_fclose()(stream) };
@@ -1206,13 +1271,16 @@ fn exit_cleanup() {
         };
         let poster = state.poster as *mut Sr3Poster;
         let mut error = [0 as c_char; ERROR_CAPACITY];
+        shim_debug("flushing poster");
         // SAFETY: the poster handle is live and remains protected by the state mutex.
         let flush = unsafe { (api.flush)(poster, error.as_mut_ptr(), error.len()) };
         if flush != 0 {
             eprintln!("sr3rs-shim: final flush failed: {}", error_string(&error));
         }
+        shim_debug("closing poster");
         // SAFETY: this is the unique owner of the handle and it is closed exactly once.
         unsafe { (api.close)(poster) };
+        shim_debug("poster closed");
         state.poster = 0;
     }
 }

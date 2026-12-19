@@ -6300,6 +6300,7 @@ name = "sr3rs-post"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "sr3rs-core",
  "tokio",
 ]

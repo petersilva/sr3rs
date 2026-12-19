@@ -29,6 +29,18 @@ with open(sys.argv[1], 'r') as log:
     for i in l:
 
         line = i.split()
+
+        # Rust interposer audit lines are deliberately separate from the
+        # legacy C logger format. Count only posts accepted by the poster ABI.
+        if line and line[0] == 'SR3RS_SHIM_EVENT':
+            fields = dict(part.split('=', 1) for part in line[1:] if '=' in part)
+            kind = fields.get('kind')
+            count = int(fields.get('count', '0'))
+            if kind and count > 0:
+                print(i)
+                test_actual_posts[kind] = test_actual_posts.get(kind, 0) + count
+                post_count[kind] = post_count.get(kind, 0) + count
+            continue
       
         if (i[0] == '+') and line[1] != 'echo':
             print(i)

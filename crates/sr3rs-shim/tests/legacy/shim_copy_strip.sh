@@ -106,11 +106,12 @@ echo "config file ~/.config/sr3/cpost/local_post.conf: "
 cat ~/.config/sr3/cpost/local_post.conf 
 echo "--"
 
+./sync_post_config.sh
 sr3 declare cpost/local_post
 sr3 declare subscribe/local_copy
 sr3 start subscribe/local_copy.conf
 
-export SR_POST_CONFIG=local_post.conf
+export SR_POST_CONFIG="${SR3RS_TEST_POST_CONFIG}.conf"
 if [ "${SYSTEM_SHIM_TEST}" ]; then
    export LD_PRELOAD=libsr3shim.so.${VERSION}
 else

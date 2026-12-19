@@ -1,4 +1,6 @@
 
+set -x
+
 VERSION=`head -1 debian/changelog| sed 's/.*(//' | sed 's/).*//'`
 MAJOR_VERSION=`echo \"${VERSION}\" | sed 's+\..*++g'`
 
@@ -39,7 +41,7 @@ nodupe_ttl 0
 header toto=pig
 events modify,link,delete,mkdir,rmdir
 
-post_baseUrl file:${HOME}
+post_baseUrl file:`realpath .`
 
 post_topicPrefix v03.post
 
@@ -57,7 +59,8 @@ EOT
    rm ~/test/hoho_my_darling.txt 
    rm hoohoo
 
-   export SR_POST_CONFIG=local_post.conf
+    ./sync_post_config.sh
+    export SR_POST_CONFIG="${SR3RS_TEST_POST_CONFIG}.conf"
    if [ "${SYSTEM_SHIM_TEST}" ]; then
 	   export LD_PRELOAD=libsr3shim.so.${VERSION}
     else

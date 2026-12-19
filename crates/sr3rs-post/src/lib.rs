@@ -3,7 +3,10 @@ use sr3rs_core::posting::{FilePostEvent, PostingService};
 use std::ffi::{c_char, c_int, CStr};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::Mutex;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
 
 const STATUS_OK: c_int = 0;
@@ -13,12 +16,94 @@ const STATUS_PANIC: c_int = 3;
 
 /// Opaque public handle. Keep every Rust-specific field behind this pointer.
 pub struct Sr3Poster {
-    runtime: Runtime,
-    service: Mutex<PostingService>,
+    requests: Sender<PosterRequest>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    skip_parent_open_files: bool,
+    min_post_interval: std::time::Duration,
+    defer_to_exit: bool,
 }
 
-fn lock_error<T>(error: PoisonError<T>) -> anyhow::Error {
-    anyhow!("poster session lock is poisoned: {error}")
+enum PosterRequest {
+    Post {
+        path: PathBuf,
+        event: FilePostEvent,
+        immediate: bool,
+        reply: SyncSender<Result<usize>>,
+    },
+    Rename {
+        old_path: PathBuf,
+        new_path: PathBuf,
+        is_link: bool,
+        reply: SyncSender<Result<usize>>,
+    },
+    Flush {
+        reply: SyncSender<Result<usize>>,
+    },
+    Close {
+        reply: SyncSender<()>,
+    },
+}
+
+type ShimBypassFn = extern "C" fn();
+
+#[derive(Clone, Copy, Default)]
+struct ShimBypassCallbacks {
+    enter: Option<ShimBypassFn>,
+    leave: Option<ShimBypassFn>,
+}
+
+impl ShimBypassCallbacks {
+    fn load() -> Self {
+        let enter = load_shim_bypass_symbol(b"sr3rs_shim_poster_worker_enter\0");
+        let leave = load_shim_bypass_symbol(b"sr3rs_shim_poster_worker_leave\0");
+        match (enter, leave) {
+            (Some(enter), Some(leave)) => Self {
+                enter: Some(enter),
+                leave: Some(leave),
+            },
+            _ => Self::default(),
+        }
+    }
+
+    fn enter_worker(self) -> Option<ShimWorkerBypass> {
+        let enter = self.enter?;
+        let leave = self.leave?;
+        enter();
+        Some(ShimWorkerBypass { leave })
+    }
+}
+
+struct ShimWorkerBypass {
+    leave: ShimBypassFn,
+}
+
+fn shim_debug(message: &str) {
+    if std::env::var("SR_SHIMDEBUG")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(0)
+        > 0
+    {
+        eprintln!("SR3RS_POSTER_DEBUG {message}");
+    }
+}
+
+impl Drop for ShimWorkerBypass {
+    fn drop(&mut self) {
+        (self.leave)();
+    }
+}
+
+fn load_shim_bypass_symbol(name: &'static [u8]) -> Option<ShimBypassFn> {
+    let name = CStr::from_bytes_with_nul(name).ok()?;
+    // SAFETY: the name is NUL-terminated; RTLD_DEFAULT searches already-loaded
+    // objects for the optional Rust interposer callbacks.
+    let address = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    if address.is_null() {
+        return None;
+    }
+    // SAFETY: the shim exports these exact C function signatures.
+    Some(unsafe { std::mem::transmute_copy(&address) })
 }
 
 fn config_name_from_c(value: *const c_char) -> Result<String> {
@@ -64,15 +149,140 @@ unsafe fn write_error(buffer: *mut c_char, capacity: usize, message: &str) {
 }
 
 fn make_poster(config_name: &str) -> Result<Sr3Poster> {
-    let runtime = Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("creating poster async runtime")?;
-    let service = runtime.block_on(PostingService::open(config_name))?;
+    let (request_tx, request_rx) = mpsc::channel();
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+    let config_name = config_name.to_owned();
+    let shim_bypass = ShimBypassCallbacks::load();
+    let worker = thread::Builder::new()
+        .name("sr3rs-poster".to_owned())
+        .spawn(move || poster_worker(config_name, request_rx, ready_tx, shim_bypass))
+        .context("spawning poster worker")?;
+    let (skip_parent_open_files, min_post_interval, defer_to_exit) =
+        ready_rx.recv().context("poster worker stopped before initialization")??;
     Ok(Sr3Poster {
-        runtime,
-        service: Mutex::new(service),
+        requests: request_tx,
+        worker: Mutex::new(Some(worker)),
+        skip_parent_open_files,
+        min_post_interval,
+        defer_to_exit,
     })
+}
+
+fn poster_worker(
+    config_name: String,
+    requests: Receiver<PosterRequest>,
+    ready: SyncSender<Result<(bool, std::time::Duration, bool)>>,
+    shim_bypass: ShimBypassCallbacks,
+) {
+    let _shim_bypass = shim_bypass.enter_worker();
+    shim_debug(&format!("worker starting for config {config_name}"));
+    let runtime = match Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = ready.send(Err(error.into()));
+            return;
+        }
+    };
+    shim_debug("async runtime ready; opening posting service");
+    let mut service = match runtime.block_on(PostingService::open(&config_name)) {
+        Ok(service) => service,
+        Err(error) => {
+            let _ = ready.send(Err(error));
+            return;
+        }
+    };
+    shim_debug("posting service opened");
+    let settings = (
+        service.skip_parent_open_files(),
+        service.shim_post_min_interval(),
+        service.shim_defer_to_exit(),
+    );
+    if ready.send(Ok(settings)).is_err() {
+        close_service(&runtime, &mut service);
+        drop(service);
+        runtime.shutdown_timeout(Duration::from_millis(50));
+        return;
+    }
+
+    let mut received_close = false;
+    while let Ok(request) = requests.recv() {
+        match request {
+            PosterRequest::Post {
+                path,
+                event,
+                immediate,
+                reply,
+            } => {
+                let result = if immediate {
+                    runtime.block_on(service.post_immediate(&path, event))
+                } else {
+                    runtime.block_on(service.post(&path, event))
+                };
+                let _ = reply.send(result);
+            }
+            PosterRequest::Rename {
+                old_path,
+                new_path,
+                is_link,
+                reply,
+            } => {
+                let result = runtime.block_on(service.rename(&old_path, &new_path, is_link));
+                let _ = reply.send(result);
+            }
+            PosterRequest::Flush { reply } => {
+                let result = runtime.block_on(service.flush());
+                let _ = reply.send(result);
+            }
+            PosterRequest::Close { reply } => {
+                close_service(&runtime, &mut service);
+                let _ = reply.send(());
+                received_close = true;
+                break;
+            }
+        }
+    }
+    if !received_close {
+        close_service(&runtime, &mut service);
+    }
+    drop(service);
+    runtime.shutdown_timeout(Duration::from_millis(50));
+}
+
+fn close_service(runtime: &Runtime, service: &mut PostingService) {
+    shim_debug("closing posting service");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(async { tokio::time::timeout(Duration::from_millis(50), service.close()).await })
+    }));
+    match result {
+        Ok(Ok(())) => shim_debug("posting service closed"),
+        Ok(Err(_)) => shim_debug("posting service close timed out"),
+        Err(_) => shim_debug("posting service close panicked"),
+    }
+}
+
+fn send_request<T>(requests: &Sender<PosterRequest>, make: impl FnOnce(SyncSender<Result<T>>) -> PosterRequest) -> Result<T> {
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    requests.send(make(reply_tx)).context("poster worker is unavailable")?;
+    reply_rx.recv().context("poster worker dropped its response")?
+}
+
+impl Sr3Poster {
+    fn close_worker(&self) {
+        let Some(worker) = self.worker.lock().ok().and_then(|mut worker| worker.take()) else {
+            return;
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        if self.requests.send(PosterRequest::Close { reply: reply_tx }).is_ok() {
+            let _ = reply_rx.recv();
+        }
+        let _ = worker.join();
+    }
+}
+
+impl Drop for Sr3Poster {
+    fn drop(&mut self) {
+        self.close_worker();
+    }
 }
 
 fn map_error(error: &anyhow::Error, buffer: *mut c_char, capacity: usize) -> c_int {
@@ -120,7 +330,15 @@ pub unsafe extern "C" fn sr3_poster_post(
     error_buffer: *mut c_char,
     error_buffer_capacity: usize,
 ) -> c_int {
-    poster_post_impl(poster, path, operation, error_buffer, error_buffer_capacity, false)
+    poster_post_impl(
+        poster,
+        path,
+        operation,
+        error_buffer,
+        error_buffer_capacity,
+        false,
+        ptr::null_mut(),
+    )
 }
 
 #[no_mangle]
@@ -129,15 +347,27 @@ pub unsafe extern "C" fn sr3_poster_post(
 /// # Safety
 /// `poster` must be a live handle from `sr3_poster_open`; `path` must be a
 /// valid NUL-terminated string; the optional error buffer must be writable for
-/// `error_buffer_capacity` bytes.
+/// `error_buffer_capacity` bytes; `published_messages` must be writable.
 pub unsafe extern "C" fn sr3_poster_post_immediate(
     poster: *mut Sr3Poster,
     path: *const c_char,
     operation: c_int,
     error_buffer: *mut c_char,
     error_buffer_capacity: usize,
+    published_messages: *mut usize,
 ) -> c_int {
-    poster_post_impl(poster, path, operation, error_buffer, error_buffer_capacity, true)
+    if published_messages.is_null() {
+        return STATUS_INVALID_ARGUMENT;
+    }
+    poster_post_impl(
+        poster,
+        path,
+        operation,
+        error_buffer,
+        error_buffer_capacity,
+        true,
+        published_messages,
+    )
 }
 
 fn poster_post_impl(
@@ -147,7 +377,12 @@ fn poster_post_impl(
     error_buffer: *mut c_char,
     error_buffer_capacity: usize,
     immediate: bool,
+    published_messages: *mut usize,
 ) -> c_int {
+    if !published_messages.is_null() {
+        // SAFETY: the caller provided a writable count output pointer.
+        unsafe { *published_messages = 0 };
+    }
     if poster.is_null() {
         // SAFETY: caller owns this output buffer.
         unsafe { write_error(error_buffer, error_buffer_capacity, "poster is null") };
@@ -168,17 +403,22 @@ fn poster_post_impl(
         // SAFETY: caller must pass a live handle returned by sr3_poster_open.
         let poster = unsafe { &*poster };
         let path = path_from_c(path, "path")?;
-        let mut service = poster.service.lock().map_err(lock_error)?;
-        if immediate {
-            poster.runtime.block_on(service.post_immediate(&path, event))?;
-        } else {
-            poster.runtime.block_on(service.post(&path, event))?;
-        }
-        Ok::<(), anyhow::Error>(())
+        send_request(&poster.requests, |reply| PosterRequest::Post {
+            path,
+            event,
+            immediate,
+            reply,
+        })
     }));
 
     match result {
-        Ok(Ok(())) => STATUS_OK,
+        Ok(Ok(count)) => {
+            if !published_messages.is_null() {
+                // SAFETY: the caller supplied a writable count output pointer.
+                unsafe { *published_messages = count };
+            }
+            STATUS_OK
+        }
         Ok(Err(error)) => map_error(&error, error_buffer, error_buffer_capacity),
         Err(_) => {
             // SAFETY: caller owns this output buffer.
@@ -197,6 +437,59 @@ pub unsafe extern "C" fn sr3_poster_rename(
     error_buffer: *mut c_char,
     error_buffer_capacity: usize,
 ) -> c_int {
+    poster_rename_impl(
+        poster,
+        old_path,
+        new_path,
+        is_link,
+        error_buffer,
+        error_buffer_capacity,
+        ptr::null_mut(),
+    )
+}
+
+#[no_mangle]
+/// Post a rename or hard-link event and return its accepted message count.
+///
+/// # Safety
+/// `poster` must be a live handle; both paths must be valid NUL-terminated
+/// strings; the error buffer and `published_messages` must be writable.
+pub unsafe extern "C" fn sr3_poster_rename_report(
+    poster: *mut Sr3Poster,
+    old_path: *const c_char,
+    new_path: *const c_char,
+    is_link: c_int,
+    error_buffer: *mut c_char,
+    error_buffer_capacity: usize,
+    published_messages: *mut usize,
+) -> c_int {
+    if published_messages.is_null() {
+        return STATUS_INVALID_ARGUMENT;
+    }
+    poster_rename_impl(
+        poster,
+        old_path,
+        new_path,
+        is_link,
+        error_buffer,
+        error_buffer_capacity,
+        published_messages,
+    )
+}
+
+fn poster_rename_impl(
+    poster: *mut Sr3Poster,
+    old_path: *const c_char,
+    new_path: *const c_char,
+    is_link: c_int,
+    error_buffer: *mut c_char,
+    error_buffer_capacity: usize,
+    published_messages: *mut usize,
+) -> c_int {
+    if !published_messages.is_null() {
+        // SAFETY: the caller provided a writable count output pointer.
+        unsafe { *published_messages = 0 };
+    }
     if poster.is_null() {
         // SAFETY: caller owns this output buffer.
         unsafe { write_error(error_buffer, error_buffer_capacity, "poster is null") };
@@ -208,13 +501,22 @@ pub unsafe extern "C" fn sr3_poster_rename(
         let poster = unsafe { &*poster };
         let old_path = path_from_c(old_path, "old_path")?;
         let new_path = path_from_c(new_path, "new_path")?;
-        let mut service = poster.service.lock().map_err(lock_error)?;
-        poster.runtime.block_on(service.rename(&old_path, &new_path, is_link != 0))?;
-        Ok::<(), anyhow::Error>(())
+        send_request(&poster.requests, |reply| PosterRequest::Rename {
+            old_path,
+            new_path,
+            is_link: is_link != 0,
+            reply,
+        })
     }));
 
     match result {
-        Ok(Ok(())) => STATUS_OK,
+        Ok(Ok(count)) => {
+            if !published_messages.is_null() {
+                // SAFETY: the caller supplied a writable count output pointer.
+                unsafe { *published_messages = count };
+            }
+            STATUS_OK
+        }
         Ok(Err(error)) => map_error(&error, error_buffer, error_buffer_capacity),
         Err(_) => {
             // SAFETY: caller owns this output buffer.
@@ -239,8 +541,7 @@ pub unsafe extern "C" fn sr3_poster_flush(
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: caller must pass a live handle returned by sr3_poster_open.
         let poster = unsafe { &*poster };
-        let mut service = poster.service.lock().map_err(lock_error)?;
-        poster.runtime.block_on(service.flush())?;
+        send_request(&poster.requests, |reply| PosterRequest::Flush { reply })?;
         Ok::<(), anyhow::Error>(())
     }));
 
@@ -263,7 +564,7 @@ pub unsafe extern "C" fn sr3_poster_skip_parent_open_files(poster: *const Sr3Pos
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: caller must pass a live handle returned by sr3_poster_open.
         let poster = unsafe { &*poster };
-        poster.service.lock().map(|service| service.skip_parent_open_files())
+        Ok::<bool, anyhow::Error>(poster.skip_parent_open_files)
     }));
     match result {
         Ok(Ok(true)) => 1,
@@ -289,11 +590,10 @@ pub unsafe extern "C" fn sr3_poster_shim_settings(
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: caller must pass a live handle and writable output pointers.
         let poster = unsafe { &*poster };
-        let service = poster.service.lock().map_err(lock_error)?;
         // SAFETY: both output pointers were checked non-null and are provided by the caller.
         unsafe {
-            *min_interval_nanos = service.shim_post_min_interval().as_nanos().min(u64::MAX as u128) as u64;
-            *defer_to_exit = c_int::from(service.shim_defer_to_exit());
+            *min_interval_nanos = poster.min_post_interval.as_nanos().min(u64::MAX as u128) as u64;
+            *defer_to_exit = c_int::from(poster.defer_to_exit);
         }
         Ok::<(), anyhow::Error>(())
     }));
@@ -312,9 +612,7 @@ pub unsafe extern "C" fn sr3_poster_close(poster: *mut Sr3Poster) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: caller must pass a live handle returned by sr3_poster_open exactly once.
         let poster = unsafe { Box::from_raw(poster) };
-        if let Ok(mut service) = poster.service.lock() {
-            poster.runtime.block_on(service.close());
-        };
+        poster.close_worker();
     }));
 }
 
