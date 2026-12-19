@@ -23,10 +23,10 @@ done
 # symlink between directories out of tree.
 ln -s ../shim_dirA/dirthree  shim_dirC/thedir
 
-mkdir -p ~/.config/sr3/subscribe
-mkdir -p ~/.config/sr3/cpost
+mkdir -p ~/.config/sr3rs/subscribe
+mkdir -p ~/.config/sr3rs/cpost
 
-#cp local_copy.conf ~/.config/sr3/subscribe
+#cp local_copy.conf ~/.config/sr3rs/subscribe
 
 if [ ! "${BROKER}" ]; then
     BROKER=amqp://tfeed@localhost
@@ -35,7 +35,7 @@ if [ ! "${EXCHANGE}" ]; then
     EXCHANGE=xs_feed
 fi
 
-cat >~/.config/sr3/subscribe/local_copy.conf <<EOT
+cat >~/.config/sr3rs/subscribe/local_copy.conf <<EOT
 
 # to force retries to be processed more quickly
 housekeeping 30s
@@ -62,8 +62,8 @@ reject .*
 
 EOT
 
-#cp local_post.conf ~/.config/sr3/cpost
-cat >~/.config/sr3/cpost/local_post.conf  <<EOT
+#cp local_post.conf ~/.config/sr3rs/cpost
+cat >~/.config/sr3rs/cpost/local_post.conf  <<EOT
 
 post_broker ${BROKER}
 post_exchange ${EXCHANGE}
@@ -95,8 +95,8 @@ accept `realpath ${HOME}/test`/.*
 reject .*
 EOT
 
-mkdir -p ~/.config/sr3/plugins
-cat >~/.config/sr3/plugins/screw_up_order.py  <<EOT
+mkdir -p ~/.config/sr3rs/plugins
+cat >~/.config/sr3rs/plugins/screw_up_order.py  <<EOT
 
 import logging
 from sarracenia.flowcb import FlowCB
@@ -175,12 +175,12 @@ class Screw_up_order(FlowCB):
 
 EOT
 
-echo "callback screw_up_order" >> ~/.config/sr3/default.conf
+echo "callback screw_up_order" >> ~/.config/sr3rs/default.conf
 
 ./sync_post_config.sh
-sr3 declare cpost/local_post
-sr3 declare subscribe/local_copy
-sr3 start subscribe/local_copy.conf
+sr3rs declare cpost/local_post
+sr3rs declare subscribe/local_copy
+sr3rs start subscribe/local_copy.conf
 
 export SR_POST_CONFIG="${SR3RS_TEST_POST_CONFIG}.conf"
 if [ "${SYSTEM_SHIM_TEST}" ]; then
@@ -206,7 +206,7 @@ sleepytime=15
 echo "waiting ${sleepytime} seconds for copies to complete"
 sleep ${sleepytime}
 
-sr3 remove cpost/local_post.conf
+sr3rs remove cpost/local_post.conf
 
 # wait for retries to finish before stopping subscriber
 ./test_util/wait_for_retries.sh
@@ -214,12 +214,12 @@ sr3 remove cpost/local_post.conf
 # wait a bit longer
 sleep 60
 
-sr3 stop subscribe/local_copy.conf
-sr3 remove subscribe/local_copy.conf
+sr3rs stop subscribe/local_copy.conf
+sr3rs remove subscribe/local_copy.conf
 
-rm ~/.config/sr3/plugins/screw_up_order.py
+rm ~/.config/sr3rs/plugins/screw_up_order.py
 
-sed -i '/callback screw_up_order/d' ~/.config/sr3/default.conf
+sed -i '/callback screw_up_order/d' ~/.config/sr3rs/default.conf
 
 echo "#test 0 comment comparing trees"
 

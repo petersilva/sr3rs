@@ -4,6 +4,7 @@ SHIM := $(abspath $(ROOT)/target/$(PROFILE)/libsr3rs_shim.so)
 VERSION := 0.1.0
 LEGACY_SHIM := libsr3shim.so.$(VERSION)
 export LD_LIBRARY_PATH := $(abspath $(ROOT)/target/$(PROFILE))$(if $(LD_LIBRARY_PATH),:$(LD_LIBRARY_PATH))
+export PATH := $(abspath $(ROOT)/target/$(PROFILE)):$(PATH)
 
 .NOTPARALLEL: test_shim
 
@@ -13,6 +14,7 @@ export LD_LIBRARY_PATH := $(abspath $(ROOT)/target/$(PROFILE))$(if $(LD_LIBRARY_
 	test_shim_race_conditions clean
 
 build:
+	cd $(ROOT) && cargo build -p sr3rs --bin sr3rs
 	cd $(ROOT) && cargo build -p sr3rs-post -p sr3rs-shim --lib
 	ln -sfn $(SHIM) $(LEGACY_SHIM)
 	$(CC) -o call_remove call_remove.c

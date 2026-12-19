@@ -2,7 +2,7 @@
 set -eu
 
 : "${SR3RS_TEST_POST_CONFIG:?run through run_test.sh}"
-source_config="${HOME}/.config/sr3/cpost/local_post.conf"
+source_config="${HOME}/.config/sr3rs/cpost/local_post.conf"
 target_dir="${HOME}/.config/sr3rs/post"
 target_config="${target_dir}/${SR3RS_TEST_POST_CONFIG}.conf"
 

@@ -22,10 +22,10 @@ done
 # symlink between directories out of tree.
 ln -s ../shim_dirA/dirthree  shim_dirC/thedir
 
-mkdir -p ~/.config/sr3/subscribe
-mkdir -p ~/.config/sr3/cpost
+mkdir -p ~/.config/sr3rs/subscribe
+mkdir -p ~/.config/sr3rs/cpost
 
-#cp local_copy.conf ~/.config/sr3/subscribe
+#cp local_copy.conf ~/.config/sr3rs/subscribe
 
 if [ ! "${BROKER}" ]; then
     BROKER=amqp://tfeed@localhost
@@ -38,7 +38,7 @@ STRIP="`realpath $(pwd)`"
 STRIP="`echo ${STRIP} | tr -cd '/' | wc -c`"
 STRIP=$((${STRIP}+1))
 
-cat >~/.config/sr3/subscribe/local_copy.conf <<EOT
+cat >~/.config/sr3rs/subscribe/local_copy.conf <<EOT
 
 broker ${BROKER}
 exchange ${EXCHANGE}
@@ -63,13 +63,13 @@ reject .*
 
 EOT
 
-echo "config file ~/.config/sr3/subscribe/local_copy.conf: "
-cat ~/.config/sr3/subscribe/local_copy.conf
+echo "config file ~/.config/sr3rs/subscribe/local_copy.conf: "
+cat ~/.config/sr3rs/subscribe/local_copy.conf
 echo "--"
 
 
-#cp local_post.conf ~/.config/sr3/cpost
-cat >~/.config/sr3/cpost/local_post.conf  <<EOT
+#cp local_post.conf ~/.config/sr3rs/cpost
+cat >~/.config/sr3rs/cpost/local_post.conf  <<EOT
 
 post_broker ${BROKER}
 post_exchange ${EXCHANGE}
@@ -102,14 +102,14 @@ accept `realpath ${HOME}/test`/.*
 reject .*
 EOT
 
-echo "config file ~/.config/sr3/cpost/local_post.conf: "
-cat ~/.config/sr3/cpost/local_post.conf 
+echo "config file ~/.config/sr3rs/cpost/local_post.conf: "
+cat ~/.config/sr3rs/cpost/local_post.conf
 echo "--"
 
 ./sync_post_config.sh
-sr3 declare cpost/local_post
-sr3 declare subscribe/local_copy
-sr3 start subscribe/local_copy.conf
+sr3rs declare cpost/local_post
+sr3rs declare subscribe/local_copy
+sr3rs start subscribe/local_copy.conf
 
 export SR_POST_CONFIG="${SR3RS_TEST_POST_CONFIG}.conf"
 if [ "${SYSTEM_SHIM_TEST}" ]; then
@@ -134,9 +134,9 @@ sleepytime=15
 echo "waiting ${sleepytime} seconds for copies to complete"
 sleep ${sleepytime}
 
-sr3 remove cpost/local_post.conf
-sr3 stop subscribe/local_copy.conf
-sr3 remove subscribe/local_copy.conf
+sr3rs remove cpost/local_post.conf
+sr3rs stop subscribe/local_copy.conf
+sr3rs remove subscribe/local_copy.conf
 
 echo "#test 0 comment comparing trees"
 ./test_util/compare_trees.sh

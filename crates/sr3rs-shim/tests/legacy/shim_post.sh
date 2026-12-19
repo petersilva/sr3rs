@@ -8,7 +8,7 @@ if [ ! "${SR_POST_CONFIG}" ]; then
    if [ ! -d ~/test ]; then
      mkdir ~/test
    fi
-   mkdir -p ~/.config/sr3/cpost
+   mkdir -p ~/.config/sr3rs/cpost
 
 if [ ! "${BROKER}" ]; then
     BROKER=amqp://tfeed@localhost
@@ -18,7 +18,7 @@ if [ ! "${EXCHANGE}" ]; then
     EXCHANGE=xs_pastest
 fi
 
-   cat >~/.config/sr3/cpost/local_post.conf  <<EOT
+   cat >~/.config/sr3rs/cpost/local_post.conf  <<EOT
 
 post_broker ${BROKER}
 post_exchange ${EXCHANGE}

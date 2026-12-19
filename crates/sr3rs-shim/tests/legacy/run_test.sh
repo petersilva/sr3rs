@@ -14,15 +14,12 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-mkdir -p "$test_home/.config/sr3" "$test_home/.config/sr3rs"
-if [ -d "$original_home/.config/sr3" ]; then
-    cp -a "$original_home/.config/sr3/." "$test_home/.config/sr3/"
+if [ ! -d "$original_home/.config/sr3rs" ]; then
+    echo "missing sr3rs config tree: $original_home/.config/sr3rs" >&2
+    exit 1
 fi
-if [ -f "$original_home/.config/sr3rs/credentials.conf" ]; then
-    cp "$original_home/.config/sr3rs/credentials.conf" "$test_home/.config/sr3rs/"
-elif [ -f "$original_home/.config/sr3/credentials.conf" ]; then
-    cp "$original_home/.config/sr3/credentials.conf" "$test_home/.config/sr3rs/"
-fi
+mkdir -p "$test_home/.config/sr3rs"
+cp -a "$original_home/.config/sr3rs/." "$test_home/.config/sr3rs/"
 export HOME="$test_home"
 export XDG_CONFIG_HOME="$test_home/.config"
 export XDG_CACHE_HOME="$test_home/.cache"
