@@ -326,7 +326,11 @@ fn error_string(buffer: &[c_char]) -> String {
 }
 
 fn fd_path(fd: c_int) -> Option<PathBuf> {
-    std::fs::canonicalize(format!("/proc/self/fd/{fd}")).ok()
+    let target = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()?;
+    if !target.is_absolute() {
+        return None;
+    }
+    std::fs::canonicalize(target).ok()
 }
 
 fn is_internal_path(path: &Path) -> bool {
@@ -584,6 +588,7 @@ type LinkFn = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
 type LinkatFn = unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char, c_int) -> c_int;
 type Dup2Fn = unsafe extern "C" fn(c_int, c_int) -> c_int;
 type Dup3Fn = unsafe extern "C" fn(c_int, c_int, c_int) -> c_int;
+type ForkFn = unsafe extern "C" fn() -> libc::pid_t;
 type SendfileFn = unsafe extern "C" fn(c_int, c_int, *mut off_t, size_t) -> ssize_t;
 
 real_fn!(real_close, CLOSE_SLOT, CloseFn, "close");
@@ -605,6 +610,7 @@ real_fn!(real_link, LINK_SLOT, LinkFn, "link");
 real_fn!(real_linkat, LINKAT_SLOT, LinkatFn, "linkat");
 real_fn!(real_dup2, DUP2_SLOT, Dup2Fn, "dup2");
 real_fn!(real_dup3, DUP3_SLOT, Dup3Fn, "dup3");
+real_fn!(real_fork, FORK_SLOT, ForkFn, "fork");
 real_fn!(real_sendfile, SENDFILE_SLOT, SendfileFn, "sendfile");
 
 /// Interposes libc `truncate`.
@@ -931,7 +937,6 @@ pub unsafe extern "C" fn dup2(oldfd: c_int, newfd: c_int) -> c_int {
         // SAFETY: forwards the caller's arguments unchanged to libc.
         return unsafe { real_dup2()(oldfd, newfd) };
     }
-    initialize();
     let source_path = {
         let _bypass = BypassGuard::enter();
         // SAFETY: F_GETFL takes no third argument.
@@ -961,6 +966,7 @@ pub unsafe extern "C" fn dup2(oldfd: c_int, newfd: c_int) -> c_int {
         // SAFETY: forwards the caller's arguments unchanged to libc.
         return unsafe { real_dup2()(oldfd, newfd) };
     }
+    initialize();
     // SAFETY: forwards the caller's arguments unchanged to libc.
     let status = unsafe { real_dup2()(oldfd, newfd) };
     let saved_errno = errno_value();
@@ -1017,6 +1023,34 @@ pub unsafe extern "C" fn dup3(oldfd: c_int, newfd: c_int, flags: c_int) -> c_int
     }
     set_errno(saved_errno);
     status
+}
+
+/// Interposes `fork` so a child does not reuse the parent's poster worker handle.
+///
+/// # Safety
+/// This function has the standard libc `fork` requirements and return semantics.
+#[no_mangle]
+pub unsafe extern "C" fn fork() -> libc::pid_t {
+    if BypassGuard::active() {
+        // SAFETY: forwards directly to libc when the shim itself is in internal work.
+        return unsafe { real_fork()() };
+    }
+    setup_exit();
+    let mut state = lock_state();
+    // SAFETY: fork has no arguments.
+    let result = unsafe { real_fork()() };
+    let saved_errno = errno_value();
+    if result == 0 && state.poster != 0 {
+        // The worker thread and its receive end do not exist in the child. Drop
+        // the copied opaque handle without calling into it; the child will open
+        // its own poster session on its next event.
+        state.poster = 0;
+        state.initialized = false;
+        state.cleanup_ran = false;
+    }
+    drop(state);
+    set_errno(saved_errno);
+    result
 }
 
 /// Interposes libc `sendfile`.

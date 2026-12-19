@@ -94,6 +94,29 @@ impl Drop for ShimWorkerBypass {
     }
 }
 
+fn reserve_closed_standard_fds() {
+    const DEV_NULL: &[u8] = b"/dev/null\0";
+    for fd in libc::STDIN_FILENO..=libc::STDERR_FILENO {
+        // SAFETY: F_GETFD does not require a third argument.
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1 {
+            continue;
+        }
+
+        // The poster runtime owns descriptors in the host process. Keep a
+        // closed stdio slot from being allocated to its reactor (the program
+        // may later close stdio as part of normal shutdown).
+        // SAFETY: DEV_NULL is NUL-terminated and open takes no mode argument
+        // without O_CREAT.
+        let opened = unsafe { libc::open(DEV_NULL.as_ptr().cast(), libc::O_RDWR | libc::O_CLOEXEC) };
+        if opened >= 0 && opened != fd {
+            // SAFETY: opened is a descriptor returned by the preceding open.
+            unsafe {
+                libc::close(opened);
+            }
+        }
+    }
+}
+
 fn load_shim_bypass_symbol(name: &'static [u8]) -> Option<ShimBypassFn> {
     let name = CStr::from_bytes_with_nul(name).ok()?;
     // SAFETY: the name is NUL-terminated; RTLD_DEFAULT searches already-loaded
@@ -176,6 +199,7 @@ fn poster_worker(
 ) {
     let _shim_bypass = shim_bypass.enter_worker();
     shim_debug(&format!("worker starting for config {config_name}"));
+    reserve_closed_standard_fds();
     let runtime = match Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
