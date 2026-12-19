@@ -11,6 +11,9 @@ use std::fs;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
+    /// Persistent per-flow RANDID. `rand4` is accepted for state files written
+    /// before the field was named explicitly.
+    #[serde(rename = "randid", alias = "rand4")]
     pub rand4: String,
     pub rand8: String,
     #[serde(default)]

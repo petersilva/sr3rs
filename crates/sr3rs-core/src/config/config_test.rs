@@ -818,6 +818,36 @@ fn test_queue_name_expands_python_aliases() {
 }
 
 #[test]
+fn test_statehost_setting_is_known_before_loading_state() {
+    assert_eq!(Config::statehost_override("# statehost off\nstatehost on\n"), Some(true));
+    assert_eq!(Config::statehost_override("statehost on\nstatehost off\n"), Some(false));
+    assert_eq!(Config::statehost_override("statehost\n"), Some(true));
+    assert_eq!(Config::statehost_override("# statehost on\n"), None);
+}
+
+#[test]
+fn test_state_persists_randid_and_reads_legacy_rand4() {
+    let state = super::state::State {
+        rand4: "1a2b".to_string(),
+        rand8: "1234abcd".to_string(),
+        host_dir: None,
+        subscriptions: Vec::new(),
+    };
+    let value = serde_json::to_value(&state).unwrap();
+    assert_eq!(value["randid"], "1a2b");
+    assert!(value.get("rand4").is_none());
+
+    let legacy = serde_json::json!({
+        "rand4": "1a2b",
+        "rand8": "1234abcd",
+        "host_dir": null,
+        "subscriptions": []
+    });
+    let restored: super::state::State = serde_json::from_value(legacy).unwrap();
+    assert_eq!(restored.rand4, "1a2b");
+}
+
+#[test]
 fn test_default_queue_share_includes_persisted_rand8() {
     let mut config = Config::default();
     config.component = "subscribe".to_string();

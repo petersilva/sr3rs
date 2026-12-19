@@ -448,6 +448,8 @@ impl Mqtt {
     }
 
     async fn handle_publish(&self, publish: Publish) -> Result<Option<Message>> {
+        let qos_ack_required = publish.qos != QoS::AtMostOnce;
+
         let payload = &publish.payload;
         let topic_str = String::from_utf8_lossy(&publish.topic).to_string();
 
@@ -483,7 +485,7 @@ impl Mqtt {
             msg.fields.insert("exchange".to_string(), exchange_name);
             msg.fields.insert("topic".to_string(), dot_topic);
 
-            if publish.qos != QoS::AtMostOnce {
+            if qos_ack_required {
                 self.unacked.lock().await.insert(pkid, publish);
             }
 
@@ -494,9 +496,20 @@ impl Mqtt {
                 "MOTH MQTT: failed to decode message on topic {}, acknowledging and dropping.",
                 topic_str
             );
-            if publish.qos != QoS::AtMostOnce {
+            if qos_ack_required {
                 if let Some(client) = &self.client {
-                    let _ = client.ack(&publish).await;
+                    match client.ack(&publish).await {
+                        Ok(()) => {
+                            self.diagnostics.ack_requests.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                "MOTH MQTT: ACK request failed for undecodable packet {}: {}",
+                                publish.pkid,
+                                error
+                            );
+                        }
+                    }
                 }
             }
             Ok(None)
@@ -635,7 +648,15 @@ impl Moth for Mqtt {
                             }
                         }
                     }
+                } else {
+                    log::warn!(
+                        "MOTH MQTT: ACK id '{}' has no matching unacknowledged packet on queue {}",
+                        ack_id,
+                        self.queue_name.as_deref().unwrap_or("<unknown>")
+                    );
                 }
+            } else {
+                log::warn!("MOTH MQTT: ACK id '{}' has an invalid packet id", ack_id);
             }
         } else if let Ok(pkid) = ack_id.parse::<u16>() {
             let unacked = self.unacked.lock().await.remove(&pkid);
@@ -646,6 +667,8 @@ impl Moth for Mqtt {
                     }
                 }
             }
+        } else {
+            log::warn!("MOTH MQTT: ACK id '{}' is not a connection-qualified packet id", ack_id);
         }
         Ok(())
     }

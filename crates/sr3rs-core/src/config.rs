@@ -552,6 +552,17 @@ impl Config {
             self.apply_component_defaults(&comp);
         }
         let path = self.resolve_config_path(input_path)?;
+        let content = std::fs::read_to_string(&path).map_err(|_| ConfigError::FileNotFound(path.display().to_string()))?;
+
+        // `statehost` selects the state directory, so it must be known before loading
+        // the persisted per-flow identifiers. Applying it only in finalize() makes
+        // each process read the non-host state path and generate a different RANDID.
+        if let Some(statehost) = Self::statehost_override(&content) {
+            self.statehost = statehost;
+        }
+        if self.statehost {
+            self.host_dir = hostname::get().ok().map(|h| h.to_string_lossy().to_string());
+        }
 
         // Clear before reloading to avoid duplicates
         self.subscriptions.clear();
@@ -575,8 +586,22 @@ impl Config {
                 self.config_search_paths.insert(0, parent.to_path_buf());
             }
         }
-        self.read_file(path.to_str().unwrap())?;
+        self.parse_string(&content, path.to_str().unwrap())?;
         Ok(())
+    }
+
+    fn statehost_override(content: &str) -> Option<bool> {
+        content
+            .lines()
+            .filter_map(|line| {
+                let line = line.split('#').next()?.trim();
+                let mut parts = line.split_whitespace();
+                if !parts.next()?.eq_ignore_ascii_case("statehost") {
+                    return None;
+                }
+                Some(parts.next().map(is_true).unwrap_or(true))
+            })
+            .last()
     }
 
     fn resolve_config_path(&self, input: &str) -> Result<PathBuf, ConfigError> {
