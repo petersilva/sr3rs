@@ -36,11 +36,21 @@ pub struct PostingService {
 }
 
 impl PostingService {
-    /// Load and finalize one `post` component configuration by name or path.
+    /// Load one poster config by basename from the user's sr3rs configuration tree.
     pub async fn open(config_name: &str) -> anyhow::Result<Self> {
-        let mut config = Config::new();
+        let config_root = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?
+            .join(".config")
+            .join("sr3rs");
+        let config_path = resolve_poster_config(&config_root, config_name)?;
+        let mut config = Config::new_restricted(config_root);
         config.apply_component_defaults("post");
-        config.load(config_name)?;
+        config.load(
+            config_path
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("poster config path is not valid UTF-8"))?,
+        )?;
         config.finalize()?;
         Self::from_config(config).await
     }
@@ -109,6 +119,11 @@ impl PostingService {
         self.post_now(path, event).await
     }
 
+    /// Post immediately, leaving interval suppression and exit deferral to the caller.
+    pub async fn post_immediate(&mut self, path: &Path, event: FilePostEvent) -> anyhow::Result<usize> {
+        self.post_now(path, event).await
+    }
+
     async fn post_now(&mut self, path: &Path, event: FilePostEvent) -> anyhow::Result<usize> {
         let builder = FileMessageBuilder::new(&self.config, self.inode_map.clone());
         let base_dir = builder.base_dir_for(path);
@@ -160,6 +175,16 @@ impl PostingService {
         self.skip_parent_open_files
     }
 
+    /// Minimum interval used by the libc interposer's filename coalescer.
+    pub fn shim_post_min_interval(&self) -> std::time::Duration {
+        self.min_post_interval
+    }
+
+    /// Whether the libc interposer should defer remembered events until exit.
+    pub fn shim_defer_to_exit(&self) -> bool {
+        self.defer_to_exit
+    }
+
     async fn publish_messages(&mut self, base_dir: &Path, messages: &mut [Message]) -> anyhow::Result<usize> {
         let mut posted = 0;
         for message in messages {
@@ -198,6 +223,35 @@ impl PostingService {
     }
 }
 
+fn resolve_poster_config(config_root: &Path, config_name: &str) -> anyhow::Result<PathBuf> {
+    let name = Path::new(config_name);
+    if name.components().count() != 1 || !matches!(name.components().next(), Some(std::path::Component::Normal(_))) {
+        anyhow::bail!("poster config name must be a basename: {config_name:?}");
+    }
+
+    let canonical_root =
+        fs::canonicalize(config_root).map_err(|e| anyhow::anyhow!("poster config root {}: {e}", config_root.display()))?;
+    let mut bases = vec![config_root.join("post"), config_root.join("cpost"), config_root.to_path_buf()];
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for base in bases.drain(..) {
+        let path = base.join(name);
+        candidates.push(path.clone());
+        if path.extension().is_none() {
+            candidates.push(base.join(format!("{config_name}.conf")));
+        }
+    }
+    for candidate in candidates {
+        if !candidate.is_file() {
+            continue;
+        }
+        let canonical = fs::canonicalize(&candidate)?;
+        if canonical.starts_with(&canonical_root) {
+            return Ok(canonical);
+        }
+    }
+    anyhow::bail!("poster config {config_name:?} not found under {}", config_root.display())
+}
+
 fn join_url(base_url: &str, rel_path: &str) -> String {
     match (base_url.ends_with('/'), rel_path.starts_with('/')) {
         (true, true) => format!("{}{}", base_url, &rel_path[1..]),
@@ -216,6 +270,28 @@ fn path_relative_to(path: &Path, base_dir: &Path) -> String {
         .to_string_lossy()
         .trim_start_matches('/')
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poster_config_resolution_is_rooted_and_basename_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(".config/sr3rs");
+        let post_dir = root.join("post");
+        fs::create_dir_all(&post_dir).unwrap();
+        let path = post_dir.join("shim.conf");
+        fs::write(&path, "post_broker amqp://anonymous@localhost/").unwrap();
+
+        assert_eq!(
+            resolve_poster_config(&root, "shim.conf").unwrap(),
+            fs::canonicalize(path).unwrap()
+        );
+        assert!(resolve_poster_config(&root, "../shim.conf").is_err());
+        assert!(resolve_poster_config(&root, "post/shim.conf").is_err());
+    }
 }
 
 /// Apply the per-publisher path, format, and base-URL adjustments used before

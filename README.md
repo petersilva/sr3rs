@@ -82,10 +82,13 @@ operations on configurations with the right click menu (edit|start|stop|enable|d
 
 After that, entry points can be invoked in the shell with sr3rs_ui, or sr3rs view.
 
-Debian and RPM builds publish separate app, UI, and posting-library packages.
+Debian and RPM builds publish separate app, UI, posting-library, and libc-shim packages.
 The posting package installs `libsr3rs_post.so` and `sr3rs_post.h` for C/C++
 shims; its ABI is declared in
 `crates/sr3rs-post/include/sr3rs_post.h`.
+The preloadable Rust interposer is `libsr3rs_shim.so` (Linux x86_64/aarch64);
+set `SR_POST_CONFIG` to a basename located in `~/.config/sr3rs/post`, then add
+the library to `LD_PRELOAD`.
 
 Many deployments store the configuration tree for a cluster in a git repo, and editing happens
 when it isn't in the normal place (eg. ~/sr_config/ddsr ) so there is a  *configDir* option:

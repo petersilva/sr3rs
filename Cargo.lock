@@ -6305,6 +6305,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sr3rs-shim"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "sr3rs-ui"
 version = "0.1.0"
 dependencies = [

@@ -20,6 +20,9 @@ override_dh_auto_build:
 	rustup run $(RUST_TOOLCHAIN) cargo build --locked --release \
 		-p sr3rs-post --lib
 	cp debian/build/release/libsr3rs_post.so debian/build/release/libsr3rs_post.so.0
+	rustup run $(RUST_TOOLCHAIN) cargo build --locked --release \
+		-p sr3rs-shim --lib
+	cp debian/build/release/libsr3rs_shim.so debian/build/release/libsr3rs_shim.so.0
 
 override_dh_auto_test:
 	rustup run $(RUST_TOOLCHAIN) cargo test --locked --release --workspace --lib

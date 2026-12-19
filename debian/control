@@ -47,6 +47,16 @@ Description: C ABI file-posting runtime library for Sarracenia
  Minimal AMQP/MQTT file-posting shared library for native applications and
  libc-interposition shims. The package also provides the public C header.
 
+Package: metpx-sr3rs-shim
+Architecture: amd64 arm64
+Depends:
+ metpx-sr3rs-post,
+ ${shlibs:Depends},
+ ${misc:Depends}
+Description: Rust libc interposition shim for Sarracenia
+ Preloadable shared library that announces file operations through sr3rs.
+ Configure it with SR_POST_CONFIG and load it with LD_PRELOAD.
+
 Package: metpx-sr3rs-ui
 Architecture: any
 Depends:

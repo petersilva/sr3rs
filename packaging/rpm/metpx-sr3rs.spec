@@ -40,9 +40,21 @@ application and standalone flow poster.
 %package post
 Summary:        C ABI file-posting library for Sarracenia
 
+%ifarch x86_64 aarch64
+%package shim
+Summary:        Rust libc interposition shim for Sarracenia
+Requires:       metpx-sr3rs-post = %{version}-%{release}
+%endif
+
 %description post
 Minimal AMQP/MQTT file-posting shared library for native applications and
 libc-interposition shims. This package also provides the public C header.
+
+%ifarch x86_64 aarch64
+%description shim
+Preloadable Rust shared library that announces selected file operations
+through sr3rs. Configure with SR_POST_CONFIG and load with LD_PRELOAD.
+%endif
 
 %package ui
 Summary:        Native configuration UI for Sarracenia
@@ -62,6 +74,10 @@ rustup run %{rust_toolchain} cargo build --locked --release \
     -p sr3rs-ui --bin sr3rs_ui
 rustup run %{rust_toolchain} cargo build --locked --release \
     -p sr3rs-post --lib
+%ifarch x86_64 aarch64
+rustup run %{rust_toolchain} cargo build --locked --release \
+    -p sr3rs-shim --lib
+%endif
 
 %check
 rustup run %{rust_toolchain} cargo test --locked --release --workspace --lib
@@ -78,6 +94,11 @@ install -Dpm 0755 target/release/libsr3rs_post.so \
 ln -s libsr3rs_post.so.0 %{buildroot}%{_libdir}/libsr3rs_post.so
 install -Dpm 0644 crates/sr3rs-post/include/sr3rs_post.h \
     %{buildroot}%{_includedir}/sr3rs_post.h
+%ifarch x86_64 aarch64
+install -Dpm 0755 target/release/libsr3rs_shim.so \
+    %{buildroot}%{_libdir}/libsr3rs_shim.so.0
+ln -s libsr3rs_shim.so.0 %{buildroot}%{_libdir}/libsr3rs_shim.so
+%endif
 
 %files
 %license LICENSE.txt
@@ -89,6 +110,12 @@ install -Dpm 0644 crates/sr3rs-post/include/sr3rs_post.h \
 %{_libdir}/libsr3rs_post.so.0
 %{_libdir}/libsr3rs_post.so
 %{_includedir}/sr3rs_post.h
+
+%ifarch x86_64 aarch64
+%files shim
+%{_libdir}/libsr3rs_shim.so.0
+%{_libdir}/libsr3rs_shim.so
+%endif
 
 %files ui
 %{_bindir}/sr3rs_ui

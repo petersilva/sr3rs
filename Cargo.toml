@@ -8,7 +8,7 @@ license-file = "LICENSE.txt"
 authors = [ "Peter Silva", "See AUTHORS.txt" ]
 
 [workspace]
-members = ["crates/sr3rs-core", "crates/sr3rs-post", "crates/sr3rs-ui"]
+members = ["crates/sr3rs-core", "crates/sr3rs-post", "crates/sr3rs-shim", "crates/sr3rs-ui"]
 resolver = "2"
 
 [dependencies]

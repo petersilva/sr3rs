@@ -383,6 +383,8 @@ pub struct Config {
 
     pub options: HashMap<String, String>,
     pub config_search_paths: Vec<PathBuf>,
+    #[serde(skip)]
+    restricted_include_root: Option<PathBuf>,
     pub rand4: String,
     pub rand8: String,
     pub send_to: Option<String>,
@@ -508,6 +510,7 @@ impl Default for Config {
 
             options: HashMap::new(),
             config_search_paths: vec![PathBuf::from(".")],
+            restricted_include_root: None,
             rand4: format!("{:04x}", r4),
             rand8: format!("{:08x}", r8),
             send_to: None,
@@ -518,8 +521,21 @@ impl Default for Config {
 
 impl Config {
     pub fn new() -> Self {
+        Self::new_in(paths::get_user_config_dir(), false)
+    }
+
+    /// Build a poster config that may resolve files and includes only below
+    /// `config_root`; used by the preload shim to exclude CWD lookup.
+    pub fn new_restricted(config_root: PathBuf) -> Self {
+        Self::new_in(config_root, true)
+    }
+
+    fn new_in(config_dir: PathBuf, restrict: bool) -> Self {
         let mut cfg = Self::default();
-        let config_dir = paths::get_user_config_dir();
+        if restrict {
+            cfg.config_search_paths = vec![config_dir.clone()];
+            cfg.restricted_include_root = Some(config_dir.clone());
+        }
         let credentials_path = config_dir.join("credentials.conf");
         if let Err(e) = cfg.credentials.load(&credentials_path) {
             log::warn!("Failed to load credentials from {}: {}", credentials_path.display(), e);
@@ -605,6 +621,23 @@ impl Config {
     }
 
     fn resolve_config_path(&self, input: &str) -> Result<PathBuf, ConfigError> {
+        if let Some(root) = &self.restricted_include_root {
+            let candidate = Path::new(input);
+            let candidate = if candidate.is_absolute() {
+                candidate.to_path_buf()
+            } else {
+                root.join(candidate)
+            };
+            if candidate.is_file() {
+                if let (Ok(root), Ok(candidate)) = (std::fs::canonicalize(root), std::fs::canonicalize(&candidate)) {
+                    if candidate.starts_with(root) {
+                        return Ok(candidate);
+                    }
+                }
+            }
+            return Err(ConfigError::FileNotFound(input.to_string()));
+        }
+
         let mut try_paths = Vec::new();
 
         try_paths.push(PathBuf::from(input));
@@ -655,7 +688,10 @@ impl Config {
     }
 
     fn ensure_and_load_component_default(&mut self, component: &str) {
-        let config_dir = paths::get_user_config_dir();
+        let config_dir = self
+            .restricted_include_root
+            .clone()
+            .unwrap_or_else(paths::get_user_config_dir);
         self.load_component_defaults_in(&config_dir, component);
     }
 
@@ -1791,10 +1827,22 @@ impl Config {
         for base in &self.config_search_paths {
             let path = base.join(filename);
             if path.exists() {
+                if let Some(root) = &self.restricted_include_root {
+                    let Ok(root) = std::fs::canonicalize(root) else {
+                        continue;
+                    };
+                    let Ok(path) = std::fs::canonicalize(&path) else {
+                        continue;
+                    };
+                    if !path.starts_with(root) {
+                        continue;
+                    }
+                    return self.read_file(path.to_str().unwrap());
+                }
                 return self.read_file(path.to_str().unwrap());
             }
         }
-        if Path::new(filename).exists() {
+        if self.restricted_include_root.is_none() && Path::new(filename).exists() {
             return self.read_file(filename);
         }
         if filename == "block_reassembly.inc" {

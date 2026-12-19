@@ -47,6 +47,15 @@ int sr3_poster_post(
     size_t error_buffer_capacity
 );
 
+/* Submit an event without applying the poster's own interval/defer policy. */
+int sr3_poster_post_immediate(
+    Sr3Poster *poster,
+    const char *path,
+    int operation,
+    char *error_buffer,
+    size_t error_buffer_capacity
+);
+
 /*
  * Submit the new-path advertisement for a rename or hard link.
  * is_link is nonzero for a hard-link event.
@@ -69,6 +78,13 @@ int sr3_poster_flush(
 
 /* Returns 1 when the shim should skip parent-open files, 0 otherwise, -1 on error. */
 int sr3_poster_skip_parent_open_files(const Sr3Poster *poster);
+
+/* Read shim-specific filename coalescing settings from the resolved config. */
+int sr3_poster_shim_settings(
+    const Sr3Poster *poster,
+    uint64_t *min_interval_nanos,
+    int *defer_to_exit
+);
 
 /* Close broker connections and release the poster handle. */
 void sr3_poster_close(Sr3Poster *poster);

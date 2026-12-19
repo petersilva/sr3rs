@@ -848,6 +848,16 @@ fn test_state_persists_randid_and_reads_legacy_rand4() {
 }
 
 #[test]
+fn restricted_poster_config_does_not_fall_back_to_the_working_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new_restricted(dir.path().to_path_buf());
+
+    assert!(PathBuf::from("Cargo.toml").is_file());
+    assert!(config.resolve_config_path("Cargo.toml").is_err());
+    assert!(config.include_file("Cargo.toml").is_err());
+}
+
+#[test]
 fn test_default_queue_share_includes_persisted_rand8() {
     let mut config = Config::default();
     config.component = "subscribe".to_string();

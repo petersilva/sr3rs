@@ -120,6 +120,34 @@ pub unsafe extern "C" fn sr3_poster_post(
     error_buffer: *mut c_char,
     error_buffer_capacity: usize,
 ) -> c_int {
+    poster_post_impl(poster, path, operation, error_buffer, error_buffer_capacity, false)
+}
+
+#[no_mangle]
+/// Submit a file event without applying interval suppression or exit deferral.
+///
+/// # Safety
+/// `poster` must be a live handle from `sr3_poster_open`; `path` must be a
+/// valid NUL-terminated string; the optional error buffer must be writable for
+/// `error_buffer_capacity` bytes.
+pub unsafe extern "C" fn sr3_poster_post_immediate(
+    poster: *mut Sr3Poster,
+    path: *const c_char,
+    operation: c_int,
+    error_buffer: *mut c_char,
+    error_buffer_capacity: usize,
+) -> c_int {
+    poster_post_impl(poster, path, operation, error_buffer, error_buffer_capacity, true)
+}
+
+fn poster_post_impl(
+    poster: *mut Sr3Poster,
+    path: *const c_char,
+    operation: c_int,
+    error_buffer: *mut c_char,
+    error_buffer_capacity: usize,
+    immediate: bool,
+) -> c_int {
     if poster.is_null() {
         // SAFETY: caller owns this output buffer.
         unsafe { write_error(error_buffer, error_buffer_capacity, "poster is null") };
@@ -141,7 +169,11 @@ pub unsafe extern "C" fn sr3_poster_post(
         let poster = unsafe { &*poster };
         let path = path_from_c(path, "path")?;
         let mut service = poster.service.lock().map_err(lock_error)?;
-        poster.runtime.block_on(service.post(&path, event))?;
+        if immediate {
+            poster.runtime.block_on(service.post_immediate(&path, event))?;
+        } else {
+            poster.runtime.block_on(service.post(&path, event))?;
+        }
         Ok::<(), anyhow::Error>(())
     }));
 
@@ -237,6 +269,37 @@ pub unsafe extern "C" fn sr3_poster_skip_parent_open_files(poster: *const Sr3Pos
         Ok(Ok(true)) => 1,
         Ok(Ok(false)) => 0,
         _ => -1,
+    }
+}
+
+#[no_mangle]
+/// Read shim-specific filename coalescing settings from the poster config.
+///
+/// # Safety
+/// `poster` must be a live poster handle, and both output pointers must be
+/// writable for one `u64` and one `c_int`, respectively.
+pub unsafe extern "C" fn sr3_poster_shim_settings(
+    poster: *const Sr3Poster,
+    min_interval_nanos: *mut u64,
+    defer_to_exit: *mut c_int,
+) -> c_int {
+    if poster.is_null() || min_interval_nanos.is_null() || defer_to_exit.is_null() {
+        return STATUS_INVALID_ARGUMENT;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: caller must pass a live handle and writable output pointers.
+        let poster = unsafe { &*poster };
+        let service = poster.service.lock().map_err(lock_error)?;
+        // SAFETY: both output pointers were checked non-null and are provided by the caller.
+        unsafe {
+            *min_interval_nanos = service.shim_post_min_interval().as_nanos().min(u64::MAX as u128) as u64;
+            *defer_to_exit = c_int::from(service.shim_defer_to_exit());
+        }
+        Ok::<(), anyhow::Error>(())
+    }));
+    match result {
+        Ok(Ok(())) => STATUS_OK,
+        _ => STATUS_OPERATION_FAILED,
     }
 }
 
