@@ -7,6 +7,13 @@ use crate::broker::Broker;
 use crate::config::Config;
 use crate::message::Message;
 use crate::moth::{DisconnectedMoth, Moth, MothFactory};
+use std::time::Duration;
+
+const PUBLISH_RETRY_INITIAL_DELAY: Duration = Duration::from_millis(250);
+const PUBLISH_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
+const PUBLISH_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const PUBLISH_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
+const PUBLISH_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// A reconnecting publisher for one resolved publisher entry in a Config.
 ///
@@ -20,10 +27,21 @@ pub struct MothPublisher {
     pub exchanges: Vec<String>,
     pub exchange_declare: bool,
     pub declared: bool,
+    publisher_confirms: bool,
 }
 
 impl MothPublisher {
     pub async fn connect(config: &Config, idx: usize, declare: bool) -> anyhow::Result<Self> {
+        Self::connect_inner(config, idx, declare, false).await
+    }
+
+    /// Connect a posting publisher that waits for broker confirmation before
+    /// considering an advertisement successful.
+    pub async fn connect_confirmed(config: &Config, idx: usize, declare: bool) -> anyhow::Result<Self> {
+        Self::connect_inner(config, idx, declare, true).await
+    }
+
+    async fn connect_inner(config: &Config, idx: usize, declare: bool, publisher_confirms: bool) -> anyhow::Result<Self> {
         let p_cfg = config
             .publishers
             .get(idx)
@@ -38,25 +56,35 @@ impl MothPublisher {
         broker.password = cred.url.password().map(String::from);
 
         log::info!("Connecting publisher to broker: {}", broker.redacted());
-        let (moth, declared) = match MothFactory::new(&broker, false).await {
-            Ok(mut moth) => {
-                moth.set_mqtt_max_message_size(config.mqtt_max_message_size);
-                let mut all_ok = true;
-                if declare && p_cfg.exchange_declare {
-                    for exchange in &p_cfg.exchange {
-                        if let Err(e) = moth.declare_exchange(exchange, "topic").await {
-                            log::warn!("Failed to declare publisher exchange {}: {}", exchange, e);
-                            all_ok = false;
-                        }
+        let initialize_publisher = async {
+            let mut moth = MothFactory::new_with_publisher_confirms(&broker, false, publisher_confirms).await?;
+            moth.set_mqtt_max_message_size(config.mqtt_max_message_size);
+            let mut all_ok = true;
+            if declare && p_cfg.exchange_declare {
+                for exchange in &p_cfg.exchange {
+                    if let Err(e) = moth.declare_exchange(exchange, "topic").await {
+                        log::warn!("Failed to declare publisher exchange {}: {}", exchange, e);
+                        all_ok = false;
                     }
                 }
-                (moth, !p_cfg.exchange_declare || (declare && all_ok))
             }
-            Err(e) => {
+            Ok::<_, anyhow::Error>((moth, !p_cfg.exchange_declare || (declare && all_ok)))
+        };
+        let (moth, declared) = match tokio::time::timeout(PUBLISH_CONNECT_TIMEOUT, initialize_publisher).await {
+            Ok(Ok(publisher)) => publisher,
+            Ok(Err(e)) => {
                 log::warn!(
                     "Initial publisher connect to {} failed ({}); will reconnect on publish",
                     broker.redacted(),
                     e
+                );
+                (Box::new(DisconnectedMoth) as Box<dyn Moth>, false)
+            }
+            Err(_) => {
+                log::warn!(
+                    "Initial publisher connect to {} timed out after {:?}; will reconnect on publish",
+                    broker.redacted(),
+                    PUBLISH_CONNECT_TIMEOUT
                 );
                 (Box::new(DisconnectedMoth) as Box<dyn Moth>, false)
             }
@@ -75,21 +103,52 @@ impl MothPublisher {
             exchanges: p_cfg.exchange.clone(),
             exchange_declare: p_cfg.exchange_declare,
             declared,
+            publisher_confirms,
         })
     }
 
     pub async fn reconnect(&mut self) -> anyhow::Result<()> {
         log::warn!("Reconnecting publisher to broker: {}", self.broker.redacted());
-        let _ = self.moth.close().await;
-        self.moth = MothFactory::new(&self.broker, false).await?;
-        self.moth.set_mqtt_max_message_size(self.mqtt_max_message_size);
+        let mut moth = tokio::time::timeout(
+            PUBLISH_CONNECT_TIMEOUT,
+            MothFactory::new_with_publisher_confirms(&self.broker, false, self.publisher_confirms),
+        )
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "publisher connection to {} timed out after {:?}",
+                self.broker.redacted(),
+                PUBLISH_CONNECT_TIMEOUT
+            )
+        })??;
+        moth.set_mqtt_max_message_size(self.mqtt_max_message_size);
+        let mut previous = std::mem::replace(&mut self.moth, moth);
+        if tokio::time::timeout(PUBLISH_CLOSE_TIMEOUT, previous.close()).await.is_err() {
+            log::warn!(
+                "Timed out closing previous publisher connection to {}; dropping it after reconnect",
+                self.broker.redacted()
+            );
+        }
         if self.exchange_declare && !self.declared {
             let mut all_ok = true;
             for exchange in &self.exchanges {
                 log::info!("Declaring publisher exchange: {}", exchange);
-                if let Err(e) = self.moth.declare_exchange(exchange, "topic").await {
-                    log::warn!("Failed to declare publisher exchange {}: {}", exchange, e);
-                    all_ok = false;
+                let declaration =
+                    tokio::time::timeout(PUBLISH_CONNECT_TIMEOUT, self.moth.declare_exchange(exchange, "topic")).await;
+                match declaration {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        log::warn!("Failed to declare publisher exchange {}: {}", exchange, e);
+                        all_ok = false;
+                    }
+                    Err(_) => {
+                        log::warn!(
+                            "Timed out declaring publisher exchange {} after {:?}",
+                            exchange,
+                            PUBLISH_CONNECT_TIMEOUT
+                        );
+                        all_ok = false;
+                    }
                 }
             }
             if all_ok {
@@ -200,5 +259,152 @@ impl MothPublisher {
             }
         }
         Ok(())
+    }
+
+    /// Keep a caller-owned post in memory until a publish succeeds.
+    ///
+    /// Interactive posts and the filesystem shim must not hand publish failures
+    /// to the flow's disk retry queue: their caller is waiting for this event to
+    /// finish. `publish_mut` still performs its normal short retry sequence;
+    /// this loop backs it with an unbounded, capped exponential delay.
+    pub async fn publish_until_success(&mut self, msg: &Message) {
+        let mut retry_delay = PUBLISH_RETRY_INITIAL_DELAY;
+        loop {
+            let result = match tokio::time::timeout(PUBLISH_ATTEMPT_TIMEOUT, self.publish_mut(msg)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    self.discard_connection().await;
+                    Err(anyhow::anyhow!(
+                        "publish attempt timed out after {:?}",
+                        PUBLISH_ATTEMPT_TIMEOUT
+                    ))
+                }
+            };
+            match result {
+                Ok(()) => return,
+                Err(error) => {
+                    log::warn!(
+                        "Publish to {} failed: {}; retrying in {:?}",
+                        self.broker.redacted(),
+                        error,
+                        retry_delay
+                    );
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = retry_delay.saturating_mul(2).min(PUBLISH_RETRY_MAX_DELAY);
+                }
+            }
+        }
+    }
+
+    async fn discard_connection(&mut self) {
+        let mut moth = std::mem::replace(&mut self.moth, Box::new(DisconnectedMoth));
+        let _ = tokio::time::timeout(PUBLISH_CLOSE_TIMEOUT, moth.close()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::moth::Moth;
+    use async_trait::async_trait;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct FailsThenSucceeds {
+        attempts: Arc<AtomicUsize>,
+        failures: usize,
+    }
+
+    #[async_trait]
+    impl Moth for FailsThenSucceeds {
+        fn set_consume_options(&mut self, _queue_name: &str, _instance: Option<u32>, _prefetch: u16, _expire: Option<f64>) {}
+
+        async fn subscribe(&mut self, _topics: &[String], _exchange: &str, _queue_name: &str) -> anyhow::Result<()> {
+            unreachable!()
+        }
+
+        async fn start_consume(&mut self) -> anyhow::Result<()> {
+            unreachable!()
+        }
+
+        async fn consume(&mut self) -> anyhow::Result<Option<Message>> {
+            unreachable!()
+        }
+
+        async fn consume_now(&mut self) -> anyhow::Result<Option<Message>> {
+            unreachable!()
+        }
+
+        async fn ack(&mut self, _ack_id: &str) -> anyhow::Result<()> {
+            unreachable!()
+        }
+
+        async fn nack(&mut self, _ack_id: &str) -> anyhow::Result<()> {
+            unreachable!()
+        }
+
+        async fn publish(
+            &mut self,
+            _exchange: &str,
+            _topic: &str,
+            _msg: &Message,
+            _options: &serde_json::Value,
+        ) -> anyhow::Result<()> {
+            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            if attempt <= self.failures {
+                anyhow::bail!("simulated broker outage");
+            }
+            Ok(())
+        }
+
+        async fn declare_exchange(&mut self, _exchange: &str, _kind: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn delete_queue(&mut self, _queue_name: &str) -> anyhow::Result<()> {
+            unreachable!()
+        }
+
+        async fn close(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn is_closed(&self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_until_success_retries_after_the_normal_attempts_are_exhausted() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let mut publisher = MothPublisher {
+            options: serde_json::json!({"attempts": 1}),
+            moth: Box::new(FailsThenSucceeds {
+                attempts: Arc::clone(&attempts),
+                failures: 1,
+            }),
+            broker: Broker::parse("unsupported://localhost/").unwrap(),
+            mqtt_max_message_size: 1024,
+            exchanges: vec!["test".to_owned()],
+            exchange_declare: false,
+            declared: true,
+            publisher_confirms: false,
+        };
+        let message = Message {
+            base_url: "file://localhost/".to_owned(),
+            rel_path: "file".to_owned(),
+            pub_time: chrono::Utc::now(),
+            fields: HashMap::new(),
+            identity: HashMap::new(),
+            file_operation: HashMap::new(),
+            report: None,
+            delete_on_post: HashMap::new(),
+            ack_id: None,
+        };
+
+        publisher.publish_until_success(&message).await;
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
     }
 }

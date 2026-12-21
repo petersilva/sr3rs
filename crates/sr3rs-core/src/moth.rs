@@ -132,10 +132,23 @@ pub struct MothFactory;
 
 impl MothFactory {
     pub async fn new(broker: &Broker, is_subscriber: bool) -> Result<Box<dyn Moth>> {
+        Self::new_with_publisher_confirms(broker, is_subscriber, false).await
+    }
+
+    /// Create a MOTH connection that waits for AMQP publisher confirmations.
+    ///
+    /// MQTT publishers already wait for PUBACK; the extra setting applies to
+    /// AMQP 0.9.1 publishers. It is opt-in so existing flow publishers retain
+    /// their current delivery behavior.
+    pub async fn new_with_publisher_confirms(
+        broker: &Broker,
+        is_subscriber: bool,
+        publisher_confirms: bool,
+    ) -> Result<Box<dyn Moth>> {
         let scheme = broker.url.scheme();
         match scheme {
             "amqp" | "amqps" => {
-                let m = amqp091::Amqp091::new(broker, is_subscriber).await?;
+                let m = amqp091::Amqp091::new_with_publisher_confirms(broker, is_subscriber, publisher_confirms).await?;
                 Ok(Box::new(m))
             }
             "mqtt" | "mqtts" => {

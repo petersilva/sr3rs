@@ -17,6 +17,7 @@ pub struct Amqp091 {
     broker: Broker,
     connection: Connection,
     channel: Channel,
+    publisher_confirms: bool,
     consumer: Option<Consumer>,
     queue_name: Option<String>,
     prefetch: u16,
@@ -27,7 +28,11 @@ pub struct Amqp091 {
 }
 
 impl Amqp091 {
-    pub async fn new(broker: &Broker, _is_subscriber: bool) -> Result<Self> {
+    pub async fn new(broker: &Broker, is_subscriber: bool) -> Result<Self> {
+        Self::new_with_publisher_confirms(broker, is_subscriber, false).await
+    }
+
+    pub async fn new_with_publisher_confirms(broker: &Broker, _is_subscriber: bool, publisher_confirms: bool) -> Result<Self> {
         let addr = broker.to_lapin_uri();
         let mut props = ConnectionProperties::default();
 
@@ -43,11 +48,15 @@ impl Amqp091 {
         //println!("MOTH: AMQP 0.9.1 connecting to {}", addr);
         let connection = Connection::connect(&addr, props).await?;
         let channel = connection.create_channel().await?;
+        if publisher_confirms {
+            channel.confirm_select(ConfirmSelectOptions::default()).await?;
+        }
 
         Ok(Self {
             broker: broker.clone(),
             connection,
             channel,
+            publisher_confirms,
             consumer: None,
             queue_name: None,
             prefetch: 10,
@@ -340,7 +349,8 @@ impl Moth for Amqp091 {
             log::info!("moth/amqp091 publish 3: body {:?} ", raw_body);
 
             // Python's behavior replaces '*' and '#' in the routing_key (topic).
-            self.channel
+            let confirmation = self
+                .channel
                 .basic_publish(
                     exchange,
                     &safe_topic,
@@ -352,6 +362,12 @@ impl Moth for Amqp091 {
                         .with_headers(headers),
                 )
                 .await?;
+            if self.publisher_confirms {
+                let confirmation = confirmation.await?;
+                if !confirmation.is_ack() {
+                    anyhow::bail!("broker did not acknowledge publish to exchange {exchange}");
+                }
+            }
             Ok(())
         } else {
             Err(anyhow::anyhow!("Failed to export message using format {}", version))

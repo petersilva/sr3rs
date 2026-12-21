@@ -1104,6 +1104,8 @@ pub trait Flow: Send + Sync {
         }
 
         let config = self.config();
+        let retry_publish_until_success =
+            config.instance.is_none() && config.sleep.is_zero() && matches!(config.component.as_str(), "post" | "cpost");
 
         let rate_max = config.message_rate_max;
         if rate_max > 0.0 && !worklist.ok.is_empty() {
@@ -1150,7 +1152,13 @@ pub trait Flow: Send + Sync {
                 let mut m_copy = m.clone();
                 self.message_adjust_post(&mut m_copy, &self.config().publishers[idx]);
                 let mut p = pub_mutex.lock().await;
-                match p.publish_mut(&m_copy).await {
+                let result = if retry_publish_until_success {
+                    p.publish_until_success(&m_copy).await;
+                    Ok(())
+                } else {
+                    p.publish_mut(&m_copy).await
+                };
+                match result {
                     Ok(_) => {
                         // One line per publisher, matching sr3's after_post logging (the
                         // flow tests count these to measure how many copies were posted).

@@ -181,7 +181,14 @@ impl SubscribeFlow {
         if consume {
             let publishers_config = self.base.config.publishers.clone();
             for idx in 0..publishers_config.len() {
-                let publisher = MothPublisher::connect(&self.base.config, idx, declare).await?;
+                let is_interactive_post = self.base.config.instance.is_none()
+                    && self.base.config.sleep.is_zero()
+                    && matches!(self.base.config.component.as_str(), "post" | "cpost");
+                let publisher = if is_interactive_post {
+                    MothPublisher::connect_confirmed(&self.base.config, idx, declare).await?
+                } else {
+                    MothPublisher::connect(&self.base.config, idx, declare).await?
+                };
                 self.publishers.push(Arc::new(Mutex::new(publisher)));
             }
         }
@@ -468,6 +475,16 @@ impl Flow for SubscribeFlow {
     }
 
     async fn connect_exchanges(&mut self) -> anyhow::Result<()> {
+        let is_interactive_post = self.base.config.instance.is_none()
+            && self.base.config.sleep.is_zero()
+            && matches!(self.base.config.component.as_str(), "post" | "cpost");
+        if is_interactive_post {
+            // The confirmed posting publishers created below perform exchange
+            // declaration themselves. Avoid opening a separate unbounded
+            // connection here before the retrying post path is available.
+            return Ok(());
+        }
+
         let publishers_config = self.base.config.publishers.clone();
         for p_cfg in publishers_config {
             if !p_cfg.exchange_declare {

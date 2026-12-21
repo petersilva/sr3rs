@@ -66,7 +66,7 @@ impl PostingService {
         let mut publishers = Vec::with_capacity(config.publishers.len());
         for idx in 0..config.publishers.len() {
             shim_debug("connecting poster publisher");
-            publishers.push(MothPublisher::connect(&config, idx, true).await?);
+            publishers.push(MothPublisher::connect_confirmed(&config, idx, true).await?);
             shim_debug("poster publisher connected");
         }
 
@@ -209,7 +209,7 @@ impl PostingService {
             for (idx, publisher) in self.publishers.iter_mut().enumerate() {
                 let mut outgoing = message.clone();
                 adjust_post_message(&mut outgoing, &self.config.publishers[idx]);
-                publisher.publish_mut(&outgoing).await?;
+                publisher.publish_until_success(&outgoing).await;
             }
             posted += 1;
         }
