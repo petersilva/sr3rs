@@ -2,7 +2,16 @@
 # Installation
 
 Installation procedures are, necessarily, completely different from sr3, as the rust build system
-is quite different. There is a wide variety of installation methods available.
+is quite different. There is a wide variety of installation methods available. The source depends
+on rust >= 1.99, which is newer than the rustc included with ubuntu 26.04, and there are a 
+few hundred dependencies which are impossible to get for older versions of the rust environment.
+As a result, all the builds use rustup, which is a bit like venv for python, where the rust
+environment is installed in the user account, and all the dependencies are downloaded
+an build from source to build the packages, whether they put into debian packages
+or just into ~/.cargo.
+
+As a result, these methods are more likely to work on older operating systems.
+We will be trying older ubuntu and redhat releases in the future.
 
 ## Debian packages 
 
@@ -10,7 +19,8 @@ The build produces three packages:
 
 - `metpx-sr3rs` — full CLI and standalone flow poster.
 - `metpx-sr3rs-post` — posting-only C ABI shared library and C header.
-- `metpx-sr3rs-ui` — native configuration UI.
+- `metpx-sr3rs-shim` — the interposing/shim posting library that uses the post library.
+- `metpx-sr3rs-ui` — native configuration graphical UI.
 
 ## from Github
 
