@@ -12,7 +12,7 @@ https://metpx.github.io/sarracenia/
 The documentation there should apply to this software, just replacing sr3 with sr3rs.
 
 
-## Contents
+## Topics
 
 - [Installation](install.md)
 - [Usage](usage.md)

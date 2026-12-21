@@ -86,5 +86,7 @@ Obtain source, Compile and install the package.  Binaries will be in ~/.cargo/bi
     cd sr3rs
     cargo install --path="."
     cargo install --path="crates/sr3rs-ui" --bin sr3rs_ui
-
+    cargo build --release -p sr3rs-shim -p sr3rs-post                                                                                                                                 
+    install -d "$HOME/.local/lib/sr3rs"                                                                                                                                               
+    install -m 755 target/release/libsr3rs_shim.so target/release/libsr3rs_post.so "$HOME/.local/lib/sr3rs"  
 ```
