@@ -1574,9 +1574,12 @@ sr3rs_syscall_entry:
     neg x9, x0
     sub sp, sp, #16
     str x9, [sp]
+    // The helper call overwrites x30, so preserve the caller's return address.
+    str x30, [sp, #8]
     bl __errno_location
     ldr w1, [sp]
     str w1, [x0]
+    ldr x30, [sp, #8]
     add sp, sp, #16
     mov x0, #-1
     ret
@@ -1703,5 +1706,17 @@ mod tests {
         std::os::unix::fs::symlink(&outside, post_dir.join("escape.conf")).unwrap();
 
         assert!(resolve_poster_config_under(&root, OsStr::new("escape.conf")).is_err());
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn generic_syscall_error_returns_and_sets_errno() {
+        // SAFETY: the invalid syscall number takes the generic syscall error
+        // path and writes errno through the current thread's errno location.
+        unsafe {
+            *libc::__errno_location() = 0;
+            assert_eq!(syscall(-1), -1);
+            assert_eq!(*libc::__errno_location(), libc::ENOSYS);
+        }
     }
 }
