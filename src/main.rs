@@ -152,28 +152,11 @@ enum Commands {
     Sanity {},
 }
 
-fn get_host_list(cfg: &Config, admins: &std::collections::HashMap<String, sr3rs::broker::Broker>) -> Vec<String> {
+fn get_user_declaration_hosts(cfg: &Config, admins: &std::collections::HashMap<String, sr3rs::broker::Broker>) -> Vec<String> {
     let mut hs = std::collections::HashSet::new();
-    if let Some(b) = &cfg.broker {
-        if let Some(h) = b.url.host_str() {
-            hs.insert(h.to_string());
-        }
-    }
-    for sub in &cfg.subscriptions {
-        if let Some(c) = &sub.broker {
-            if let Some(h) = c.url.host_str() {
-                hs.insert(h.to_string());
-            }
-        }
-    }
-    for p in &cfg.publishers {
-        if let Some(c) = &p.broker {
-            if let Some(h) = c.url.host_str() {
-                hs.insert(h.to_string());
-            }
-        }
-    }
-
+    // User declarations are applied on admin/feeder brokers only. A flow's
+    // subscription or publisher brokers may be remote public services; their
+    // host must not inherit users from the local admin.conf.
     if let Some(b) = &cfg.admin {
         if let Some(h) = b.url.host_str() {
             hs.insert(h.to_string());
@@ -345,7 +328,7 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
     let mut unique_exchanges = std::collections::HashSet::new();
     for config in &configs_for_metadata {
         for (username, role) in &config.declared_users {
-            for host in get_host_list(config, &admins) {
+            for host in get_user_declaration_hosts(config, &admins) {
                 unique_users.insert((username.clone(), host, role.clone()));
             }
         }
@@ -361,13 +344,23 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
     let mut users = Vec::new();
     if declare_users {
         for (username, host, role) in unique_users {
-            let admin = admins
-                .get(&host)
-                .ok_or_else(|| anyhow::anyhow!("No admin broker found for host {}, cannot declare user {}", host, username))?;
+            let Some(admin) = admins.get(&host) else {
+                log::warn!(
+                    "No admin broker found for host {}, skipping user declaration for {}",
+                    host,
+                    username
+                );
+                continue;
+            };
             let dummy_url = format!("amqp://{}@{}/", username, host);
-            let credential = cred_db
-                .get(&dummy_url)
-                .ok_or_else(|| anyhow::anyhow!("No password found for user {} on {}", username, host))?;
+            let Some(credential) = cred_db.get(&dummy_url) else {
+                log::warn!(
+                    "No password found for user {} on {}, skipping user declaration.",
+                    username,
+                    host
+                );
+                continue;
+            };
             let password = credential.url.password().unwrap_or("");
             users.push((username, password.to_string(), role, admin.clone()));
         }
