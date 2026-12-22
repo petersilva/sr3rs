@@ -47,7 +47,9 @@ async fn reconnect_subscriber_moth(
         .subscriptions
         .get(idx)
         .ok_or_else(|| anyhow::anyhow!("subscription index {} is out of range", idx))?;
-    let mut fresh_moth = MothFactory::new(broker, true).await.context("connecting to broker")?;
+    let mut fresh_moth = MothFactory::new_with_timeout(broker, true, config.timeout)
+        .await
+        .context("connecting to broker")?;
     fresh_moth.set_consume_options(
         &sub.queue.name,
         config.moth_instance(),
@@ -91,7 +93,7 @@ impl MothConsumer {
 
         loop {
             let attempt = async {
-                let mut fresh_moth = MothFactory::new(&broker, true).await?;
+                let mut fresh_moth = MothFactory::new_with_timeout(&broker, true, config.timeout).await?;
                 fresh_moth.set_consume_options(
                     &sub.queue.name,
                     config.moth_instance(),
@@ -164,7 +166,7 @@ async fn declare_configured_publisher_exchanges(flow: &mut SubscribeFlow) -> any
             "Connecting publisher to broker for exchange declaration: {}",
             broker.redacted()
         );
-        let mut moth = MothFactory::new(&broker, false).await?;
+        let mut moth = MothFactory::new_with_timeout(&broker, false, flow.base.config.timeout).await?;
         moth.set_mqtt_max_message_size(flow.base.config.mqtt_max_message_size);
 
         for exchange in &p_cfg.exchange {
@@ -293,7 +295,7 @@ impl SubscribeFlow {
 
         log::info!("Connecting to broker: {}", broker.redacted());
 
-        let moth: Box<dyn Moth> = match MothFactory::new(&broker, true).await {
+        let moth: Box<dyn Moth> = match MothFactory::new_with_timeout(&broker, true, self.base.config.timeout).await {
             Ok(mut m) => {
                 m.set_consume_options(
                     &sub.queue.name,
@@ -579,7 +581,7 @@ impl Flow for SubscribeFlow {
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
 
-            let mut moth = MothFactory::new(&broker, true).await?;
+            let mut moth = MothFactory::new_with_timeout(&broker, true, self.base.config.timeout).await?;
             moth.set_consume_options(
                 &sub.queue.name,
                 self.base.config.moth_instance(),
@@ -611,7 +613,7 @@ impl Flow for SubscribeFlow {
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
 
-            let mut moth = MothFactory::new(&broker, true).await?;
+            let mut moth = MothFactory::new_with_timeout(&broker, true, self.base.config.timeout).await?;
             moth.set_consume_options(
                 &sub.queue.name,
                 self.base.config.moth_instance(),
@@ -709,7 +711,14 @@ impl Flow for SubscribeFlow {
                         );
                         last_log_time = std::time::Instant::now();
                     }
-                    match MothFactory::purge_mqtt_sessions(&broker, &queue_name, self.base.config.instances).await {
+                    match MothFactory::purge_mqtt_sessions_with_timeout(
+                        &broker,
+                        &queue_name,
+                        self.base.config.instances,
+                        self.base.config.timeout,
+                    )
+                    .await
+                    {
                         Ok(()) => {
                             deleted_queues.insert(queue_name);
                         }
@@ -725,7 +734,7 @@ impl Flow for SubscribeFlow {
                 "Connecting to broker for standalone queue deletion: {}",
                 redact_url(&broker_url)
             );
-            if let Ok(mut moth) = MothFactory::new(&broker, false).await {
+            if let Ok(mut moth) = MothFactory::new_with_timeout(&broker, false, self.base.config.timeout).await {
                 for q_name in queues {
                     if !deleted_queues.contains(&q_name) {
                         if last_log_time.elapsed().as_secs() >= 10 {

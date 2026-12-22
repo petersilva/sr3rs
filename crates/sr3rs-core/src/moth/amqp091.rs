@@ -10,8 +10,25 @@ use anyhow::Result;
 use async_trait::async_trait;
 use futures_util::{stream::StreamExt, FutureExt};
 use lapin::{options::*, types::FieldTable, BasicProperties, Channel, Connection, ConnectionProperties, Consumer, ExchangeKind};
+use std::future::Future;
+use std::time::Duration;
 
 static CONNECTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+async fn await_with_timeout<T>(
+    timeout: Duration,
+    operation: &str,
+    future: impl Future<Output = std::result::Result<T, lapin::Error>>,
+) -> Result<T> {
+    if timeout.is_zero() {
+        Ok(future.await?)
+    } else {
+        tokio::time::timeout(timeout, future)
+            .await
+            .map_err(|_| anyhow::anyhow!("{operation} timed out after {timeout:?}"))?
+            .map_err(Into::into)
+    }
+}
 
 pub struct Amqp091 {
     broker: Broker,
@@ -25,14 +42,34 @@ pub struct Amqp091 {
     declare: bool,
     bind: bool,
     connection_id: String,
+    timeout: Duration,
 }
 
 impl Amqp091 {
     pub async fn new(broker: &Broker, is_subscriber: bool) -> Result<Self> {
-        Self::new_with_publisher_confirms(broker, is_subscriber, false).await
+        Self::new_with_timeout(broker, is_subscriber, crate::moth::DEFAULT_MOTH_TIMEOUT).await
+    }
+
+    pub async fn new_with_timeout(broker: &Broker, is_subscriber: bool, timeout: Duration) -> Result<Self> {
+        Self::new_with_publisher_confirms_and_timeout(broker, is_subscriber, false, timeout).await
     }
 
     pub async fn new_with_publisher_confirms(broker: &Broker, _is_subscriber: bool, publisher_confirms: bool) -> Result<Self> {
+        Self::new_with_publisher_confirms_and_timeout(
+            broker,
+            _is_subscriber,
+            publisher_confirms,
+            crate::moth::DEFAULT_MOTH_TIMEOUT,
+        )
+        .await
+    }
+
+    pub async fn new_with_publisher_confirms_and_timeout(
+        broker: &Broker,
+        _is_subscriber: bool,
+        publisher_confirms: bool,
+        timeout: Duration,
+    ) -> Result<Self> {
         let addr = broker.to_lapin_uri();
         let mut props = ConnectionProperties::default();
 
@@ -46,8 +83,18 @@ impl Amqp091 {
         );
 
         //println!("MOTH: AMQP 0.9.1 connecting to {}", addr);
-        let connection = Connection::connect(&addr, props).await?;
-        let channel = connection.create_channel().await?;
+        let connection = await_with_timeout(
+            timeout,
+            &format!("AMQP connection to {}", broker.redacted()),
+            Connection::connect(&addr, props),
+        )
+        .await?;
+        let channel = await_with_timeout(
+            timeout,
+            &format!("AMQP channel setup to {}", broker.redacted()),
+            connection.create_channel(),
+        )
+        .await?;
         if publisher_confirms {
             channel.confirm_select(ConfirmSelectOptions::default()).await?;
         }
@@ -64,6 +111,7 @@ impl Amqp091 {
             declare: true,
             bind: true,
             connection_id,
+            timeout,
         })
     }
 }
@@ -90,25 +138,27 @@ impl Moth for Amqp091 {
             }
         }
 
-        let declared = self
-            .channel
-            .queue_declare(
+        let declared = await_with_timeout(
+            self.timeout,
+            &format!("declaring AMQP queue {queue_name}"),
+            self.channel.queue_declare(
                 queue_name,
                 QueueDeclareOptions {
                     durable: true,
                     ..Default::default()
                 },
                 args.clone(),
-            )
-            .await
-            .map_err(|error| {
-                log::error!(
-                    "MOTH: queue_declare failed for queue {}; subscription setup will retry: {}",
-                    queue_name,
-                    error
-                );
+            ),
+        )
+        .await
+        .map_err(|error| {
+            log::error!(
+                "MOTH: queue_declare failed for queue {}; subscription setup will retry: {}",
+                queue_name,
                 error
-            })?;
+            );
+            error
+        })?;
         self.queue_name = Some(queue_name.to_string());
         log::info!(
             "MOTH: queue declared {} (messages waiting: {})",
@@ -134,17 +184,39 @@ impl Moth for Amqp091 {
         let mut attempt = 0u64;
         let mut retry_delay = std::time::Duration::from_millis(500);
         loop {
-            match self
-                .channel
-                .queue_bind(
-                    queue_name,
-                    exchange,
-                    topic,
-                    QueueBindOptions::default(),
-                    FieldTable::default(),
+            let mut reconnect = false;
+            let bind_result = if self.timeout.is_zero() {
+                self.channel
+                    .queue_bind(
+                        queue_name,
+                        exchange,
+                        topic,
+                        QueueBindOptions::default(),
+                        FieldTable::default(),
+                    )
+                    .await
+                    .map_err(anyhow::Error::from)
+            } else {
+                match tokio::time::timeout(
+                    self.timeout,
+                    self.channel.queue_bind(
+                        queue_name,
+                        exchange,
+                        topic,
+                        QueueBindOptions::default(),
+                        FieldTable::default(),
+                    ),
                 )
                 .await
-            {
+                {
+                    Ok(result) => result.map_err(anyhow::Error::from),
+                    Err(_) => {
+                        reconnect = true;
+                        Err(anyhow::anyhow!("queue_bind timed out after {:?}", self.timeout))
+                    }
+                }
+            };
+            match bind_result {
                 Ok(_) => return Ok(()),
                 Err(error) => {
                     attempt += 1;
@@ -160,8 +232,8 @@ impl Moth for Amqp091 {
                     tokio::time::sleep(retry_delay).await;
                     retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(60));
 
-                    if self.is_closed() {
-                        match Self::new(&self.broker, false).await {
+                    if reconnect || self.is_closed() {
+                        match Self::new_with_timeout(&self.broker, false, self.timeout).await {
                             Ok(fresh) => {
                                 if let Err(e) = fresh
                                     .channel
@@ -384,8 +456,10 @@ impl Moth for Amqp091 {
             _ => ExchangeKind::Topic,
         };
 
-        self.channel
-            .exchange_declare(
+        await_with_timeout(
+            self.timeout,
+            &format!("declaring AMQP publisher exchange {exchange}"),
+            self.channel.exchange_declare(
                 exchange,
                 amqp_kind,
                 ExchangeDeclareOptions {
@@ -393,8 +467,9 @@ impl Moth for Amqp091 {
                     ..Default::default()
                 },
                 FieldTable::default(),
-            )
-            .await?;
+            ),
+        )
+        .await?;
         Ok(())
     }
 
@@ -467,6 +542,9 @@ impl Amqp091 {
 
 #[cfg(test)]
 mod tests {
+    use super::await_with_timeout;
+    use std::time::Duration;
+
     #[test]
     fn test_ack_id_format_and_stale_check() {
         let conn_id = "conn_1";
@@ -480,5 +558,17 @@ mod tests {
         // Stale connection ID check
         let new_conn_id = "conn_2";
         assert_ne!(parsed_conn, new_conn_id);
+    }
+
+    #[tokio::test]
+    async fn test_configured_timeout_bounds_amqp_operation() {
+        let result = await_with_timeout(
+            Duration::from_millis(10),
+            "test AMQP operation",
+            std::future::pending::<std::result::Result<(), lapin::Error>>(),
+        )
+        .await;
+
+        assert!(result.unwrap_err().to_string().contains("timed out"));
     }
 }

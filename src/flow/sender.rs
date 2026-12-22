@@ -110,7 +110,7 @@ impl SenderFlow {
 
         log::info!("Connecting to broker: {}", broker.redacted());
 
-        let moth: Box<dyn Moth> = match MothFactory::new(&broker, true).await {
+        let moth: Box<dyn Moth> = match MothFactory::new_with_timeout(&broker, true, self.base.config.timeout).await {
             Ok(mut m) => {
                 m.set_consume_options(
                     &sub.queue.name,
@@ -227,7 +227,7 @@ impl Flow for SenderFlow {
                 "Connecting publisher to broker for exchange declaration: {}",
                 broker.redacted()
             );
-            let mut moth = MothFactory::new(&broker, false).await?;
+            let mut moth = MothFactory::new_with_timeout(&broker, false, self.base.config.timeout).await?;
             moth.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
 
             for exchange in &p_cfg.exchange {
@@ -256,7 +256,7 @@ impl Flow for SenderFlow {
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
 
-            let mut moth = MothFactory::new(&broker, true).await?;
+            let mut moth = MothFactory::new_with_timeout(&broker, true, self.base.config.timeout).await?;
             moth.set_consume_options(
                 &sub.queue.name,
                 self.base.config.moth_instance(),
@@ -288,7 +288,7 @@ impl Flow for SenderFlow {
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
 
-            let mut moth = MothFactory::new(&broker, true).await?;
+            let mut moth = MothFactory::new_with_timeout(&broker, true, self.base.config.timeout).await?;
             moth.set_consume_options(
                 &sub.queue.name,
                 self.base.config.moth_instance(),
@@ -400,7 +400,14 @@ impl Flow for SenderFlow {
                         );
                         last_log_time = std::time::Instant::now();
                     }
-                    match MothFactory::purge_mqtt_sessions(&broker, &queue_name, self.base.config.instances).await {
+                    match MothFactory::purge_mqtt_sessions_with_timeout(
+                        &broker,
+                        &queue_name,
+                        self.base.config.instances,
+                        self.base.config.timeout,
+                    )
+                    .await
+                    {
                         Ok(()) => {
                             deleted_queues.insert(queue_name);
                         }
@@ -416,7 +423,7 @@ impl Flow for SenderFlow {
                 "Connecting to broker for standalone queue deletion: {}",
                 redact_url(&broker_url)
             );
-            if let Ok(mut moth) = MothFactory::new(&broker, false).await {
+            if let Ok(mut moth) = MothFactory::new_with_timeout(&broker, false, self.base.config.timeout).await {
                 for q_name in queues {
                     if !deleted_queues.contains(&q_name) {
                         if last_log_time.elapsed().as_secs() >= 10 {

@@ -7,6 +7,7 @@ use crate::broker::Broker;
 use crate::config::Config;
 use crate::message::Message;
 use crate::moth::{DisconnectedMoth, Moth, MothFactory};
+use std::future::Future;
 use std::time::Duration;
 
 const PUBLISH_RETRY_INITIAL_DELAY: Duration = Duration::from_millis(250);
@@ -14,6 +15,20 @@ const PUBLISH_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
 const PUBLISH_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PUBLISH_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
 const PUBLISH_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+async fn with_connection_timeout<T>(
+    timeout: Duration,
+    operation: &str,
+    future: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    if timeout.is_zero() {
+        future.await
+    } else {
+        tokio::time::timeout(timeout, future)
+            .await
+            .map_err(|_| anyhow::anyhow!("{operation} timed out after {timeout:?}"))?
+    }
+}
 
 /// A reconnecting publisher for one resolved publisher entry in a Config.
 ///
@@ -28,6 +43,7 @@ pub struct MothPublisher {
     pub exchange_declare: bool,
     pub declared: bool,
     publisher_confirms: bool,
+    connection_timeout: Duration,
 }
 
 impl MothPublisher {
@@ -54,10 +70,19 @@ impl MothPublisher {
         let mut broker = Broker::parse(&cred.url.to_string())?;
         broker.user = Some(cred.url.username().to_string());
         broker.password = cred.url.password().map(String::from);
+        // Preserve the publisher's existing short startup/reconnect deadline,
+        // while allowing a smaller configured timeout to shorten it.
+        let connection_timeout = if config.timeout.is_zero() {
+            PUBLISH_CONNECT_TIMEOUT
+        } else {
+            config.timeout.min(PUBLISH_CONNECT_TIMEOUT)
+        };
 
         log::info!("Connecting publisher to broker: {}", broker.redacted());
         let initialize_publisher = async {
-            let mut moth = MothFactory::new_with_publisher_confirms(&broker, false, publisher_confirms).await?;
+            let mut moth =
+                MothFactory::new_with_publisher_confirms_and_timeout(&broker, false, publisher_confirms, connection_timeout)
+                    .await?;
             moth.set_mqtt_max_message_size(config.mqtt_max_message_size);
             let mut all_ok = true;
             if declare && p_cfg.exchange_declare {
@@ -70,25 +95,18 @@ impl MothPublisher {
             }
             Ok::<_, anyhow::Error>((moth, !p_cfg.exchange_declare || (declare && all_ok)))
         };
-        let (moth, declared) = match tokio::time::timeout(PUBLISH_CONNECT_TIMEOUT, initialize_publisher).await {
-            Ok(Ok(publisher)) => publisher,
-            Ok(Err(e)) => {
-                log::warn!(
-                    "Initial publisher connect to {} failed ({}); will reconnect on publish",
-                    broker.redacted(),
-                    e
-                );
-                (Box::new(DisconnectedMoth) as Box<dyn Moth>, false)
-            }
-            Err(_) => {
-                log::warn!(
-                    "Initial publisher connect to {} timed out after {:?}; will reconnect on publish",
-                    broker.redacted(),
-                    PUBLISH_CONNECT_TIMEOUT
-                );
-                (Box::new(DisconnectedMoth) as Box<dyn Moth>, false)
-            }
-        };
+        let (moth, declared) =
+            match with_connection_timeout(connection_timeout, "initial publisher setup", initialize_publisher).await {
+                Ok(publisher) => publisher,
+                Err(e) => {
+                    log::warn!(
+                        "Initial publisher connect to {} failed ({}); will reconnect on publish",
+                        broker.redacted(),
+                        e
+                    );
+                    (Box::new(DisconnectedMoth) as Box<dyn Moth>, false)
+                }
+            };
 
         let mut options = serde_json::to_value(config).unwrap_or(serde_json::json!({}));
         if let Some(obj) = options.as_object_mut() {
@@ -104,23 +122,23 @@ impl MothPublisher {
             exchange_declare: p_cfg.exchange_declare,
             declared,
             publisher_confirms,
+            connection_timeout,
         })
     }
 
     pub async fn reconnect(&mut self) -> anyhow::Result<()> {
         log::warn!("Reconnecting publisher to broker: {}", self.broker.redacted());
-        let mut moth = tokio::time::timeout(
-            PUBLISH_CONNECT_TIMEOUT,
-            MothFactory::new_with_publisher_confirms(&self.broker, false, self.publisher_confirms),
+        let mut moth = with_connection_timeout(
+            self.connection_timeout,
+            &format!("publisher connection to {}", self.broker.redacted()),
+            MothFactory::new_with_publisher_confirms_and_timeout(
+                &self.broker,
+                false,
+                self.publisher_confirms,
+                self.connection_timeout,
+            ),
         )
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "publisher connection to {} timed out after {:?}",
-                self.broker.redacted(),
-                PUBLISH_CONNECT_TIMEOUT
-            )
-        })??;
+        .await?;
         moth.set_mqtt_max_message_size(self.mqtt_max_message_size);
         let mut previous = std::mem::replace(&mut self.moth, moth);
         if tokio::time::timeout(PUBLISH_CLOSE_TIMEOUT, previous.close()).await.is_err() {
@@ -133,20 +151,16 @@ impl MothPublisher {
             let mut all_ok = true;
             for exchange in &self.exchanges {
                 log::info!("Declaring publisher exchange: {}", exchange);
-                let declaration =
-                    tokio::time::timeout(PUBLISH_CONNECT_TIMEOUT, self.moth.declare_exchange(exchange, "topic")).await;
+                let declaration = with_connection_timeout(
+                    self.connection_timeout,
+                    &format!("declaring publisher exchange {exchange}"),
+                    self.moth.declare_exchange(exchange, "topic"),
+                )
+                .await;
                 match declaration {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
+                    Ok(()) => {}
+                    Err(e) => {
                         log::warn!("Failed to declare publisher exchange {}: {}", exchange, e);
-                        all_ok = false;
-                    }
-                    Err(_) => {
-                        log::warn!(
-                            "Timed out declaring publisher exchange {} after {:?}",
-                            exchange,
-                            PUBLISH_CONNECT_TIMEOUT
-                        );
                         all_ok = false;
                     }
                 }
@@ -390,6 +404,7 @@ mod tests {
             exchange_declare: false,
             declared: true,
             publisher_confirms: false,
+            connection_timeout: Duration::from_secs(30),
         };
         let message = Message {
             base_url: "file://localhost/".to_owned(),

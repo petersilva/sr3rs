@@ -7,6 +7,9 @@ use crate::broker::Broker;
 use crate::message::Message;
 use anyhow::Result;
 use async_trait::async_trait;
+use std::time::Duration;
+
+pub const DEFAULT_MOTH_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub mod amqp091;
 pub mod amqp1;
@@ -132,7 +135,11 @@ pub struct MothFactory;
 
 impl MothFactory {
     pub async fn new(broker: &Broker, is_subscriber: bool) -> Result<Box<dyn Moth>> {
-        Self::new_with_publisher_confirms(broker, is_subscriber, false).await
+        Self::new_with_timeout(broker, is_subscriber, DEFAULT_MOTH_TIMEOUT).await
+    }
+
+    pub async fn new_with_timeout(broker: &Broker, is_subscriber: bool, timeout: Duration) -> Result<Box<dyn Moth>> {
+        Self::new_with_publisher_confirms_and_timeout(broker, is_subscriber, false, timeout).await
     }
 
     /// Create a MOTH connection that waits for AMQP publisher confirmations.
@@ -145,14 +152,29 @@ impl MothFactory {
         is_subscriber: bool,
         publisher_confirms: bool,
     ) -> Result<Box<dyn Moth>> {
+        Self::new_with_publisher_confirms_and_timeout(broker, is_subscriber, publisher_confirms, DEFAULT_MOTH_TIMEOUT).await
+    }
+
+    pub async fn new_with_publisher_confirms_and_timeout(
+        broker: &Broker,
+        is_subscriber: bool,
+        publisher_confirms: bool,
+        timeout: Duration,
+    ) -> Result<Box<dyn Moth>> {
         let scheme = broker.url.scheme();
         match scheme {
             "amqp" | "amqps" => {
-                let m = amqp091::Amqp091::new_with_publisher_confirms(broker, is_subscriber, publisher_confirms).await?;
+                let m = amqp091::Amqp091::new_with_publisher_confirms_and_timeout(
+                    broker,
+                    is_subscriber,
+                    publisher_confirms,
+                    timeout,
+                )
+                .await?;
                 Ok(Box::new(m))
             }
             "mqtt" | "mqtts" => {
-                let m = mqtt::Mqtt::new(broker, is_subscriber).await?;
+                let m = mqtt::Mqtt::new_with_timeout(broker, is_subscriber, timeout).await?;
                 Ok(Box::new(m))
             }
             "amqp1" | "amq1" => {
@@ -167,12 +189,21 @@ impl MothFactory {
     /// instance of a queue. Other protocols manage queue cleanup through
     /// `delete_queue` and do not need this operation.
     pub async fn purge_mqtt_sessions(broker: &Broker, queue_name: &str, instances: u32) -> Result<()> {
+        Self::purge_mqtt_sessions_with_timeout(broker, queue_name, instances, Duration::from_secs(10)).await
+    }
+
+    pub async fn purge_mqtt_sessions_with_timeout(
+        broker: &Broker,
+        queue_name: &str,
+        instances: u32,
+        timeout: Duration,
+    ) -> Result<()> {
         if !matches!(broker.url.scheme(), "mqtt" | "mqtts") {
             return Ok(());
         }
 
         for instance in 1..=instances.max(1) {
-            mqtt::Mqtt::purge_session(broker, queue_name, instance).await?;
+            mqtt::Mqtt::purge_session_with_timeout(broker, queue_name, instance, timeout).await?;
         }
 
         Ok(())

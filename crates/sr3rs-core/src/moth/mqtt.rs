@@ -57,6 +57,7 @@ pub struct Mqtt {
     connection_id: String,
     closed: bool,
     diagnostics: Arc<MqttDiagnostics>,
+    connection_timeout: std::time::Duration,
 }
 
 impl Mqtt {
@@ -95,6 +96,14 @@ impl Mqtt {
     }
 
     pub async fn new(broker: &Broker, is_subscriber: bool) -> Result<Self> {
+        Self::new_with_timeout(broker, is_subscriber, crate::moth::DEFAULT_MOTH_TIMEOUT).await
+    }
+
+    pub async fn new_with_timeout(
+        broker: &Broker,
+        is_subscriber: bool,
+        connection_timeout: std::time::Duration,
+    ) -> Result<Self> {
         let conn_num = CONNECTION_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let connection_id = format!("conn_{}", conn_num);
 
@@ -114,6 +123,7 @@ impl Mqtt {
             connection_id,
             closed: false,
             diagnostics: Arc::new(MqttDiagnostics::default()),
+            connection_timeout,
         })
     }
 
@@ -138,6 +148,7 @@ impl Mqtt {
         clean_start: bool,
         session_expiry_interval: Option<u32>,
         max_message_size: u32,
+        connection_timeout: std::time::Duration,
     ) -> MqttOptions {
         let is_tls = broker.url.scheme() == "mqtts";
         let host = broker.url.host_str().unwrap_or("localhost");
@@ -145,6 +156,9 @@ impl Mqtt {
 
         let mut options = MqttOptions::new(client_id, host, port);
         options.set_keep_alive(std::time::Duration::from_secs(60));
+        if !connection_timeout.is_zero() {
+            options.set_connection_timeout(connection_timeout.as_secs().max(1));
+        }
         options.set_clean_start(clean_start);
 
         if let Some(session_expiry_interval) = session_expiry_interval {
@@ -173,10 +187,32 @@ impl Mqtt {
     /// messages. A zero session expiry ensures the fresh, empty session is not
     /// retained when this cleanup connection disconnects.
     pub async fn purge_session(broker: &Broker, queue_name: &str, instance: u32) -> Result<()> {
+        Self::purge_session_with_timeout(broker, queue_name, instance, std::time::Duration::from_secs(10)).await
+    }
+
+    pub async fn purge_session_with_timeout(
+        broker: &Broker,
+        queue_name: &str,
+        instance: u32,
+        connection_timeout: std::time::Duration,
+    ) -> Result<()> {
         let client_id = Self::format_client_id(Some(queue_name), Some(instance));
-        let options = Self::connection_options(broker, client_id.clone(), true, Some(0), DEFAULT_MQTT_MAX_MESSAGE_SIZE);
+        // Keep a finite cleanup deadline for timeout=0, matching the previous
+        // behavior; regular MQTT connections use rumqttc's native default then.
+        let timeout = if connection_timeout.is_zero() {
+            std::time::Duration::from_secs(10)
+        } else {
+            connection_timeout
+        };
+        let options = Self::connection_options(
+            broker,
+            client_id.clone(),
+            true,
+            Some(0),
+            DEFAULT_MQTT_MAX_MESSAGE_SIZE,
+            connection_timeout,
+        );
         let (client, mut eventloop) = AsyncClient::new(options, 16);
-        let timeout = std::time::Duration::from_secs(10);
 
         let connack = tokio::time::timeout(timeout, async {
             loop {
@@ -279,6 +315,7 @@ impl Mqtt {
                 None
             },
             self.max_message_size,
+            self.connection_timeout,
         );
         options.set_manual_acks(true);
 
@@ -843,6 +880,7 @@ mod tests {
             true,
             Some(0),
             DEFAULT_MQTT_MAX_MESSAGE_SIZE,
+            std::time::Duration::from_secs(10),
         );
 
         assert_eq!(options.client_id(), "q1_i03");
@@ -859,9 +897,17 @@ mod tests {
     fn test_connection_options_use_configured_mqtt_max_message_size() {
         let broker = Broker::parse("mqtt://alice@localhost/").unwrap();
         let configured_size = 2 * 1024 * 1024;
-        let options = Mqtt::connection_options(&broker, "q1_i01".to_string(), false, Some(u32::MAX), configured_size);
+        let options = Mqtt::connection_options(
+            &broker,
+            "q1_i01".to_string(),
+            false,
+            Some(u32::MAX),
+            configured_size,
+            std::time::Duration::from_secs(30),
+        );
 
         assert_eq!(options.max_packet_size(), Some(configured_size));
+        assert_eq!(options.connection_timeout(), 30);
         assert_eq!(
             options
                 .connect_properties()

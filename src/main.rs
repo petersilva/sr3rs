@@ -258,7 +258,7 @@ async fn declare_rabbitmq_user(admin_broker: &sr3rs::broker::Broker, username: &
 struct DeclarationPlan {
     loaded_configs: Vec<(String, String, Config)>,
     users: Vec<(String, String, String, sr3rs::broker::Broker)>,
-    admin_exchanges: Vec<(String, sr3rs::broker::Broker)>,
+    admin_exchanges: Vec<(String, sr3rs::broker::Broker, std::time::Duration)>,
 }
 
 fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Result<DeclarationPlan> {
@@ -325,7 +325,7 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
     }
 
     let mut unique_users = std::collections::HashSet::new();
-    let mut unique_exchanges = std::collections::HashSet::new();
+    let mut unique_exchanges = std::collections::HashMap::new();
     for config in &configs_for_metadata {
         for (username, role) in &config.declared_users {
             for host in get_user_declaration_hosts(config, &admins) {
@@ -334,9 +334,13 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
         }
         for exchange in &config.declared_exchanges {
             if let Some(admin) = &config.admin {
-                unique_exchanges.insert((exchange.clone(), admin.url.host_str().unwrap_or("localhost").to_string()));
+                unique_exchanges
+                    .entry((exchange.clone(), admin.url.host_str().unwrap_or("localhost").to_string()))
+                    .or_insert(config.timeout);
             } else if let Some(feeder) = &config.feeder {
-                unique_exchanges.insert((exchange.clone(), feeder.url.host_str().unwrap_or("localhost").to_string()));
+                unique_exchanges
+                    .entry((exchange.clone(), feeder.url.host_str().unwrap_or("localhost").to_string()))
+                    .or_insert(config.timeout);
             }
         }
     }
@@ -367,11 +371,11 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
     }
 
     let mut admin_exchanges = Vec::new();
-    for (exchange, host) in unique_exchanges {
+    for ((exchange, host), timeout) in unique_exchanges {
         let broker = admins
             .get(&host)
             .ok_or_else(|| anyhow::anyhow!("No admin broker found for exchange {} on host {}", exchange, host))?;
-        admin_exchanges.push((exchange, broker.clone()));
+        admin_exchanges.push((exchange, broker.clone(), timeout));
     }
 
     Ok(DeclarationPlan {
@@ -405,12 +409,12 @@ async fn declare_until_success(config_patterns: Vec<String>, declare_users: bool
             }
         }
 
-        for (index, (exchange, broker)) in plan.admin_exchanges.iter().enumerate() {
+        for (index, (exchange, broker, timeout)) in plan.admin_exchanges.iter().enumerate() {
             if admin_exchanges_done[index] {
                 continue;
             }
             let host = broker.url.host_str().unwrap_or("localhost");
-            let declaration = match sr3rs::moth::MothFactory::new(broker, false).await {
+            let declaration = match sr3rs::moth::MothFactory::new_with_timeout(broker, false, *timeout).await {
                 Ok(mut moth) => {
                     let result = moth.declare_exchange(exchange, "topic").await;
                     let _ = moth.close().await;
