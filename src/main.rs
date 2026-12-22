@@ -280,7 +280,7 @@ struct DeclarationPlan {
 
 fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Result<DeclarationPlan> {
     let configs = resolve_patterns(config_patterns.to_vec(), "subscribe");
-    if configs.is_empty() {
+    if configs.is_empty() && !config_patterns.is_empty() {
         anyhow::bail!("No configuration files matched the declaration request.");
     }
 
@@ -300,8 +300,22 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
         loaded_configs.push((config_file.clone(), component, config));
     }
 
+    // `declare --users` is also used during host setup before any flow configs
+    // have been installed. In that case, the global admin config still carries
+    // the user declarations to apply.
+    let global_config = if loaded_configs.is_empty() {
+        Some(Config::new())
+    } else {
+        None
+    };
+    let configs_for_metadata: Vec<&Config> = loaded_configs
+        .iter()
+        .map(|(_, _, config)| config)
+        .chain(global_config.iter())
+        .collect();
+
     let mut admins = std::collections::HashMap::new();
-    for (_, _, config) in &loaded_configs {
+    for config in &configs_for_metadata {
         if let Some(admin) = &config.admin {
             let host = admin.url.host_str().unwrap_or("localhost").to_string();
             admins.insert(host, admin.clone());
@@ -329,7 +343,7 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
 
     let mut unique_users = std::collections::HashSet::new();
     let mut unique_exchanges = std::collections::HashSet::new();
-    for (_, _, config) in &loaded_configs {
+    for config in &configs_for_metadata {
         for (username, role) in &config.declared_users {
             for host in get_host_list(config, &admins) {
                 unique_users.insert((username.clone(), host, role.clone()));
