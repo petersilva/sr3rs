@@ -672,7 +672,14 @@ pub trait Flow: Send + Sync {
                     }
                 };
 
-                if m.file_operation.contains_key("directory") {
+                if m.file_operation.contains_key("directory")
+                    && !m.file_operation.contains_key("rename")
+                    && !m.file_operation.contains_key("move")
+                    && !m.file_operation.contains_key("remove")
+                    && !m.file_operation.contains_key("delete")
+                    && !m.file_operation.contains_key("unlink")
+                    && !m.file_operation.contains_key("rmdir")
+                {
                     if !mirror {
                         m.set_report(202, format!("skipping mkdir {}", local_file.display()));
                         worklist.rejected.push(m);
@@ -2364,5 +2371,73 @@ mod tests {
         let renamed_file = dir.path().join("renamed.txt");
         assert!(renamed_file.exists());
         assert_eq!(std::fs::read_to_string(&renamed_file).unwrap(), "rename me");
+    }
+
+    #[tokio::test]
+    async fn test_work_directory_rename_moves_tree() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let old_dir = dir.path().join("dirone");
+        std::fs::create_dir_all(old_dir.join("nested")).unwrap();
+        std::fs::write(old_dir.join("nested/file.txt"), "keep me").unwrap();
+
+        let new_dir = dir.path().join("dirthree");
+        let mut config = Config::default();
+        config.download = true;
+        config.directory = dir.path().to_path_buf();
+        config.mirror = true;
+        let flow = BaseFlow::new(config).unwrap();
+
+        let mut msg = Message::new("file:/", "dirthree");
+        msg.file_operation.insert("directory".to_string(), "".to_string());
+        msg.file_operation.insert("rename".to_string(), "dirone".to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), dir.path().to_string_lossy().to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+        msg.delete_on_post
+            .insert("new_dir".to_string(), new_dir.to_string_lossy().to_string());
+        msg.delete_on_post.insert("new_file".to_string(), String::new());
+
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(msg);
+        flow.work(&mut worklist).await.unwrap();
+
+        assert_eq!(worklist.ok.len(), 1);
+        assert!(!old_dir.exists());
+        assert_eq!(std::fs::read_to_string(new_dir.join("nested/file.txt")).unwrap(), "keep me");
+    }
+
+    #[tokio::test]
+    async fn test_work_directory_remove_removes_tree() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let removed_dir = dir.path().join("dir_test");
+        std::fs::create_dir_all(removed_dir.join("nested")).unwrap();
+        std::fs::write(removed_dir.join("nested/file.txt"), "remove me").unwrap();
+
+        let mut config = Config::default();
+        config.download = true;
+        config.directory = dir.path().to_path_buf();
+        config.mirror = true;
+        let flow = BaseFlow::new(config).unwrap();
+
+        let mut msg = Message::new("file:/", "dir_test");
+        msg.file_operation.insert("remove".to_string(), "".to_string());
+        msg.file_operation.insert("directory".to_string(), "".to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), dir.path().to_string_lossy().to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+        msg.delete_on_post
+            .insert("new_dir".to_string(), removed_dir.to_string_lossy().to_string());
+        msg.delete_on_post.insert("new_file".to_string(), String::new());
+
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(msg);
+        flow.work(&mut worklist).await.unwrap();
+
+        assert_eq!(worklist.ok.len(), 1);
+        assert!(!removed_dir.exists());
     }
 }
