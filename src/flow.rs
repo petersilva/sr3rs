@@ -341,11 +341,19 @@ pub trait Flow: Send + Sync {
                     if parts.len() > n {
                         rel_path = parts[n..].join("/");
                     }
+                    let path_components: Vec<&str> = rel_path.split('/').collect();
                     for f in ["rename", "move", "link", "hlink"] {
                         if let Some(target) = msg.file_operation.get_mut(f) {
-                            let f_parts: Vec<&str> = target.split('/').filter(|s| !s.is_empty()).collect();
-                            if f_parts.len() > n {
-                                *target = f_parts[n..].join("/");
+                            let target_components: Vec<&str> = target.split('/').collect();
+                            let mut strip = n;
+                            if target_components.first() == Some(&"") {
+                                strip += 1;
+                            }
+                            if target_components.len() > strip {
+                                let rest = &target_components[strip..];
+                                let parent_components = rest.iter().filter(|part| **part == "..").count();
+                                let to_climb = path_components.len().saturating_sub(parent_components + 1);
+                                *target = format!("{}{}", "../".repeat(to_climb), rest.join("/"));
                             }
                         }
                     }
@@ -784,17 +792,6 @@ pub trait Flow: Send + Sync {
                     .or_else(|| m.file_operation.get("hlink"))
                     .cloned()
                 {
-                    let target_file = if std::path::Path::new(&target_str).is_absolute() {
-                        std::path::PathBuf::from(&target_str)
-                    } else if mirror {
-                        dest_dir.join(&target_str)
-                    } else {
-                        let fname = std::path::Path::new(&target_str)
-                            .file_name()
-                            .unwrap_or_else(|| std::ffi::OsStr::new(""));
-                        dest_dir.join(fname)
-                    };
-
                     if let Some(parent) = local_file.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
@@ -805,18 +802,28 @@ pub trait Flow: Send + Sync {
                     let mut linked = false;
 
                     if is_hlink {
+                        let target_file = if std::path::Path::new(&target_str).is_absolute() {
+                            std::path::PathBuf::from(&target_str)
+                        } else if mirror {
+                            dest_dir.join(&target_str)
+                        } else {
+                            let fname = std::path::Path::new(&target_str)
+                                .file_name()
+                                .unwrap_or_else(|| std::ffi::OsStr::new(""));
+                            dest_dir.join(fname)
+                        };
                         if std::fs::hard_link(&target_file, &local_file).is_ok() {
                             linked = true;
                         }
                     } else {
                         #[cfg(unix)]
-                        if std::os::unix::fs::symlink(&target_file, &local_file).is_ok() {
+                        if std::os::unix::fs::symlink(&target_str, &local_file).is_ok() {
                             linked = true;
                         }
                     }
 
                     if linked {
-                        crate::info!("WORK: linked {} -> {}", local_file.display(), target_file.display());
+                        crate::info!("WORK: linked {} -> {}", local_file.display(), target_str);
                         m.set_report(201, "linked".to_string());
                         worklist.ok.push(m);
                         ok_count += 1;
@@ -2225,6 +2232,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_message_adjust_filter_strip_makes_absolute_link_relative_to_destination() {
+        let mut msg = Message::new("file:/", "2nd_file_to_delete");
+        msg.file_operation.insert(
+            "link".to_string(),
+            "/home/peter/Sarracenia/metpx-sr3c/shim_dirA/../libsr3shim.c".to_string(),
+        );
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), "/tmp/shim_dirB".to_string());
+        msg.delete_on_post.insert("_strip".to_string(), "5".to_string());
+
+        let flow = BaseFlow::new(Config::default()).unwrap();
+        flow.message_adjust_filter(&mut msg);
+
+        assert_eq!(msg.file_operation.get("link").map(String::as_str), Some("../libsr3shim.c"));
+    }
+
     #[tokio::test]
     async fn test_work_checksum_rejection() {
         use tempfile::tempdir;
@@ -2371,6 +2396,48 @@ mod tests {
         let renamed_file = dir.path().join("renamed.txt");
         assert!(renamed_file.exists());
         assert_eq!(std::fs::read_to_string(&renamed_file).unwrap(), "rename me");
+    }
+
+    #[tokio::test]
+    async fn test_work_symlink_preserves_relative_target() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("libsr3shim.c");
+        std::fs::write(&target, "shim source").unwrap();
+        let mirror_dir = dir.path().join("shim_dirB");
+        std::fs::create_dir_all(&mirror_dir).unwrap();
+        let link_path = mirror_dir.join("2nd_file_to_delete");
+
+        let mut config = Config::default();
+        config.download = true;
+        config.directory = mirror_dir.clone();
+        config.mirror = true;
+        let flow = BaseFlow::new(config).unwrap();
+
+        let mut msg = Message::new("file:/", "2nd_file_to_delete");
+        msg.file_operation.insert("link".to_string(), "../libsr3shim.c".to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), mirror_dir.to_string_lossy().to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+        msg.delete_on_post
+            .insert("new_dir".to_string(), mirror_dir.to_string_lossy().to_string());
+        msg.delete_on_post
+            .insert("new_file".to_string(), "2nd_file_to_delete".to_string());
+
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(msg);
+        flow.work(&mut worklist).await.unwrap();
+
+        assert_eq!(worklist.ok.len(), 1);
+        assert_eq!(
+            std::fs::read_link(&link_path).unwrap(),
+            std::path::Path::new("../libsr3shim.c")
+        );
+        assert_eq!(
+            std::fs::canonicalize(link_path).unwrap(),
+            std::fs::canonicalize(target).unwrap()
+        );
     }
 
     #[tokio::test]
