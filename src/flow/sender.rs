@@ -40,11 +40,19 @@ impl SenderFlow {
 
     pub async fn connect_full(&mut self, declare: bool, consume: bool) -> anyhow::Result<()> {
         if declare {
-            if let Err(e) = self.connect_exchanges().await {
-                if consume {
-                    log::warn!("Initial exchange declaration deferred (broker unreachable): {}", e);
-                } else {
-                    return Err(e);
+            let mut retry_delay = std::time::Duration::from_secs(1);
+            loop {
+                match self.connect_exchanges().await {
+                    Ok(()) => break,
+                    Err(e) => {
+                        log::warn!(
+                            "Publisher exchange declaration failed: {:#}; retrying in {}s",
+                            e,
+                            retry_delay.as_secs()
+                        );
+                        tokio::time::sleep(retry_delay).await;
+                        retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(60));
+                    }
                 }
             }
         }
@@ -67,6 +75,29 @@ impl SenderFlow {
     }
 
     async fn connect_subscription_full(&mut self, idx: usize, declare: bool, consume: bool) -> anyhow::Result<()> {
+        if consume {
+            return self.connect_subscription_once(idx, declare, consume).await;
+        }
+
+        let mut retry_delay = std::time::Duration::from_secs(1);
+        loop {
+            match self.connect_subscription_once(idx, declare, false).await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    log::warn!(
+                        "Sender subscription {} setup failed: {:#}; retrying in {}s",
+                        idx,
+                        e,
+                        retry_delay.as_secs()
+                    );
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(60));
+                }
+            }
+        }
+    }
+
+    async fn connect_subscription_once(&mut self, idx: usize, declare: bool, consume: bool) -> anyhow::Result<()> {
         let sub = &self.base.config.subscriptions[idx];
         let cred = sub
             .broker
@@ -96,6 +127,7 @@ impl SenderFlow {
                     let exchange = sub.bindings.first().and_then(|b| b.exchange.as_deref()).unwrap_or("xpublic");
                     if let Err(e) = m.subscribe(&topics, exchange, &sub.queue.name).await {
                         if !consume {
+                            let _ = m.close().await;
                             return Err(e);
                         }
                         log::warn!(

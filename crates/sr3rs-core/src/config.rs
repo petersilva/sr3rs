@@ -1859,7 +1859,9 @@ impl Config {
                 host_dir: self.host_dir.clone(),
                 subscriptions: self.subscriptions.clone(),
             };
-            let _ = state.save(&self.component, configname);
+            state
+                .save(&self.component, configname)
+                .map_err(|e| ConfigError::Parse(format!("Failed to save state for {}: {}", configname, e)))?;
         }
         Ok(())
     }

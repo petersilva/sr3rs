@@ -81,29 +81,49 @@ impl MothConsumer {
         log::warn!("Reconnecting consumer to broker: {}", self.broker.redacted());
         let _ = self.moth.close().await;
 
-        let mut fresh_moth = MothFactory::new(&self.broker, true).await?;
-        let sub = &config.subscriptions[self.subscription_idx];
-        fresh_moth.set_consume_options(
-            &sub.queue.name,
-            config.moth_instance(),
-            config.prefetch as u16,
-            sub.queue.expire,
-        );
-        fresh_moth.set_queue_options(sub.queue.declare, sub.queue.bind);
-        fresh_moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
-        fresh_moth.set_mqtt_max_message_size(config.mqtt_max_message_size);
+        let sub = config
+            .subscriptions
+            .get(self.subscription_idx)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("subscription {} is missing during reconnect", self.subscription_idx))?;
+        let broker = self.broker.clone();
+        let mut retry_delay = std::time::Duration::from_secs(1);
 
-        if let Err(error) = subscribe_all_bindings(&mut fresh_moth, sub).await {
-            let _ = fresh_moth.close().await;
-            return Err(error);
-        }
-        if let Err(error) = fresh_moth.start_consume().await {
-            let _ = fresh_moth.close().await;
-            return Err(error);
-        }
-        self.moth = fresh_moth;
+        loop {
+            let attempt = async {
+                let mut fresh_moth = MothFactory::new(&broker, true).await?;
+                fresh_moth.set_consume_options(
+                    &sub.queue.name,
+                    config.moth_instance(),
+                    config.prefetch as u16,
+                    sub.queue.expire,
+                );
+                fresh_moth.set_queue_options(sub.queue.declare, sub.queue.bind);
+                fresh_moth.set_message_count_in_flight_receive_max(sub.queue.message_count_in_flight_receive_max as u16);
+                fresh_moth.set_mqtt_max_message_size(config.mqtt_max_message_size);
+                subscribe_all_bindings(&mut fresh_moth, &sub).await?;
+                fresh_moth.start_consume().await?;
+                Ok::<Box<dyn Moth>, anyhow::Error>(fresh_moth)
+            }
+            .await;
 
-        Ok(())
+            match attempt {
+                Ok(fresh_moth) => {
+                    self.moth = fresh_moth;
+                    return Ok(());
+                }
+                Err(error) => {
+                    log::warn!(
+                        "Consumer reconnect to {} failed: {:#}; retrying in {}s",
+                        broker.redacted(),
+                        error,
+                        retry_delay.as_secs()
+                    );
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(60));
+                }
+            }
+        }
     }
 }
 
@@ -122,6 +142,39 @@ pub struct SubscribeFlow {
     pub consumer_handles: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     pub publishers: Vec<Arc<Mutex<MothPublisher>>>,
     pub declaration_moths: Vec<Arc<Mutex<Box<dyn Moth>>>>,
+}
+
+async fn declare_configured_publisher_exchanges(flow: &mut SubscribeFlow) -> anyhow::Result<()> {
+    let publishers_config = flow.base.config.publishers.clone();
+    for p_cfg in publishers_config {
+        if !p_cfg.exchange_declare {
+            continue;
+        }
+
+        let cred = p_cfg
+            .broker
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Publisher missing broker credentials"))?;
+
+        let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
+        broker.user = Some(cred.url.username().to_string());
+        broker.password = cred.url.password().map(String::from);
+
+        log::info!(
+            "Connecting publisher to broker for exchange declaration: {}",
+            broker.redacted()
+        );
+        let mut moth = MothFactory::new(&broker, false).await?;
+        moth.set_mqtt_max_message_size(flow.base.config.mqtt_max_message_size);
+
+        for exchange in &p_cfg.exchange {
+            log::info!("Declaring publisher exchange: {}", exchange);
+            moth.declare_exchange(exchange, "topic").await?;
+        }
+        flow.declaration_moths.push(Arc::new(Mutex::new(moth)));
+    }
+
+    Ok(())
 }
 
 impl SubscribeFlow {
@@ -161,11 +214,19 @@ impl SubscribeFlow {
 
     pub async fn connect_full(&mut self, declare: bool, consume: bool) -> anyhow::Result<()> {
         if declare {
-            if let Err(e) = self.connect_exchanges().await {
-                if consume {
-                    log::warn!("Initial exchange declaration deferred (broker unreachable): {}", e);
-                } else {
-                    return Err(e);
+            let mut retry_delay = std::time::Duration::from_secs(1);
+            loop {
+                match self.connect_exchanges().await {
+                    Ok(()) => break,
+                    Err(e) => {
+                        log::warn!(
+                            "Publisher exchange declaration failed: {:#}; retrying in {}s",
+                            e,
+                            retry_delay.as_secs()
+                        );
+                        tokio::time::sleep(retry_delay).await;
+                        retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(60));
+                    }
                 }
             }
         }
@@ -197,6 +258,29 @@ impl SubscribeFlow {
     }
 
     async fn connect_subscription_full(&mut self, idx: usize, declare: bool, consume: bool) -> anyhow::Result<()> {
+        if consume {
+            return self.connect_subscription_once(idx, declare, consume).await;
+        }
+
+        let mut retry_delay = std::time::Duration::from_secs(1);
+        loop {
+            match self.connect_subscription_once(idx, declare, false).await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    log::warn!(
+                        "Subscription {} setup failed: {:#}; retrying in {}s",
+                        idx,
+                        e,
+                        retry_delay.as_secs()
+                    );
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(60));
+                }
+            }
+        }
+    }
+
+    async fn connect_subscription_once(&mut self, idx: usize, declare: bool, consume: bool) -> anyhow::Result<()> {
         let sub = &self.base.config.subscriptions[idx];
         let cred = sub
             .broker
@@ -224,6 +308,7 @@ impl SubscribeFlow {
                 if declare {
                     if let Err(e) = subscribe_all_bindings(&mut m, sub).await {
                         if !consume {
+                            let _ = m.close().await;
                             return Err(e);
                         }
                         log::warn!(
@@ -475,46 +560,7 @@ impl Flow for SubscribeFlow {
     }
 
     async fn connect_exchanges(&mut self) -> anyhow::Result<()> {
-        let is_interactive_post = self.base.config.instance.is_none()
-            && self.base.config.sleep.is_zero()
-            && matches!(self.base.config.component.as_str(), "post" | "cpost");
-        if is_interactive_post {
-            // The confirmed posting publishers created below perform exchange
-            // declaration themselves. Avoid opening a separate unbounded
-            // connection here before the retrying post path is available.
-            return Ok(());
-        }
-
-        let publishers_config = self.base.config.publishers.clone();
-        for p_cfg in publishers_config {
-            if !p_cfg.exchange_declare {
-                continue;
-            }
-
-            let cred = p_cfg
-                .broker
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("Publisher missing broker credentials"))?;
-
-            let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
-            broker.user = Some(cred.url.username().to_string());
-            broker.password = cred.url.password().map(String::from);
-
-            log::info!(
-                "Connecting publisher to broker for exchange declaration: {}",
-                broker.redacted()
-            );
-            let mut moth = MothFactory::new(&broker, false).await?;
-            moth.set_mqtt_max_message_size(self.base.config.mqtt_max_message_size);
-
-            for exchange in &p_cfg.exchange {
-                log::info!("Declaring publisher exchange: {}", exchange);
-                moth.declare_exchange(exchange, "topic").await?;
-            }
-            self.declaration_moths.push(Arc::new(Mutex::new(moth)));
-        }
-
-        Ok(())
+        declare_configured_publisher_exchanges(self).await
     }
 
     async fn declare_queues(&mut self) -> anyhow::Result<()> {

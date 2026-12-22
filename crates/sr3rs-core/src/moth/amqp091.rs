@@ -131,9 +131,10 @@ impl Moth for Amqp091 {
             }
         }
 
-        let mut bound = false;
-        for attempt in 1..=10 {
-            let bind_res = self
+        let mut attempt = 0u64;
+        let mut retry_delay = std::time::Duration::from_millis(500);
+        loop {
+            match self
                 .channel
                 .queue_bind(
                     queue_name,
@@ -142,50 +143,51 @@ impl Moth for Amqp091 {
                     QueueBindOptions::default(),
                     FieldTable::default(),
                 )
-                .await;
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(error) => {
+                    attempt += 1;
+                    log::warn!(
+                        "MOTH: queue_bind attempt {} failed for queue {} to exchange {} topic {}: {}. Retrying in {:?}...",
+                        attempt,
+                        queue_name,
+                        exchange,
+                        topic,
+                        error,
+                        retry_delay
+                    );
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(60));
 
-            if bind_res.is_ok() {
-                bound = true;
-                break;
-            }
-
-            log::warn!(
-                "MOTH: queue_bind attempt {}/10 failed for queue {} to exchange {} topic {}. Retrying in 500ms...",
-                attempt,
-                queue_name,
-                exchange,
-                topic
-            );
-            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
-            if self.is_closed() {
-                if let Ok(fresh) = Self::new(&self.broker, false).await {
-                    let _ = fresh
-                        .channel
-                        .queue_declare(
-                            queue_name,
-                            QueueDeclareOptions {
-                                durable: true,
-                                ..Default::default()
-                            },
-                            args.clone(),
-                        )
-                        .await;
-                    self.connection = fresh.connection;
-                    self.channel = fresh.channel;
+                    if self.is_closed() {
+                        match Self::new(&self.broker, false).await {
+                            Ok(fresh) => {
+                                if let Err(e) = fresh
+                                    .channel
+                                    .queue_declare(
+                                        queue_name,
+                                        QueueDeclareOptions {
+                                            durable: true,
+                                            ..Default::default()
+                                        },
+                                        args.clone(),
+                                    )
+                                    .await
+                                {
+                                    log::warn!("MOTH: failed to restore queue {} after reconnect: {}", queue_name, e);
+                                }
+                                self.connection = fresh.connection;
+                                self.channel = fresh.channel;
+                            }
+                            Err(e) => {
+                                log::warn!("MOTH: reconnect failed while binding queue {}: {}", queue_name, e);
+                            }
+                        }
+                    }
                 }
             }
         }
-
-        if !bound {
-            anyhow::bail!(
-                "MOTH: failed to bind queue {} to exchange {} topic {} after 10 attempts",
-                queue_name,
-                exchange,
-                topic
-            );
-        }
-        Ok(())
     }
 
     async fn subscribe(&mut self, topics: &[String], exchange: &str, queue_name: &str) -> Result<()> {

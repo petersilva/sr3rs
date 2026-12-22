@@ -115,7 +115,7 @@ enum Commands {
         /// Path or pattern to the configuration file(s)
         config_patterns: Vec<String>,
     },
-    /// Declare exchanges and queues on the broker
+    /// Declare exchanges, queues, and bindings on the broker; retry broker failures indefinitely
     Declare {
         /// Path or pattern to the configuration file(s)
         config_patterns: Vec<String>,
@@ -270,6 +270,284 @@ async fn declare_rabbitmq_user(admin_broker: &sr3rs::broker::Broker, username: &
     }
 
     Ok(())
+}
+
+struct DeclarationPlan {
+    loaded_configs: Vec<(String, String, Config)>,
+    users: Vec<(String, String, String, sr3rs::broker::Broker)>,
+    admin_exchanges: Vec<(String, sr3rs::broker::Broker)>,
+}
+
+fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Result<DeclarationPlan> {
+    let configs = resolve_patterns(config_patterns.to_vec(), "subscribe");
+    if configs.is_empty() {
+        anyhow::bail!("No configuration files matched the declaration request.");
+    }
+
+    // Resolve each config once. All declaration passes and retries use this
+    // snapshot, including its queue names and persisted random identifiers.
+    let mut loaded_configs = Vec::with_capacity(configs.len());
+    for config_file in &configs {
+        let component = detect_component(config_file);
+        let mut config = Config::new();
+        config.apply_component_defaults(&component);
+        config
+            .load(config_file)
+            .map_err(|e| anyhow::anyhow!("Failed to load {}: {}", config_file, e))?;
+        config
+            .finalize()
+            .map_err(|e| anyhow::anyhow!("Failed to finalize {}: {}", config_file, e))?;
+        loaded_configs.push((config_file.clone(), component, config));
+    }
+
+    let mut admins = std::collections::HashMap::new();
+    for (_, _, config) in &loaded_configs {
+        if let Some(admin) = &config.admin {
+            let host = admin.url.host_str().unwrap_or("localhost").to_string();
+            admins.insert(host, admin.clone());
+        }
+        if let Some(feeder) = &config.feeder {
+            let host = feeder.url.host_str().unwrap_or("localhost").to_string();
+            admins.entry(host).or_insert_with(|| feeder.clone());
+        }
+    }
+
+    let mut cred_db = sr3rs::config::credentials::CredentialDb::new();
+    let cred_file = paths::get_user_config_dir().join("credentials.conf");
+    if let Err(e) = cred_db.load(&cred_file) {
+        log::warn!("Failed to load credentials from {}: {}", cred_file.display(), e);
+    }
+    for admin in admins.values_mut() {
+        if admin.url.password().is_none() {
+            if let Some(credential) = cred_db.get(&admin.url.to_string()) {
+                if let Some(password) = credential.url.password() {
+                    let _ = admin.url.set_password(Some(password));
+                }
+            }
+        }
+    }
+
+    let mut unique_users = std::collections::HashSet::new();
+    let mut unique_exchanges = std::collections::HashSet::new();
+    for (_, _, config) in &loaded_configs {
+        for (username, role) in &config.declared_users {
+            for host in get_host_list(config, &admins) {
+                unique_users.insert((username.clone(), host, role.clone()));
+            }
+        }
+        for exchange in &config.declared_exchanges {
+            if let Some(admin) = &config.admin {
+                unique_exchanges.insert((exchange.clone(), admin.url.host_str().unwrap_or("localhost").to_string()));
+            } else if let Some(feeder) = &config.feeder {
+                unique_exchanges.insert((exchange.clone(), feeder.url.host_str().unwrap_or("localhost").to_string()));
+            }
+        }
+    }
+
+    let mut users = Vec::new();
+    if declare_users {
+        for (username, host, role) in unique_users {
+            let admin = admins
+                .get(&host)
+                .ok_or_else(|| anyhow::anyhow!("No admin broker found for host {}, cannot declare user {}", host, username))?;
+            let dummy_url = format!("amqp://{}@{}/", username, host);
+            let credential = cred_db
+                .get(&dummy_url)
+                .ok_or_else(|| anyhow::anyhow!("No password found for user {} on {}", username, host))?;
+            let password = credential.url.password().unwrap_or("");
+            users.push((username, password.to_string(), role, admin.clone()));
+        }
+    }
+
+    let mut admin_exchanges = Vec::new();
+    for (exchange, host) in unique_exchanges {
+        let broker = admins
+            .get(&host)
+            .ok_or_else(|| anyhow::anyhow!("No admin broker found for exchange {} on host {}", exchange, host))?;
+        admin_exchanges.push((exchange, broker.clone()));
+    }
+
+    Ok(DeclarationPlan {
+        loaded_configs,
+        users,
+        admin_exchanges,
+    })
+}
+
+async fn declare_until_success(config_patterns: Vec<String>, declare_users: bool) -> Result<()> {
+    let plan = prepare_declaration(&config_patterns, declare_users)?;
+    let mut flows: Vec<Option<Box<dyn Flow>>> = std::iter::repeat_with(|| None).take(plan.loaded_configs.len()).collect();
+    let mut users_done = vec![false; plan.users.len()];
+    let mut admin_exchanges_done = vec![false; plan.admin_exchanges.len()];
+    let mut publisher_exchanges_done = vec![false; plan.loaded_configs.len()];
+    let mut queues_done = vec![false; plan.loaded_configs.len()];
+    let mut bindings_done = vec![false; plan.loaded_configs.len()];
+    let mut retry_delay = std::time::Duration::from_secs(1);
+    const MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+
+    loop {
+        let mut failures = Vec::new();
+
+        for (index, (username, password, role, admin)) in plan.users.iter().enumerate() {
+            if users_done[index] {
+                continue;
+            }
+            match declare_rabbitmq_user(admin, username, password, role).await {
+                Ok(()) => users_done[index] = true,
+                Err(e) => failures.push(format!("user {}: {:#}", username, e)),
+            }
+        }
+
+        for (index, (exchange, broker)) in plan.admin_exchanges.iter().enumerate() {
+            if admin_exchanges_done[index] {
+                continue;
+            }
+            let host = broker.url.host_str().unwrap_or("localhost");
+            let declaration = match sr3rs::moth::MothFactory::new(broker, false).await {
+                Ok(mut moth) => {
+                    let result = moth.declare_exchange(exchange, "topic").await;
+                    let _ = moth.close().await;
+                    result
+                }
+                Err(e) => Err(e),
+            };
+            match declaration {
+                Ok(()) => admin_exchanges_done[index] = true,
+                Err(e) => failures.push(format!("admin exchange {} on {}: {:#}", exchange, host, e)),
+            }
+        }
+
+        if users_done.iter().any(|done| !done) || admin_exchanges_done.iter().any(|done| !done) {
+            retry_declarations_after_failure(&failures, &mut retry_delay, MAX_RETRY_DELAY).await;
+            continue;
+        }
+
+        // Pass 1: every publisher exchange across every flow. Successful
+        // configs are remembered; retries only revisit configs that failed.
+        for (index, (config_file, component, config)) in plan.loaded_configs.iter().enumerate() {
+            if publisher_exchanges_done[index] {
+                continue;
+            }
+            if flows[index].is_none() {
+                match build_declaration_flow(component, config.clone()) {
+                    Ok(flow) => flows[index] = Some(flow),
+                    Err(e) => {
+                        failures.push(format!("build {}: {:#}", config_file, e));
+                        continue;
+                    }
+                }
+            }
+            let flow = flows[index].as_mut().expect("flow was built above");
+            match flow.connect_exchanges().await {
+                Ok(()) => publisher_exchanges_done[index] = true,
+                Err(e) => {
+                    failures.push(format!("publisher exchanges for {}: {:#}", config_file, e));
+                    if let Some(flow) = flows[index].take() {
+                        if let Err(close_error) = flow.shutdown().await {
+                            log::warn!("Failed to close declaration flow {}: {:#}", config_file, close_error);
+                        }
+                    }
+                }
+            }
+        }
+        if publisher_exchanges_done.iter().any(|done| !done) {
+            retry_declarations_after_failure(&failures, &mut retry_delay, MAX_RETRY_DELAY).await;
+            continue;
+        }
+
+        // Pass 2: all queues, only after every publisher exchange exists.
+        for (index, (config_file, component, config)) in plan.loaded_configs.iter().enumerate() {
+            if queues_done[index] {
+                continue;
+            }
+            if flows[index].is_none() {
+                match build_declaration_flow(component, config.clone()) {
+                    Ok(flow) => flows[index] = Some(flow),
+                    Err(e) => {
+                        failures.push(format!("build {}: {:#}", config_file, e));
+                        continue;
+                    }
+                }
+            }
+            let flow = flows[index].as_mut().expect("flow was built above");
+            match flow.config().save_state() {
+                Ok(()) => match flow.declare_queues().await {
+                    Ok(()) => queues_done[index] = true,
+                    Err(e) => failures.push(format!("queues for {}: {:#}", config_file, e)),
+                },
+                Err(e) => failures.push(format!("state for {}: {}", config_file, e)),
+            }
+            if !queues_done[index] {
+                if let Some(flow) = flows[index].take() {
+                    if let Err(close_error) = flow.shutdown().await {
+                        log::warn!("Failed to close declaration flow {}: {:#}", config_file, close_error);
+                    }
+                }
+            }
+        }
+        if queues_done.iter().any(|done| !done) {
+            retry_declarations_after_failure(&failures, &mut retry_delay, MAX_RETRY_DELAY).await;
+            continue;
+        }
+
+        // Pass 3: all bindings, only after every queue exists.
+        for (index, (config_file, component, config)) in plan.loaded_configs.iter().enumerate() {
+            if bindings_done[index] {
+                continue;
+            }
+            if flows[index].is_none() {
+                match build_declaration_flow(component, config.clone()) {
+                    Ok(flow) => flows[index] = Some(flow),
+                    Err(e) => {
+                        failures.push(format!("build {}: {:#}", config_file, e));
+                        continue;
+                    }
+                }
+            }
+            let flow = flows[index].as_mut().expect("flow was built above");
+            match flow.declare_bindings().await {
+                Ok(()) => bindings_done[index] = true,
+                Err(e) => failures.push(format!("bindings for {}: {:#}", config_file, e)),
+            }
+            if let Some(flow) = flows[index].take() {
+                if let Err(close_error) = flow.shutdown().await {
+                    log::warn!("Failed to close declaration flow {}: {:#}", config_file, close_error);
+                }
+            }
+        }
+
+        if bindings_done.iter().all(|done| *done) {
+            for (config_file, _, _) in &plan.loaded_configs {
+                println!("Declaration complete for {}.", config_file);
+            }
+            return Ok(());
+        }
+        retry_declarations_after_failure(&failures, &mut retry_delay, MAX_RETRY_DELAY).await;
+    }
+}
+
+fn build_declaration_flow(component: &str, config: Config) -> Result<Box<dyn Flow>> {
+    match component {
+        "sender" => SenderFlow::new(config).map(|flow| Box::new(flow) as Box<dyn Flow>),
+        _ => SubscribeFlow::new(config).map(|flow| Box::new(flow) as Box<dyn Flow>),
+    }
+}
+
+async fn retry_declarations_after_failure(
+    failures: &[String],
+    retry_delay: &mut std::time::Duration,
+    max_retry_delay: std::time::Duration,
+) {
+    if failures.is_empty() {
+        sr3rs::error!("Declaration is incomplete; retrying in {} seconds.", retry_delay.as_secs());
+    } else {
+        for failure in failures {
+            sr3rs::error!("Declaration pending: {}", failure);
+        }
+        sr3rs::error!("Retrying pending declarations in {} seconds.", retry_delay.as_secs());
+    }
+    tokio::time::sleep(*retry_delay).await;
+    *retry_delay = (*retry_delay * 2).min(max_retry_delay);
 }
 
 async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
@@ -1030,187 +1308,14 @@ async fn main() -> Result<()> {
         }
         Commands::Declare { config_patterns } => {
             setup_logging(log_level, None)?;
-            let configs = resolve_patterns(config_patterns.clone(), "subscribe");
-
-            let mut admins = std::collections::HashMap::new();
-            let mut unique_users = std::collections::HashSet::new();
-            let mut unique_exchanges = std::collections::HashSet::new();
-
-            // Load all credentials once
-            let mut cred_db = sr3rs::config::credentials::CredentialDb::new();
-            let cred_file = paths::get_user_config_dir().join("credentials.conf");
-            if let Err(e) = cred_db.load(&cred_file) {
-                log::warn!("Failed to load credentials from {}: {}", cred_file.display(), e);
-            }
-
-            // Phase 1: Collect all admin brokers and feeders from ALL configs to build the admins map
-            log::debug!("Phase 1: Collecting admin brokers...");
-            for config_file in &configs {
-                let mut cfg = Config::new();
-                let comp = detect_component(config_file);
-                cfg.apply_component_defaults(&comp);
-                if cfg.load(config_file).is_ok() && cfg.finalize().is_ok() {
-                    if let Some(ref b) = cfg.admin {
-                        let host = b.url.host_str().unwrap_or("localhost").to_string();
-                        // Admin takes precedence over feeder
-                        admins.insert(host, b.clone());
-                    }
-                    if let Some(ref b) = cfg.feeder {
-                        let host = b.url.host_str().unwrap_or("localhost").to_string();
-                        if !admins.contains_key(&host) {
-                            admins.insert(host, b.clone());
-                        }
-                    }
-                }
-            }
-
-            // Phase 2: Resolve admin passwords
-            log::debug!("Phase 2: Resolving admin passwords...");
-            for admin in admins.values_mut() {
-                if admin.url.password().is_none() {
-                    if let Some(cred) = cred_db.get(&admin.url.to_string()) {
-                        if let Some(pw) = cred.url.password() {
-                            let _ = admin.url.set_password(Some(pw));
-                        }
-                    }
-                }
-            }
-
-            // Phase 3: Collect unique users and admin exchanges across all configs
-            log::debug!("Phase 3: Collecting unique users and admin exchanges...");
-            for config_file in &configs {
-                let mut cfg = Config::new();
-                let comp = detect_component(config_file);
-                cfg.apply_component_defaults(&comp);
-                if cfg.load(config_file).is_ok() && cfg.finalize().is_ok() {
-                    // Collect users
-                    for (username, role) in &cfg.declared_users {
-                        let host_list = get_host_list(&cfg, &admins);
-                        for host in host_list {
-                            unique_users.insert((username.clone(), host, role.clone()));
-                        }
-                    }
-
-                    // Collect admin exchanges
-                    for exchange in &cfg.declared_exchanges {
-                        if let Some(admin_broker) = &cfg.admin {
-                            let host = admin_broker.url.host_str().unwrap_or("localhost").to_string();
-                            unique_exchanges.insert((exchange.clone(), host));
-                        } else if let Some(feeder_broker) = &cfg.feeder {
-                            let host = feeder_broker.url.host_str().unwrap_or("localhost").to_string();
-                            unique_exchanges.insert((exchange.clone(), host));
-                        }
-                    }
-                }
-            }
-
-            // Phase 4: Declare Users if requested
-            if cli.users {
-                sr3rs::info!("Phase 4: Declaring users...");
-                for (username, host, role) in &unique_users {
-                    if let Some(admin_broker) = admins.get(host) {
-                        let dummy_url = format!("amqp://{}@{}/", username, host);
-                        if let Some(user_cred) = cred_db.get(&dummy_url) {
-                            let password = user_cred.url.password().unwrap_or("");
-                            if let Err(e) = declare_rabbitmq_user(admin_broker, username, password, role).await {
-                                log::error!("Failed to declare user {}: {}", username, e);
-                            }
-                        } else {
-                            log::warn!(
-                                "No password found for user {} on {}, skipping user declaration.",
-                                username,
-                                host
-                            );
-                        }
-                    } else {
-                        log::warn!("No admin broker found for host {}, cannot declare user {}.", host, username);
-                    }
-                }
-            }
-
-            // Phase 5: Declare Admin Exchanges
-            sr3rs::info!("Phase 5: Declaring admin exchanges...");
-            for (exchange, host) in &unique_exchanges {
-                if let Some(broker) = admins.get(host) {
-                    sr3rs::info!("Declaring admin exchange {} on {}", exchange, host);
-                    if let Ok(mut moth) = sr3rs::moth::MothFactory::new(broker, false).await {
-                        if let Err(e) = moth.declare_exchange(exchange, "topic").await {
-                            log::error!("Failed to declare admin exchange {}: {}", exchange, e);
-                        }
-                        let _ = moth.close().await;
-                    }
-                }
-            }
-
-            // Phase 6: Declare flow exchanges for all configs
-            sr3rs::info!("Phase 6: Declaring flow exchanges...");
-            let mut flows: Vec<(String, String, Box<dyn Flow>)> = Vec::new();
-            // Every config is declared from this one process, so a config whose
-            // plugins will not load must only cost *it* the declaration, not the
-            // configs that come after it.
-            let mut unbuildable: Vec<String> = Vec::new();
-
-            for config_file in &configs {
-                let component = detect_component(config_file);
-                let mut config = Config::new();
-                config.apply_component_defaults(&component);
-                if let Err(_) = config.load(config_file) {
-                    continue;
-                }
-                if let Err(_) = config.finalize() {
-                    continue;
-                }
-
-                let built = match component.as_str() {
-                    "sender" => SenderFlow::new(config).map(|f| Box::new(f) as Box<dyn Flow>),
-                    _ => SubscribeFlow::new(config).map(|f| Box::new(f) as Box<dyn Flow>),
-                };
-                let mut flow = match built {
-                    Ok(f) => f,
-                    Err(e) => {
-                        log::error!("cannot declare {}: {:#}", config_file, e);
-                        unbuildable.push(config_file.to_string());
-                        continue;
-                    }
-                };
-
-                if let Err(e) = flow.connect_exchanges().await {
-                    log::error!("Failed to declare exchanges for {}: {}", config_file, e);
-                }
-                flows.push((config_file.clone(), component, flow));
-            }
-
-            // Phase 7: Declare queues for all configs
-            sr3rs::info!("Phase 7: Declaring queues...");
-            for (config_file, _component, flow) in &mut flows {
-                // Save state first so that queue name persistence happens even if bindings fail
-                if let Err(e) = flow.config().save_state() {
-                    log::error!("Failed to save state for {}: {}", config_file, e);
-                }
-
-                if let Err(e) = flow.declare_queues().await {
-                    log::error!("Failed to declare queues for {}: {}", config_file, e);
-                }
-            }
-
-            // Phase 8: Declare bindings for all configs
-            sr3rs::info!("Phase 8: Declaring bindings...");
-            for (config_file, _component, mut flow) in flows {
-                if let Err(e) = flow.declare_bindings().await {
-                    log::error!("Failed to declare bindings for {}: {}", config_file, e);
-                } else {
-                    println!("Declaration complete for {}.", config_file);
-                }
-                let _ = flow.shutdown().await;
-            }
-
-            if !unbuildable.is_empty() {
-                anyhow::bail!(
-                    "declare skipped {} of {} configuration(s), whose plugins did not load: {}",
-                    unbuildable.len(),
-                    configs.len(),
-                    unbuildable.join(", ")
-                );
+            tokio::select! {
+                biased;
+                signal = tokio::signal::ctrl_c() => {
+                    signal?;
+                    sr3rs::warn!("Declaration interrupted by Ctrl-C.");
+                    anyhow::bail!("Declaration interrupted by Ctrl-C.");
+                },
+                result = declare_until_success(config_patterns, cli.users) => result?,
             }
         }
         Commands::View => {
