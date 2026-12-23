@@ -65,6 +65,10 @@ reject .*
 
 EOT
 
+echo "----- effective subscribe config: ~/.config/sr3rs/subscribe/local_copy.conf -----"
+cat ~/.config/sr3rs/subscribe/local_copy.conf
+echo "-----"
+
 #cp local_post.conf ~/.config/sr3rs/cpost
 cat >~/.config/sr3rs/cpost/local_post.conf  <<EOT
 
@@ -98,7 +102,14 @@ accept `realpath ${HOME}/test`/.*
 reject .*
 EOT
 
+echo "----- effective cpost config: ~/.config/sr3rs/cpost/local_post.conf -----"
+cat ~/.config/sr3rs/cpost/local_post.conf
+echo "-----"
+
 ./sync_post_config.sh
+echo "----- effective poster config: ~/.config/sr3rs/post/${SR3RS_TEST_POST_CONFIG}.conf -----"
+cat "$HOME/.config/sr3rs/post/${SR3RS_TEST_POST_CONFIG}.conf"
+echo "-----"
 sr3rs declare cpost/local_post
 sr3rs declare subscribe/local_copy
 sr3rs start subscribe/local_copy.conf
