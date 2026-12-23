@@ -9,7 +9,29 @@ esac
 
 original_home="${HOME:?HOME must be set}"
 test_home="$(mktemp -d "${TMPDIR:-/tmp}/sr3rs-shim-legacy.XXXXXX")"
+log="${script%.sh}.rust.log"
+runtime_cache="${test_home}/.cache/sr3rs"
+test_started=0
 cleanup() {
+    if [ "$test_started" -eq 1 ]; then
+        runtime_logs=""
+        if [ -d "$runtime_cache" ]; then
+            runtime_logs="$(find "$runtime_cache" -type f -path '*/log/*.log' -print)"
+        fi
+
+        if [ -n "$runtime_logs" ]; then
+            while IFS= read -r runtime_log; do
+                [ -n "$runtime_log" ] || continue
+                printf '\n===== subscriber runtime log: %s =====\n' "$runtime_log" >>"$log"
+                cat "$runtime_log" >>"$log"
+            done <<EOF
+$runtime_logs
+EOF
+        else
+            printf '\nNo subscriber instance logs found under %s\n' "$runtime_cache" >>"$log"
+        fi
+    fi
+
     rm -rf "$test_home"
 }
 trap cleanup EXIT HUP INT TERM
@@ -37,7 +59,6 @@ rm -f -- hoho hihi haha hoohoo lovelylinkforu file_to_remove1 \
 test_name="local_post_rs_legacy_$$"
 config_path="${HOME}/.config/sr3rs/post/${test_name}.conf"
 state_path="${HOME}/.cache/sr3rs/post/${test_name}"
-log="${script%.sh}.rust.log"
 
 if [ -e "$config_path" ] || [ -e "$state_path" ]; then
     echo "refusing to reuse stale test state for $test_name" >&2
@@ -45,7 +66,8 @@ if [ -e "$config_path" ] || [ -e "$state_path" ]; then
 fi
 
 export SR3RS_TEST_POST_CONFIG="$test_name"
-echo "Running $script; detailed output: $log"
+echo "Running $script; detailed output (including subscriber logs): $log"
+test_started=1
 set +e
 "./$script" >"$log" 2>&1
 script_status=$?
