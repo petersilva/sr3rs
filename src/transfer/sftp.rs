@@ -31,6 +31,17 @@ pub struct SftpTransfer {
     config: Config,
 }
 
+fn resolve_remote_path(base_path: &str, rel_path: &str, working_dir: &Path) -> PathBuf {
+    let clean_base = base_path.trim_start_matches('/').trim_end_matches('/');
+    let clean_rel = rel_path.trim_start_matches('/');
+    let root = if base_path.starts_with('/') {
+        PathBuf::from("/")
+    } else {
+        working_dir.to_path_buf()
+    };
+    root.join(clean_base).join(clean_rel)
+}
+
 impl SftpTransfer {
     pub fn new(config: &Config) -> Self {
         Self { config: config.clone() }
@@ -208,25 +219,8 @@ impl Transfer for SftpTransfer {
             };
 
             let base_path = remote_url.path();
-            let clean_base = base_path.trim_start_matches('/').trim_end_matches('/');
-            let clean_rel = rel_path.trim_start_matches('/');
-
-            let is_absolute = base_url.ends_with('/') || base_path.ends_with('/');
-
-            let full_remote_path = if is_absolute {
-                if !clean_base.is_empty() {
-                    PathBuf::from("/").join(clean_base).join(clean_rel)
-                } else {
-                    PathBuf::from("/").join(clean_rel)
-                }
-            } else {
-                let pwd = sftp.realpath(Path::new(".")).unwrap_or_else(|_| PathBuf::from("/"));
-                if !clean_base.is_empty() {
-                    pwd.join(clean_base).join(clean_rel)
-                } else {
-                    pwd.join(clean_rel)
-                }
-            };
+            let working_dir = sftp.realpath(Path::new(".")).unwrap_or_else(|_| PathBuf::from("/"));
+            let full_remote_path = resolve_remote_path(base_path, &rel_path, &working_dir);
 
             let mut remote_file = sftp.open(&full_remote_path)?;
 
@@ -406,5 +400,28 @@ impl Transfer for SftpTransfer {
     async fn hardlink(&self, _target: &str, link_path: &str) -> anyhow::Result<()> {
         crate::info!("hardlinks not supported by sftp, skipped {}", link_path);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absolute_sftp_base_path_does_not_need_a_trailing_slash() {
+        let base_path = "/home/peter/Sarracenia/sr3rs/crates/sr3rs-shim/tests/legacy/shim_dirA";
+        let path = resolve_remote_path(base_path, "hoho", Path::new("/home/peter"));
+
+        assert_eq!(
+            path,
+            PathBuf::from("/home/peter/Sarracenia/sr3rs/crates/sr3rs-shim/tests/legacy/shim_dirA/hoho")
+        );
+    }
+
+    #[test]
+    fn relative_sftp_base_path_is_resolved_from_server_working_directory() {
+        let path = resolve_remote_path("data/source", "hoho", Path::new("/home/peter"));
+
+        assert_eq!(path, PathBuf::from("/home/peter/data/source/hoho"));
     }
 }
