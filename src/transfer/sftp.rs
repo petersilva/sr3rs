@@ -42,6 +42,17 @@ fn resolve_remote_path(base_path: &str, rel_path: &str, working_dir: &Path) -> P
     root.join(clean_base).join(clean_rel)
 }
 
+fn sftp_handshake_error(host: &str, port: u16, error: ssh2::Error) -> anyhow::Error {
+    let context = if error.code() == ssh2::ErrorCode::Session(-43) {
+        format!(
+            "SSH handshake with {host}:{port} failed while receiving the server banner ({error}); this is before authentication. If earlier authentication attempts failed, the server may be rate-limiting new connections (for example, MaxStartups or fail2ban); verify the endpoint and check the SSH server logs"
+        )
+    } else {
+        format!("SSH handshake with {host}:{port} failed: {error}")
+    };
+    anyhow::Error::new(error).context(context)
+}
+
 impl SftpTransfer {
     pub fn new(config: &Config) -> Self {
         Self { config: config.clone() }
@@ -115,7 +126,7 @@ impl SftpTransfer {
         let tcp = TcpStream::connect(format!("{}:{}", host, port))?;
         let mut sess = Session::new()?;
         sess.set_tcp_stream(tcp);
-        sess.handshake()?;
+        sess.handshake().map_err(|error| sftp_handshake_error(&host, port, error))?;
 
         if let Some(pass) = password {
             sess.userauth_password(&final_user, pass)?;
@@ -423,5 +434,16 @@ mod tests {
         let path = resolve_remote_path("data/source", "hoho", Path::new("/home/peter"));
 
         assert_eq!(path, PathBuf::from("/home/peter/data/source/hoho"));
+    }
+
+    #[test]
+    fn banner_receive_error_suggests_pre_authentication_causes() {
+        let error = ssh2::Error::new(ssh2::ErrorCode::Session(-43), "Failed getting banner");
+        let wrapped = sftp_handshake_error("localhost", 22, error);
+        let message = wrapped.to_string();
+
+        assert!(message.contains("before authentication"));
+        assert!(message.contains("rate-limiting new connections"));
+        assert!(message.contains("Failed getting banner"));
     }
 }
