@@ -1946,7 +1946,11 @@ impl Config {
                 } else if post_base_url.starts_with("sftp:") {
                     if let Ok(u) = url::Url::parse(post_base_url) {
                         let p = u.path();
-                        if !p.is_empty() && p != "/" {
+                        // `/` is a meaningful SFTP base directory. Falling
+                        // back to the local `directory` would make posted
+                        // relPaths relative to the process cwd instead of the
+                        // remote SFTP root.
+                        if !p.is_empty() {
                             self.post_base_dir = Some(PathBuf::from(p));
                         }
                     }

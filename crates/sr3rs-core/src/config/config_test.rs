@@ -1378,6 +1378,14 @@ fn test_post_base_dir_derivation() {
     config_root.finalize().unwrap();
     assert_eq!(config_root.post_base_dir, Some(PathBuf::from("/")));
 
+    // An SFTP URL rooted at `/` also explicitly selects the remote root.
+    let mut config_sftp_root = Config::default();
+    config_sftp_root
+        .parse_string("post_baseUrl sftp://peter@localhost/", "test.conf")
+        .unwrap();
+    config_sftp_root.finalize().unwrap();
+    assert_eq!(config_sftp_root.post_base_dir, Some(PathBuf::from("/")));
+
     // Test that explicit post_baseDir wins
     let mut config2 = Config::default();
     config2.parse_string("post_baseUrl file:/tmp/foo", "test.conf").unwrap();
