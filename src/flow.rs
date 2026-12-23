@@ -342,6 +342,7 @@ pub trait Flow: Send + Sync {
                         rel_path = parts[n..].join("/");
                     }
                     let path_components: Vec<&str> = rel_path.split('/').collect();
+                    let mut rename_source_relative_to_new_dir = false;
                     for f in ["rename", "move", "link", "hlink"] {
                         if let Some(target) = msg.file_operation.get_mut(f) {
                             let target_components: Vec<&str> = target.split('/').collect();
@@ -354,8 +355,15 @@ pub trait Flow: Send + Sync {
                                 let parent_components = rest.iter().filter(|part| **part == "..").count();
                                 let to_climb = path_components.len().saturating_sub(parent_components + 1);
                                 *target = format!("{}{}", "../".repeat(to_climb), rest.join("/"));
+                                if matches!(f, "rename" | "move") {
+                                    rename_source_relative_to_new_dir = true;
+                                }
                             }
                         }
+                    }
+                    if rename_source_relative_to_new_dir {
+                        msg.delete_on_post
+                            .insert("_rename_source_relative_to_new_dir".to_string(), "true".to_string());
                     }
                 }
             } else {
@@ -363,10 +371,19 @@ pub trait Flow: Send + Sync {
                 let re_opt = regex::Regex::new(pattern).or_else(|_| regex::Regex::new(&strip_val)).ok();
                 if let Some(re) = re_opt {
                     rel_path = re.replace(&rel_path, "").trim_start_matches('/').to_string();
+                    let mut rename_source_relative_to_new_dir = false;
                     for f in ["rename", "move", "link", "hlink"] {
                         if let Some(target) = msg.file_operation.get_mut(f) {
-                            *target = re.replace(target, "").trim_start_matches('/').to_string();
+                            let stripped_target = re.replace(target, "").trim_start_matches('/').to_string();
+                            if stripped_target != *target && matches!(f, "rename" | "move") {
+                                rename_source_relative_to_new_dir = true;
+                            }
+                            *target = stripped_target;
                         }
+                    }
+                    if rename_source_relative_to_new_dir {
+                        msg.delete_on_post
+                            .insert("_rename_source_relative_to_new_dir".to_string(), "true".to_string());
                     }
                 } else {
                     crate::warn!("Invalid strip value: {}", strip_val);
@@ -780,15 +797,24 @@ pub trait Flow: Send + Sync {
                     .or_else(|| m.file_operation.get("move"))
                     .cloned()
                 {
+                    let rename_base = if m
+                        .delete_on_post
+                        .get("_rename_source_relative_to_new_dir")
+                        .is_some_and(|value| value == "true")
+                    {
+                        local_file.parent().unwrap_or(&dest_dir)
+                    } else {
+                        &dest_dir
+                    };
                     let old_file = if std::path::Path::new(&src_path_str).is_absolute() {
                         std::path::PathBuf::from(&src_path_str)
                     } else if mirror {
-                        dest_dir.join(&src_path_str)
+                        rename_base.join(&src_path_str)
                     } else {
                         let fname = std::path::Path::new(&src_path_str)
                             .file_name()
                             .unwrap_or_else(|| std::ffi::OsStr::new(""));
-                        dest_dir.join(fname)
+                        rename_base.join(fname)
                     };
 
                     if let Some(parent) = local_file.parent() {
@@ -2579,6 +2605,52 @@ mod tests {
         assert_eq!(worklist.ok.len(), 1);
         assert!(!old_dir.exists());
         assert_eq!(std::fs::read_to_string(new_dir.join("nested/file.txt")).unwrap(), "keep me");
+    }
+
+    #[tokio::test]
+    async fn test_work_stripped_rename_resolves_source_from_destination_parent() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let mirror_dir = dir.path().join("shim_dirB");
+        let old_file = mirror_dir.join("dirone/dirtwo/filetwo");
+        std::fs::create_dir_all(old_file.parent().unwrap()).unwrap();
+        std::fs::write(&old_file, "rename me").unwrap();
+
+        let mut config = Config::default();
+        config.download = true;
+        config.directory = mirror_dir.clone();
+        config.mirror = true;
+        let flow = BaseFlow::new(config).unwrap();
+
+        let mut msg = Message::new(
+            "sftp://peter@localhost/",
+            "home/peter/Sarracenia/sr3rs/crates/sr3rs-shim/tests/legacy/shim_dirA/dirone/dirtwo/filefour",
+        );
+        msg.file_operation.insert(
+            "rename".to_string(),
+            "/home/peter/Sarracenia/sr3rs/crates/sr3rs-shim/tests/legacy/shim_dirA/dirone/dirtwo/filetwo".to_string(),
+        );
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), mirror_dir.to_string_lossy().to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+        msg.delete_on_post.insert("_strip".to_string(), "9".to_string());
+
+        flow.message_adjust_filter(&mut msg);
+        assert_eq!(
+            msg.file_operation.get("rename").map(String::as_str),
+            Some("../../dirone/dirtwo/filetwo")
+        );
+        assert_eq!(msg.delete_on_post.get("new_file").map(String::as_str), Some("filefour"));
+
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(msg);
+        flow.work(&mut worklist).await.unwrap();
+
+        let new_file = mirror_dir.join("dirone/dirtwo/filefour");
+        assert_eq!(worklist.ok.len(), 1);
+        assert!(!old_file.exists());
+        assert_eq!(std::fs::read_to_string(new_file).unwrap(), "rename me");
     }
 
     #[tokio::test]
