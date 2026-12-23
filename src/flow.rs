@@ -769,7 +769,9 @@ pub trait Flow: Send + Sync {
                         let _ = std::fs::create_dir_all(parent);
                     }
 
-                    if old_file.exists() {
+                    // `exists()` follows symlinks, so it reports false for a
+                    // dangling symlink. Rename the link itself when present.
+                    if std::fs::symlink_metadata(&old_file).is_ok() {
                         let _ = std::fs::rename(&old_file, &local_file);
                         crate::info!("WORK: renamed {} to {}", old_file.display(), local_file.display());
                     } else {
@@ -2437,6 +2439,46 @@ mod tests {
         assert_eq!(
             std::fs::canonicalize(link_path).unwrap(),
             std::fs::canonicalize(target).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_work_rename_moves_dangling_symlink() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let old_link = dir.path().join("temporary_link");
+        let new_link = dir.path().join("symlink_to_non_existent_place");
+        std::os::unix::fs::symlink("broken_do_not_exist", &old_link).unwrap();
+        std::os::unix::fs::symlink("old_link_target", &new_link).unwrap();
+
+        let mut config = Config::default();
+        config.download = true;
+        config.directory = dir.path().to_path_buf();
+        config.mirror = true;
+        let flow = BaseFlow::new(config).unwrap();
+
+        let mut msg = Message::new("file:/", "symlink_to_non_existent_place");
+        msg.file_operation
+            .insert("link".to_string(), "broken_do_not_exist".to_string());
+        msg.file_operation.insert("rename".to_string(), "temporary_link".to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), dir.path().to_string_lossy().to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+        msg.delete_on_post
+            .insert("new_dir".to_string(), dir.path().to_string_lossy().to_string());
+        msg.delete_on_post
+            .insert("new_file".to_string(), "symlink_to_non_existent_place".to_string());
+
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(msg);
+        flow.work(&mut worklist).await.unwrap();
+
+        assert_eq!(worklist.ok.len(), 1);
+        assert!(std::fs::symlink_metadata(&old_link).is_err());
+        assert_eq!(
+            std::fs::read_link(new_link).unwrap(),
+            std::path::Path::new("broken_do_not_exist")
         );
     }
 
