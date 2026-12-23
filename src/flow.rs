@@ -376,6 +376,32 @@ pub trait Flow: Send + Sync {
 
         // crate::info!("initial dest_dir: {:?} mirror: {:?}, rel_path: {:?}", dest_dir, mirror, rel_path);
 
+        // Python rebases absolute fileOp paths from the message's source
+        // baseDir/baseUrl onto the accepted destination root before mirroring.
+        // Prefer the flow's configured baseDir; otherwise use the path portion
+        // of baseUrl, matching Python's updateFieldsAccepted fallback.
+        let source_prefix = match config.base_dir.as_ref() {
+            Some(old_base_dir) if !old_base_dir.as_os_str().is_empty() => {
+                let old_base_dir = old_base_dir.to_string_lossy().into_owned();
+                (old_base_dir.len() > 1).then_some(old_base_dir)
+            }
+            _ => url::Url::parse(&msg.base_url)
+                .ok()
+                .map(|url| url.path().to_string())
+                .filter(|path| path.len() > 1),
+        };
+        if !dest_dir.is_empty() {
+            if let Some(source_prefix) = source_prefix {
+                for field in ["link", "hlink", "rename", "move"] {
+                    if let Some(target) = msg.file_operation.get_mut(field) {
+                        if let Some(suffix) = target.strip_prefix(&source_prefix) {
+                            *target = format!("{dest_dir}{suffix}");
+                        }
+                    }
+                }
+            }
+        }
+
         let clean_rel = rel_path.trim_start_matches('/');
         let clean_dest = dest_dir.trim_start_matches('/');
         if let Some(new_rel) = clean_rel.strip_prefix(clean_dest) {
@@ -2250,6 +2276,44 @@ mod tests {
         flow.message_adjust_filter(&mut msg);
 
         assert_eq!(msg.file_operation.get("link").map(String::as_str), Some("../libsr3shim.c"));
+    }
+
+    #[test]
+    fn test_message_adjust_filter_rebases_absolute_link_to_destination_directory() {
+        let mut msg = Message::new("file:/home/user/shim_dirA", "2nd_file_to_delete");
+        msg.file_operation
+            .insert("link".to_string(), "/home/user/shim_dirA/../libsr3shim.c".to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), "/home/user/shim_dirB".to_string());
+
+        let flow = BaseFlow::new(Config::default()).unwrap();
+        flow.message_adjust_filter(&mut msg);
+
+        assert_eq!(
+            msg.file_operation.get("link").map(String::as_str),
+            Some("/home/user/shim_dirB/../libsr3shim.c")
+        );
+    }
+
+    #[test]
+    fn test_message_adjust_filter_prefers_configured_base_dir_for_file_ops() {
+        let mut msg = Message::new("file:/home/user/url_source", "link");
+        msg.file_operation
+            .insert("link".to_string(), "/home/user/base_source/target".to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), "/home/user/destination".to_string());
+
+        let mut config = Config::default();
+        config.base_dir = Some(PathBuf::from("/home/user/base_source"));
+        let flow = BaseFlow::new(config).unwrap();
+        flow.message_adjust_filter(&mut msg);
+
+        assert_eq!(
+            msg.file_operation.get("link").map(String::as_str),
+            Some("/home/user/destination/target")
+        );
     }
 
     #[tokio::test]
