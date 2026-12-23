@@ -371,19 +371,15 @@ pub trait Flow: Send + Sync {
                 let re_opt = regex::Regex::new(pattern).or_else(|_| regex::Regex::new(&strip_val)).ok();
                 if let Some(re) = re_opt {
                     rel_path = re.replace(&rel_path, "").trim_start_matches('/').to_string();
-                    let mut rename_source_relative_to_new_dir = false;
+                    // Regex strip applies the same replacement to relPath and
+                    // the operation target. Unlike numeric strip above, it does
+                    // not rebase the source relative to the new file's parent,
+                    // so relative rename sources remain rooted at dest_dir.
                     for f in ["rename", "move", "link", "hlink"] {
                         if let Some(target) = msg.file_operation.get_mut(f) {
                             let stripped_target = re.replace(target, "").trim_start_matches('/').to_string();
-                            if stripped_target != *target && matches!(f, "rename" | "move") {
-                                rename_source_relative_to_new_dir = true;
-                            }
                             *target = stripped_target;
                         }
-                    }
-                    if rename_source_relative_to_new_dir {
-                        msg.delete_on_post
-                            .insert("_rename_source_relative_to_new_dir".to_string(), "true".to_string());
                     }
                 } else {
                     crate::warn!("Invalid strip value: {}", strip_val);
@@ -2648,6 +2644,52 @@ mod tests {
         flow.work(&mut worklist).await.unwrap();
 
         let new_file = mirror_dir.join("dirone/dirtwo/filefour");
+        assert_eq!(worklist.ok.len(), 1);
+        assert!(!old_file.exists());
+        assert_eq!(std::fs::read_to_string(new_file).unwrap(), "rename me");
+    }
+
+    #[tokio::test]
+    async fn test_work_regex_stripped_rename_resolves_source_from_destination_root() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let source_root = dir.path().join("downloaded_by_sub_amqp");
+        let mirror_dir = dir.path().join("downloaded_by_sub_rabbitmqtt");
+        let relative_path = std::path::Path::new("20261223/WXO-DD/file.txt");
+        let old_file = mirror_dir.join(relative_path);
+        std::fs::create_dir_all(old_file.parent().unwrap()).unwrap();
+        std::fs::write(&old_file, "rename me").unwrap();
+
+        let mut config = Config::default();
+        config.download = true;
+        config.directory = mirror_dir.clone();
+        config.mirror = true;
+        let flow = BaseFlow::new(config).unwrap();
+
+        let source_file = source_root.join(relative_path);
+        let source_moved_file = source_file.with_extension("txt.moved");
+        let mut msg = Message::new("file:/", &source_moved_file.to_string_lossy());
+        msg.file_operation
+            .insert("rename".to_string(), source_file.to_string_lossy().to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), mirror_dir.to_string_lossy().to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+        msg.delete_on_post
+            .insert("_strip".to_string(), regex::escape(&source_root.to_string_lossy()));
+
+        flow.message_adjust_filter(&mut msg);
+        assert_eq!(
+            msg.file_operation.get("rename").map(String::as_str),
+            Some("20261223/WXO-DD/file.txt")
+        );
+        assert!(!msg.delete_on_post.contains_key("_rename_source_relative_to_new_dir"));
+
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(msg);
+        flow.work(&mut worklist).await.unwrap();
+
+        let new_file = mirror_dir.join("20261223/WXO-DD/file.txt.moved");
         assert_eq!(worklist.ok.len(), 1);
         assert!(!old_file.exists());
         assert_eq!(std::fs::read_to_string(new_file).unwrap(), "rename me");
