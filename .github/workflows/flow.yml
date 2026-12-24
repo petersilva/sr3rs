@@ -22,7 +22,56 @@ on:
 
 jobs:
 
+  cargo-test:
+    name: Cargo workspace tests / Ubuntu ${{ matrix.ubuntu }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ubuntu: "24.04"
+            arch: amd64
+            runner: ubuntu-24.04
+          - ubuntu: "24.04"
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - ubuntu: "26.04"
+            arch: amd64
+            runner: ubuntu-26.04
+          - ubuntu: "26.04"
+            arch: arm64
+            runner: ubuntu-26.04-arm
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Ensure Rustup is available
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup --version
+
+      - name: Install package build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends devscripts equivs
+          sudo mk-build-deps \
+            --install \
+            --remove \
+            --tool "apt-get -y --no-install-recommends" \
+            debian/control
+
+      - name: Run all workspace tests
+        run: cargo test --workspace
+
   build-deb:
+    needs: cargo-test
     uses: ./.github/workflows/deb.yml
 
   run_sr_insects_tests:
