@@ -36,6 +36,102 @@ So this was developed initially mostly with Google Gemini,
    * Exhausted Free flint 1.1, 
    * switched to DeepSeek V4.1 free... it fixed everything in one shot?
    * Switched to MiMo V2.6-Flash Free ... working great too.
+   * now using GPT-6 Luna. also great.
+
+
+## In Progress
+
+Working on the shim library. There is a basic implementation. Using the shim self-tests in the 
+metpx-sr3c package to confirm functionality, but it's weird:
+
+* The C libraries test runs have errors also, and do not always pass. 
+* The C-library has gone through a lot of use, so it's unclear in some situations whether
+  the C shim is wrong, the python copy logic is wrong, or the test is wrong, but
+* in a some cases here, the test is just wrong, so it's not a simple as "do all the tests pass?"
+  it's more about comparing results, and choosing the preferred behaviour.
+
+so have to delve a bit.
+Maybe tests all passed on redhat 8, because that was the main deployment platform.
+
+After I noticed a pattern of failures for link contents that were equivalent, I asked
+the AI to improve the harness to accept equivalent links. and then tests started
+passing. Made this into a PR for the C as well.
+
+
+### test\_shim\_post.
+
+everything passes clean. no issues.
+
+### test\_shim\_copy\_strip
+
+both sides have the same error:
+
+```
+  RESULT: BAD tree differences in 0 files, and 0 links and these other differences: Symbolic links shim_dirA/2nd_file_to_delete and shim_dirB/2nd_file_to_delete differ, 
+
+```
+but the thing is, the values in those links... are correct. the tree is different because the link in the source tree points within it,
+and the link in the destination tree points within that.
+
+So both fail, but are more correct than the test.
+
+### test\_shim\_copy\_mirror
+
+rust result:
+```
+   RESULT: BAD tree differences in 0 files, and 0 links and these other differences: Symbolic links shim_dirA/2nd_file_to_delete and shim_dirB/2nd_file_to_delete differ, Symbolic links shim_dirA/dirthree/dirtwo/link2four and shim_dirB/dirthree/dirtwo/link2four differ
+
+```
+
+C result:
+```
+
+   RESULT: BAD tree differences in 13 files, and 6 links and these other differences: Symbolic links shim_dirA/2nd_file_to_delete and shim_dirB/2nd_file_to_delete differ, Only in shim_dirB: dirone
+
+
+```
+The problem here is that the C version failed to rename a directory (_mv dirone dirthree_), but the rust version succeeded, so it is doing better. 
+
+### test\_shim\_mirror\_mirror\_sftp
+
+The testing harness under rust moves $HOME under a fake tree, so the ~/.ssh config files necessary for
+authentication can be made to work with ssh-add \<the key used> to prime the agent so that the test
+can run.  
+
+had to force sftp urls to absolute ones.  now passes.
+
+### test\_shim\_copy\_strip\_slash
+
+```
+    RESULT: BAD trees have 0 file differences and these other differences: Symbolic links shim_dirA/2nd_file_to_delete and shim_dirB/2nd_file_to_delete differ, Symbolic links shim_dirA/dirthree/dirtwo/link2four and shim_dirB/dirthree/dirtwo/link2four differ
+
+    posts: {'sha512': 14, 'hlink': 1, 'link': 7, 'rename': 7, 'remove': 3, 'directory': 4}
+    RESULT: summary: good: 36, bad 1, total 35
+```
+
+OK. now got it to the point that it works, but there is still a reported error.
+both C and rust versions convert the links in the source tree into relative links in the destination.
+These are reported, I think incorrectly, as errors in both C and rust runs.
+
+
+### test\_shim\_copy\_strip
+
+```
+
+RESULT: BAD trees have 0 file differences and these other differences: Symbolic links shim_dirA/2nd_file_to_delete and shim_dirB/2nd_file_to_delete differ, Symbolic links shim_dirA/dirthree/dirtwo/link2four and shim_dirB/dirthree/dirtwo/link2four differ
+
+posts: {'sha512': 14, 'hlink': 1, 'link': 7, 'rename': 7, 'remove': 3, 'directory': 4}
+RESULT: summary: good: 36, bad 1, total 35
+
+
+```
+Again, this is actually a pass, because the links are different but still resolve correctly.
+
+### test\_shim\_copy\_baseDir
+
+
+
+
 
 ## ToDo
 
@@ -44,7 +140,7 @@ So this was developed initially mostly with Google Gemini,
    * be able to install without graphic dependencies on some machines.
  * in partitioned\_flow, config/subscribe/amqp\_f30 does not show in the ui.
    * I think it is because directory is all variables. it needs to use the resolved version.
-   * then it went away... keep it in mind if it happens again.
+   * then it went away... keep it in mind if it happens again. ?
  * time interval display format?  sec+usec isn't doing it for me.
  * audits.
    * log rotation?
@@ -55,7 +151,6 @@ So this was developed initially mostly with Google Gemini,
  * processing of link & rename arguments does not feel right. need review and test suite.
      I think it works just well enough to pass the flow tests, but not really correct.
  * tls\_rigour?
- * see if we can add the shim library.
  * find out if rmdir events work.
  * GUI
     * graphical config methog via right-clicks?
@@ -150,6 +245,9 @@ will override the presence of the rust implementation and run sr3
 
 Elements already addressed in the current implementation.
 
+ * split rust into distinct crates for reduce dependencies: sr3rs, ui, post, and shim.
+ * implemented shim library.
+ * switched flow tests to use shim library.
  * github building debian and rpm packages.
  * GUI add show button to see resolved configuration.
  * GUI auto layout with barycenter method for much prettier start point.
