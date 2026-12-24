@@ -417,15 +417,15 @@ pub trait Flow: Send + Sync {
         let source_prefix = match config.base_dir.as_ref() {
             Some(old_base_dir) if !old_base_dir.as_os_str().is_empty() => {
                 let old_base_dir = old_base_dir.to_string_lossy().into_owned();
-                (old_base_dir.len() > 1).then_some((old_base_dir, true))
+                (old_base_dir.len() > 1).then_some((old_base_dir, true, true))
             }
             _ => url::Url::parse(&msg.base_url)
                 .ok()
                 .map(|url| {
                     let is_posix_path = matches!(url.scheme(), "file" | "ftp" | "sftp");
-                    (url.path().to_string(), is_posix_path)
+                    (url.path().to_string(), is_posix_path, false)
                 })
-                .filter(|(path, is_posix_path)| {
+                .filter(|(path, is_posix_path, _)| {
                     if *is_posix_path {
                         !path.trim_matches('/').is_empty()
                     } else {
@@ -434,19 +434,31 @@ pub trait Flow: Send + Sync {
                 }),
         };
         if !dest_dir.is_empty() {
-            if let Some((source_prefix, is_posix_path)) = source_prefix {
+            if let Some((source_prefix, is_posix_path, configured_base_dir)) = source_prefix {
                 for field in ["link", "hlink", "rename", "move"] {
                     if let Some(target) = msg.file_operation.get_mut(field) {
                         let rebased = if is_posix_path {
-                            std::path::Path::new(target)
-                                .strip_prefix(std::path::Path::new(&source_prefix))
-                                .ok()
-                                .map(|suffix| {
-                                    std::path::PathBuf::from(&dest_dir)
-                                        .join(suffix)
-                                        .to_string_lossy()
-                                        .into_owned()
-                                })
+                            let target_path = std::path::Path::new(target);
+                            let source_prefix_path = std::path::Path::new(&source_prefix);
+                            let suffix = target_path.strip_prefix(source_prefix_path).ok().or_else(|| {
+                                // With an explicit baseDir, SFTP messages may
+                                // carry this absolute source path relative to
+                                // the URL root (without its leading slash).
+                                if configured_base_dir && !target_path.is_absolute() {
+                                    let relative_prefix = source_prefix_path
+                                        .strip_prefix(std::path::Path::new("/"))
+                                        .unwrap_or(source_prefix_path);
+                                    target_path.strip_prefix(relative_prefix).ok()
+                                } else {
+                                    None
+                                }
+                            });
+                            suffix.map(|suffix| {
+                                std::path::PathBuf::from(&dest_dir)
+                                    .join(suffix)
+                                    .to_string_lossy()
+                                    .into_owned()
+                            })
                         } else {
                             target
                                 .strip_prefix(&source_prefix)
@@ -2446,6 +2458,59 @@ mod tests {
         assert_eq!(
             msg.file_operation.get("link").map(String::as_str),
             Some("/home/user/destination/target")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_work_renames_base_dir_relative_file_op_source() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let source_root = dir.path().join("shim_dirA");
+        let dest_root = dir.path().join("shim_dirB");
+        std::fs::create_dir_all(&dest_root).unwrap();
+
+        let temporary_link = dest_root.join("temporary_link");
+        std::os::unix::fs::symlink("../libsr3shim.c", &temporary_link).unwrap();
+
+        let relative_source_root = source_root.strip_prefix("/").unwrap();
+        let rel_path = relative_source_root.join("file_to_delete");
+        let relative_rename_source = relative_source_root.join("temporary_link");
+
+        let mut config = Config::default();
+        config.download = true;
+        config.directory = dest_root.clone();
+        config.mirror = true;
+        config.base_dir = Some(source_root);
+        let flow = BaseFlow::new(config).unwrap();
+
+        let mut msg = Message::new("sftp://user@localhost/", &rel_path.to_string_lossy());
+        msg.file_operation
+            .insert("rename".to_string(), relative_rename_source.to_string_lossy().to_string());
+        msg.file_operation.insert("link".to_string(), "../libsr3shim.c".to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), dest_root.to_string_lossy().to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+
+        flow.message_adjust_filter(&mut msg);
+        let expected_rename_source = temporary_link.to_string_lossy().into_owned();
+        assert_eq!(
+            msg.file_operation.get("rename").map(String::as_str),
+            Some(expected_rename_source.as_str())
+        );
+        assert_eq!(msg.file_operation.get("link").map(String::as_str), Some("../libsr3shim.c"));
+
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(msg);
+        flow.work(&mut worklist).await.unwrap();
+
+        let final_link = dest_root.join("file_to_delete");
+        assert_eq!(worklist.ok.len(), 1);
+        assert!(std::fs::symlink_metadata(&temporary_link).is_err());
+        assert_eq!(
+            std::fs::read_link(final_link).unwrap(),
+            std::path::Path::new("../libsr3shim.c")
         );
     }
 
