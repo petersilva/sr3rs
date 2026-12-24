@@ -86,6 +86,41 @@ fn is_deferred_key(key: &str) -> bool {
     DEFERRED_KEYS.contains(&key) || (key.starts_with('_') && !SHARED_DEFERRED_KEYS.contains(&key))
 }
 
+/// Remove redundant leading separators from an SFTP URL path.
+///
+/// A URL assembled from `sftp://host/` plus an absolute path can have `//`
+/// between the authority and the path. Keep the URL otherwise byte-for-byte
+/// intact: repeated separators inside the path may be significant to the
+/// remote endpoint.
+pub(crate) fn normalize_sftp_base_url(base_url: &str) -> String {
+    let Some((scheme, after_scheme)) = base_url.split_once("://") else {
+        return base_url.to_string();
+    };
+    if !scheme.eq_ignore_ascii_case("sftp") {
+        return base_url.to_string();
+    }
+
+    let authority_end = after_scheme
+        .find(|character| matches!(character, '/' | '?' | '#'))
+        .unwrap_or(after_scheme.len());
+    if after_scheme.as_bytes().get(authority_end) != Some(&b'/') {
+        return base_url.to_string();
+    }
+
+    let path_start = scheme.len() + 3 + authority_end;
+    let path_and_suffix = &base_url[path_start..];
+    let path_end = path_and_suffix
+        .find(|character| matches!(character, '?' | '#'))
+        .unwrap_or(path_and_suffix.len());
+    let leading_slashes = path_and_suffix[..path_end].bytes().take_while(|byte| *byte == b'/').count();
+
+    if leading_slashes <= 1 {
+        return base_url.to_string();
+    }
+
+    format!("{}/{}", &base_url[..path_start], &path_and_suffix[leading_slashes..])
+}
+
 impl Message {
     /// Put the `fields` / `delete_on_post` split back after a JSON round trip.
     ///
@@ -175,7 +210,7 @@ impl Message {
             .unwrap_or_else(|_| abs_path.as_path());
 
         let base_url = if let Some(ref pbu) = config.post_base_url {
-            pbu.clone()
+            normalize_sftp_base_url(pbu)
         } else {
             format!("file:{}", abs_base_dir.to_string_lossy())
         };
@@ -380,6 +415,37 @@ mod tests {
         assert_eq!(msg.base_url, "sftp://user@host/");
         assert_eq!(msg.rel_path, "path/to/file.txt");
         assert!(msg.fields.is_empty());
+    }
+
+    #[test]
+    fn test_normalize_sftp_base_url_only_removes_redundant_boundary_slashes() {
+        assert_eq!(
+            normalize_sftp_base_url("sftp://user@host///home/data//peter"),
+            "sftp://user@host/home/data//peter"
+        );
+        assert_eq!(
+            normalize_sftp_base_url("sftp://user@host/home/data//peter"),
+            "sftp://user@host/home/data//peter"
+        );
+        assert_eq!(normalize_sftp_base_url("sftp://user@host"), "sftp://user@host");
+        assert_eq!(
+            normalize_sftp_base_url("https://user@host//home/data"),
+            "https://user@host//home/data"
+        );
+    }
+
+    #[test]
+    fn test_from_file_normalizes_sftp_base_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("file.txt");
+        std::fs::write(&file_path, "content").unwrap();
+
+        let mut config = crate::Config::default();
+        config.post_base_url = Some("sftp://user@host//home/data".to_string());
+
+        let message = Message::from_file(&file_path, &config, dir.path()).unwrap();
+
+        assert_eq!(message.base_url, "sftp://user@host/home/data");
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use crate::block::{BlockManifestEntry, Blocks};
 use crate::config::publisher::Publisher;
 use crate::config::Config;
-use crate::message::Message;
+use crate::message::{normalize_sftp_base_url, Message};
 use crate::moth::publisher::MothPublisher;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -363,7 +363,7 @@ pub fn adjust_post_message(message: &mut Message, publisher: &Publisher) {
 
     // deferred: presence of message.delete_on_post.get("post_url") as an override.
     if let Some(base_url) = &publisher.base_url {
-        message.base_url = base_url.clone();
+        message.base_url = normalize_sftp_base_url(base_url);
     }
 
     // deferred: convert to windows backslashes in path.
@@ -530,7 +530,7 @@ impl<'a> FileMessageBuilder<'a> {
         }
 
         let base_url = if let Some(ref pbu) = self.config.post_base_url {
-            pbu.clone()
+            normalize_sftp_base_url(pbu)
         } else {
             "file:/".to_string()
         };

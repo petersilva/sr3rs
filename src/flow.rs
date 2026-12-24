@@ -396,19 +396,43 @@ pub trait Flow: Send + Sync {
         let source_prefix = match config.base_dir.as_ref() {
             Some(old_base_dir) if !old_base_dir.as_os_str().is_empty() => {
                 let old_base_dir = old_base_dir.to_string_lossy().into_owned();
-                (old_base_dir.len() > 1).then_some(old_base_dir)
+                (old_base_dir.len() > 1).then_some((old_base_dir, true))
             }
             _ => url::Url::parse(&msg.base_url)
                 .ok()
-                .map(|url| url.path().to_string())
-                .filter(|path| path.len() > 1),
+                .map(|url| {
+                    let is_posix_path = matches!(url.scheme(), "file" | "ftp" | "sftp");
+                    (url.path().to_string(), is_posix_path)
+                })
+                .filter(|(path, is_posix_path)| {
+                    if *is_posix_path {
+                        !path.trim_matches('/').is_empty()
+                    } else {
+                        path.len() > 1
+                    }
+                }),
         };
         if !dest_dir.is_empty() {
-            if let Some(source_prefix) = source_prefix {
+            if let Some((source_prefix, is_posix_path)) = source_prefix {
                 for field in ["link", "hlink", "rename", "move"] {
                     if let Some(target) = msg.file_operation.get_mut(field) {
-                        if let Some(suffix) = target.strip_prefix(&source_prefix) {
-                            *target = format!("{dest_dir}{suffix}");
+                        let rebased = if is_posix_path {
+                            std::path::Path::new(target)
+                                .strip_prefix(std::path::Path::new(&source_prefix))
+                                .ok()
+                                .map(|suffix| {
+                                    std::path::PathBuf::from(&dest_dir)
+                                        .join(suffix)
+                                        .to_string_lossy()
+                                        .into_owned()
+                                })
+                        } else {
+                            target
+                                .strip_prefix(&source_prefix)
+                                .map(|suffix| format!("{dest_dir}{suffix}"))
+                        };
+                        if let Some(rebased) = rebased {
+                            *target = rebased;
                         }
                     }
                 }
@@ -2315,6 +2339,38 @@ mod tests {
         assert_eq!(
             msg.file_operation.get("link").map(String::as_str),
             Some("/home/user/shim_dirB/../libsr3shim.c")
+        );
+    }
+
+    #[test]
+    fn test_message_adjust_filter_rebases_sftp_link_with_repeated_leading_slash() {
+        let mut msg = Message::new("sftp://user@host//home/user/shim_dirA", "link");
+        msg.file_operation.insert(
+            "link".to_string(),
+            "/home/user/shim_dirA/dirthree/dirtwo/filefour".to_string(),
+        );
+        msg.file_operation
+            .insert("hlink".to_string(), "/home/user/shim_dirA/../libsr3shim.c".to_string());
+        msg.file_operation
+            .insert("move".to_string(), "/home/user/shim_dirABC/not-in-tree".to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), "/home/user/shim_dirB".to_string());
+
+        let flow = BaseFlow::new(Config::default()).unwrap();
+        flow.message_adjust_filter(&mut msg);
+
+        assert_eq!(
+            msg.file_operation.get("link").map(String::as_str),
+            Some("/home/user/shim_dirB/dirthree/dirtwo/filefour")
+        );
+        assert_eq!(
+            msg.file_operation.get("hlink").map(String::as_str),
+            Some("/home/user/shim_dirB/../libsr3shim.c")
+        );
+        assert_eq!(
+            msg.file_operation.get("move").map(String::as_str),
+            Some("/home/user/shim_dirABC/not-in-tree")
         );
     }
 
