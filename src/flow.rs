@@ -33,6 +33,17 @@ pub struct Worklist {
     pub gathered_from_mq: usize,
 }
 
+fn strip_base_dir_prefix(rel_path: &str, base_dir: &std::path::Path) -> Option<String> {
+    let base_components = base_dir.strip_prefix(std::path::Path::new("/")).unwrap_or(base_dir);
+    if base_components.as_os_str().is_empty() {
+        return None;
+    }
+
+    let rel_path = std::path::Path::new(rel_path.trim_start_matches('/'));
+    let stripped = rel_path.strip_prefix(base_components).ok()?;
+    (!stripped.as_os_str().is_empty()).then(|| stripped.to_string_lossy().into_owned())
+}
+
 impl Worklist {
     pub fn new() -> Self {
         Self::default()
@@ -384,6 +395,16 @@ pub trait Flow: Send + Sync {
                 } else {
                     crate::warn!("Invalid strip value: {}", strip_val);
                 }
+            }
+        }
+
+        // A configured baseDir overrides the path root implied by baseUrl.
+        // Messages posted with a root SFTP baseUrl can carry the full absolute
+        // source path in relPath; strip baseDir before building the mirrored
+        // destination path, using lexical path components only.
+        if let Some(base_dir) = config.base_dir.as_deref() {
+            if let Some(stripped) = strip_base_dir_prefix(&rel_path, base_dir) {
+                rel_path = stripped;
             }
         }
 
@@ -2372,6 +2393,40 @@ mod tests {
             msg.file_operation.get("move").map(String::as_str),
             Some("/home/user/shim_dirABC/not-in-tree")
         );
+    }
+
+    #[test]
+    fn test_message_adjust_filter_strips_configured_base_dir_from_rel_path() {
+        let mut config = Config::default();
+        config.base_dir = Some(PathBuf::from("/home/user/shim_dirA"));
+        let flow = BaseFlow::new(config).unwrap();
+
+        let mut msg = Message::new("sftp://user@host/", "home/user/shim_dirA/dirone/file.txt");
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), "/tmp/shim_dirB".to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+
+        flow.message_adjust_filter(&mut msg);
+
+        assert_eq!(
+            msg.delete_on_post.get("new_dir").map(String::as_str),
+            Some("/tmp/shim_dirB/dirone")
+        );
+        assert_eq!(msg.delete_on_post.get("new_file").map(String::as_str), Some("file.txt"));
+
+        let mut sibling = Message::new("sftp://user@host/", "home/user/shim_dirAB/file.txt");
+        sibling
+            .delete_on_post
+            .insert("_dest_dir".to_string(), "/tmp/shim_dirB".to_string());
+        sibling.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+
+        flow.message_adjust_filter(&mut sibling);
+
+        assert_eq!(
+            sibling.delete_on_post.get("new_dir").map(String::as_str),
+            Some("/tmp/shim_dirB/home/user/shim_dirAB")
+        );
+        assert_eq!(sibling.delete_on_post.get("new_file").map(String::as_str), Some("file.txt"));
     }
 
     #[test]
