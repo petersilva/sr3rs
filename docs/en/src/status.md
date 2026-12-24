@@ -7,6 +7,8 @@ Got to this point by running flow tests:
  * static, no\_mirror, flakey, restart, dynamic, multi\_static, and partitioned now all pass.
  * ubuntu 24.04 and 26.04
  * on mqtt and amqp 0.91
+ * runs all rust built unit tests
+ * runs all shim library unit tests (test\_shim\_* imported from metpx-sr3c)
 
 In December 2026, this is passing more tests than the Python implementation, but
 there is zero real-world use of sr3rs so far.
@@ -39,7 +41,196 @@ So this was developed initially mostly with Google Gemini,
    * now using GPT-6 Luna. also great.
 
 
-## In Progress
+
+
+
+## ToDo
+
+ * time interval display format?  sec+usec isn't doing it for me.
+ * audits.
+   * log rotation?
+ * re-factor. I talked it over with Grok, and I think the sender needs re-factoring.
+   It re-implements subscription client, differently, from the rest of the subscribers.
+   afaict, there is no reason for that, and it contradicts the python design, where sender
+   is a child class from subscribe and uses the consumer/subscriber code untouched.
+ * tls\_rigour?
+ * GUI
+    * graphical config methog via right-clicks?
+    * right-click Menu over background: New flow, New Connection, New Exchange
+ * GUI: manage sr3 (python configuration) also.
+ * (worry) processing of link & rename arguments does not feel right. need review and test suite.
+   I think it works just well enough to pass the flow tests, but not really correct.
+   This was addressed a lot by the shim tests, which now all pass. so not sure this is an issue
+   anymore.
+ * (intermittent?) in partitioned\_flow, config/subscribe/amqp\_f30 does not show in the ui.
+   * I think it is because directory is all variables. it needs to use the resolved version.
+   * then it went away... keep it in mind if it happens again. ?
+
+## Testing Method
+
+The pieces needed:
+
+* for rust, it's just the main branch ( https://github.com/petersilva/sr3rs/tree/main )
+* for flow\_tests, sr\_insects have a pas\_sr3rs branch ( https://github.com/MetPX/sr_insects/tree/pas_sr3rs )
+* for sr3, the sr3\_tolerate\_rust branc needs to be used ( https://github.com/MetPX/sarracenia/compare/development...sr3_tolerate_rust )
+
+
+check out the pas\_sr3rs branch in sr\_insects. If the rust package is installed,
+the scripts will notice it and prefer to use it.  
+
+
+### Changes to sr3 (Python) to run rust flow tests
+
+The existing python implementation had some things that prevent
+running rust flow tests. There are two changes that are really needed,
+the rest of pas\_sr3rs branch is just re-bases from development.
+Which flow tests run?
+
+* Flows that have been adjusted to support sr3rs: static, flakey, restart, dynamic
+* Flows in progress: multi\_static
+* all others are not adjusted yet.
+
+
+#### Config String substitution.
+
+Do not actually need this anymore, as conversion has now been implemented in
+the rust version, and the flow tests modified to use it.  Before,
+when doing flow\_setup.sh and installing configurations, the conversion logic
+would replace 'sr3' with 'sarra' in file paths to find the v2 configs.
+when running under rust, you ended up turning 'sr3rs' into 'sarrars' and
+so looking in ~/.config/sarrars, which failed, so no configurations were
+ever converted.  This is fixed by this patch:
+
+   https://github.com/MetPX/sarracenia/commit/d60b16f9de07f488284d35b78a5cb066f4c922a8
+
+   d60b16f9de07f488284d35b78a5cb066f4c922a8
+
+Which uses the value of the appname the python version sets itself.
+Should not cause any issues. Should have no effect on any environment
+other, especially if no rust is running.
+
+
+#### Adjusting Pclean to Handle Hardlinks
+
+There are pclean plugins in the dynamic\_flow tests where, which exercises
+components to see how they behave with hardlinks, symbolic links, renames,
+and file removals.  pclean\_f90 looks for files to propagate to the end
+of the chain, then creates one of: a hardlink, a symlink, or rename of
+the file. Once those events have propagated to the end, pclean\_f92
+will then unlink those files.
+
+The sr3rs has support for hardlinks which is not present in the python version.
+the pclean routine already created hard links for some files are part of the test
+suite, but the python implementation just treated them as normal files.
+The rust version, in contrast, creates actual hardlink events.  But the ftp and sftp senders
+cannot send them, as there is nothing in the protocol to permit it.
+
+So which directories contain which files changes with sr3rs. Changes
+to the pclean routines are:
+
+   https://github.com/MetPX/sarracenia/commit/1ac2ca6ce58027acc77443cfa2e9603925e957ec
+
+   and:
+
+   https://github.com/MetPX/sarracenia/commit/bf06960785466df96aa0ae999e493be2dd0e14f4
+
+
+### Running Python Implementation with the rust supporting branch.
+
+Sometimes you want to compare how the python version runs vs. a rust one.
+If no rust package is installed, then flow tests  will default to running 
+the python implement (sr3.) You can also explicitly choose the python
+version even if the rust one is installed like so:
+```shell
+
+  export SR_DEV_APPNAME=sr3
+
+```
+will override the presence of the rust implementation and run sr3 
+(python) instead. 
+
+
+# DONE!
+
+Elements already addressed in the current implementation.
+
+ * find out if rmdir events work.
+   * the test\_shim suite identified and fixed issues with rmdir. solid now.
+ * split rust into distinct crates for reduce dependencies: sr3rs, ui, post, and shim.
+   * make the running binaries smaller.
+   * be able to install without graphic dependencies on some machines.
+ * implemented shim library.
+ * switched flow tests to use shim library.
+ * github building debian and rpm packages.
+ * GUI add show button to see resolved configuration.
+ * GUI auto layout with barycenter method for much prettier start point.
+ * GUI group selection.
+ * GUI add exchanges as rhomboids.
+ * GUI add storage cylinders with vectors.
+ * GUI add external brokers as circles. 
+ * GUI add ssh remote configuration management.
+ * regex groups (matching $1,$2 in accept statements) 
+ * mqtt support done, all tests now pass
+ * github actions to run flow tests with both amqp and mqtt.
+ * confirmed that amqp connections broken are recovered.
+ * confirmed disk retry works (basically.)
+ * host state dir... forget what the option is called.
+ * GUI change config root, to work with other trees.
+ * delete fields present in posted messages.
+ * queues declare properly with appropriate uniquifiers.
+ * exchanges declared properly.
+ * remove password from log messages that post urls.
+ * HA failover. vip config setting.
+ * --users declare
+ * only accepts one pattern, rather than a whole bunch of options.
+ * poll works
+ * post/cpost/watch works perfectly now, afaict also posts hardlink events.
+ * watch/f40  baseUrl file:// 
+ * download mirroring tree.
+ * default value of mirror is true in all components except subscribe.
+ * NEW/STOPPED subscriptions.json created
+ * post of a directory posts whole tree.
+ * enable and disable actions.
+ * edit action.
+ * de-duplication in subscriptions.json.
+ * refactor to reproduce moth class with mqtt v5 support
+ * flowcb plugin architecture. but for now, no dynamic ones.
+ * Github Action to publish documentation tree 
+ * per component configs (like https://github.com/MetPX/sarracenia/issues/1196 ) pre-populated with built-in ones.
+   This is better than python, because the user can override them if they so choose.
+
+
+ * sr3rs view starts up a GUI with a canvas. On the canvas there are:
+    * a rectangle for each flow. A flow is defined by a file under ~/.config/sr3rs/<component>/<configuration>.conf and the sr3rs status command shows one flow per line of output. 
+    * there would be green arrows between rectangles where one flow publishing to a broker and exchange that the other is subscribing to.
+    * each rectangle would have its name inside it.
+    * the green arrows would be labelled with the consumer side's binding topics on that exchange.
+    * when you click on a rectangle, a new dialog with the configuration in it should show up.  It could as simple as a graphical vim editing window.  
+
+Dunno:
+
+ * debug... don't have the per-module debugging logic. 
+
+Notes:
+
+now implemented both native Rust plugins and dynamic Python plugin loading in a highly efficient hybrid architecture!
+
+How the Hybrid Architecture Works:
+   1. The user specifies a plugin in a .conf file via flowCallback sarracenia.flowcb.log.Log.
+   2. The Rust BaseFlow parses this config and asks flowcb::get\_plugin() for the implementation.
+   3. get\_plugin first checks if "log" corresponds to any natively built Rust plugin (like log or sample). If it finds one, it returns the blazing-fast Rust
+      implementation natively.
+   4. If the plugin isn't recognized (e.g., flowCallback my\_custom\_plugin), get\_plugin automatically falls back to creating a PyWrapperPlugin.
+   5. The PyWrapperPlugin spins up the embedded Python interpreter (via PyO3), adds ~/.config/sr3/plugins to the sys.path, loads the .py file, and instantiates the
+      Python class just like the original Python Sarracenia!
+   6. When the Rust flow loop reaches an execution phase (like after\_accept), it hands off its Rust Worklist to the PyWrapperPlugin. 
+   7. The wrapper seamlessly serializes the Worklist and Messages into Python dicts, executes the python plugin off the async runtime thread via
+      tokio::task::spawn\_blocking (safely dodging the GIL), and maps the resulting arrays back to standard Rust structs!
+
+This is the ultimate migration strategy—existing users with custom Sarracenia Python plugins won't have to rewrite a single line of code, but the underlying system
+gets all the performance and safety benefits of Rust!
+
+## Shim Tests: All Done now!
 
 All of the test\_shim tests imported from metpx-sr3c now pass. 
 
@@ -136,192 +327,6 @@ works.
 ### test\_shim\_race\_conditions
 
 works.
-
-
-## ToDo
-
- * Consider splitting into two packages: ui vs. command line only.
-   * make the running binaries smaller.
-   * be able to install without graphic dependencies on some machines.
- * in partitioned\_flow, config/subscribe/amqp\_f30 does not show in the ui.
-   * I think it is because directory is all variables. it needs to use the resolved version.
-   * then it went away... keep it in mind if it happens again. ?
- * time interval display format?  sec+usec isn't doing it for me.
- * audits.
-   * log rotation?
- * re-factor. I talked it over with Grok, and I think the sender needs re-factoring.
-   It re-implements subscription client, differently, from the rest of the subscribers.
-   afaict, there is no reason for that, and it contradicts the python design, where sender
-   is a child class from subscribe and uses the consumer/subscriber code untouched.
- * processing of link & rename arguments does not feel right. need review and test suite.
-     I think it works just well enough to pass the flow tests, but not really correct.
- * tls\_rigour?
- * find out if rmdir events work.
- * GUI
-    * graphical config methog via right-clicks?
-    * right-click Menu over background: New flow, New Connection, New Exchange
- * GUI: manage sr3 (python configuration) also.
-
-## Testing Method
-
-The pieces needed:
-
-* for rust, it's just the main branch ( https://github.com/petersilva/sr3rs/tree/main )
-* for flow\_tests, sr\_insects have a pas\_sr3rs branch ( https://github.com/MetPX/sr_insects/tree/pas_sr3rs )
-* for sr3, the sr3\_tolerate\_rust branc needs to be used ( https://github.com/MetPX/sarracenia/compare/development...sr3_tolerate_rust )
-
-
-check out the pas\_sr3rs branch in sr\_insects. If the rust package is installed,
-the scripts will notice it and prefer to use it.  
-
-
-### Changes to sr3 (Python) to run rust flow tests
-
-The existing python implementation had some things that prevent
-running rust flow tests. There are two changes that are really needed,
-the rest of pas\_sr3rs branch is just re-bases from development.
-Which flow tests run?
-
-* Flows that have been adjusted to support sr3rs: static, flakey, restart, dynamic
-* Flows in progress: multi\_static
-* all others are not adjusted yet.
-
-
-#### Config String substitution.
-
-Do not actually need this anymore, as conversion has now been implemented in
-the rust version, and the flow tests modified to use it.  Before,
-when doing flow\_setup.sh and installing configurations, the conversion logic
-would replace 'sr3' with 'sarra' in file paths to find the v2 configs.
-when running under rust, you ended up turning 'sr3rs' into 'sarrars' and
-so looking in ~/.config/sarrars, which failed, so no configurations were
-ever converted.  This is fixed by this patch:
-
-   https://github.com/MetPX/sarracenia/commit/d60b16f9de07f488284d35b78a5cb066f4c922a8
-
-   d60b16f9de07f488284d35b78a5cb066f4c922a8
-
-Which uses the value of the appname the python version sets itself.
-Should not cause any issues. Should have no effect on any environment
-other, especially if no rust is running.
-
-
-#### Adjusting Pclean to Handle Hardlinks
-
-There are pclean plugins in the dynamic\_flow tests where, which exercises
-components to see how they behave with hardlinks, symbolic links, renames,
-and file removals.  pclean\_f90 looks for files to propagate to the end
-of the chain, then creates one of: a hardlink, a symlink, or rename of
-the file. Once those events have propagated to the end, pclean\_f92
-will then unlink those files.
-
-The sr3rs has support for hardlinks which is not present in the python version.
-the pclean routine already created hard links for some files are part of the test
-suite, but the python implementation just treated them as normal files.
-The rust version, in contrast, creates actual hardlink events.  But the ftp and sftp senders
-cannot send them, as there is nothing in the protocol to permit it.
-
-So which directories contain which files changes with sr3rs. Changes
-to the pclean routines are:
-
-   https://github.com/MetPX/sarracenia/commit/1ac2ca6ce58027acc77443cfa2e9603925e957ec
-
-   and:
-
-   https://github.com/MetPX/sarracenia/commit/bf06960785466df96aa0ae999e493be2dd0e14f4
-
-
-### Running Python Implementation with the rust supporting branch.
-
-Sometimes you want to compare how the python version runs vs. a rust one.
-If no rust package is installed, then flow tests  will default to running 
-the python implement (sr3.) You can also explicitly choose the python
-version even if the rust one is installed like so:
-```shell
-
-  export SR_DEV_APPNAME=sr3
-
-```
-will override the presence of the rust implementation and run sr3 
-(python) instead. 
-
-
-# DONE!
-
-Elements already addressed in the current implementation.
-
- * split rust into distinct crates for reduce dependencies: sr3rs, ui, post, and shim.
- * implemented shim library.
- * switched flow tests to use shim library.
- * github building debian and rpm packages.
- * GUI add show button to see resolved configuration.
- * GUI auto layout with barycenter method for much prettier start point.
- * GUI group selection.
- * GUI add exchanges as rhomboids.
- * GUI add storage cylinders with vectors.
- * GUI add external brokers as circles. 
- * GUI add ssh remote configuration management.
- * regex groups (matching $1,$2 in accept statements) 
- * mqtt support done, all tests now pass
- * github actions to run flow tests with both amqp and mqtt.
- * confirmed that amqp connections broken are recovered.
- * confirmed disk retry works (basically.)
- * host state dir... forget what the option is called.
- * GUI change config root, to work with other trees.
- * delete fields present in posted messages.
- * queues declare properly with appropriate uniquifiers.
- * exchanges declared properly.
- * remove password from log messages that post urls.
- * HA failover. vip config setting.
- * --users declare
- * only accepts one pattern, rather than a whole bunch of options.
- * poll works
- * post/cpost/watch works perfectly now, afaict also posts hardlink events.
- * watch/f40  baseUrl file:// 
- * download mirroring tree.
- * default value of mirror is true in all components except subscribe.
- * NEW/STOPPED subscriptions.json created
- * post of a directory posts whole tree.
- * enable and disable actions.
- * edit action.
- * de-duplication in subscriptions.json.
- * refactor to reproduce moth class with mqtt v5 support
- * flowcb plugin architecture. but for now, no dynamic ones.
- * Github Action to publish documentation tree 
- * per component configs (like https://github.com/MetPX/sarracenia/issues/1196 ) pre-populated with built-in ones.
-   This is better than python, because the user can override them if they so choose.
-
-
- * sr3rs view starts up a GUI with a canvas. On the canvas there are:
-    * a rectangle for each flow. A flow is defined by a file under ~/.config/sr3rs/<component>/<configuration>.conf and the sr3rs status command shows one flow per line of output. 
-    * there would be green arrows between rectangles where one flow publishing to a broker and exchange that the other is subscribing to.
-    * each rectangle would have its name inside it.
-    * the green arrows would be labelled with the consumer side's binding topics on that exchange.
-    * when you click on a rectangle, a new dialog with the configuration in it should show up.  It could as simple as a graphical vim editing window.  
-
-Dunno:
-
- * debug... don't have the per-module debugging logic. 
-
-Notes:
-
-now implemented both native Rust plugins and dynamic Python plugin loading in a highly efficient hybrid architecture!
-
-How the Hybrid Architecture Works:
-   1. The user specifies a plugin in a .conf file via flowCallback sarracenia.flowcb.log.Log.
-   2. The Rust BaseFlow parses this config and asks flowcb::get\_plugin() for the implementation.
-   3. get\_plugin first checks if "log" corresponds to any natively built Rust plugin (like log or sample). If it finds one, it returns the blazing-fast Rust
-      implementation natively.
-   4. If the plugin isn't recognized (e.g., flowCallback my\_custom\_plugin), get\_plugin automatically falls back to creating a PyWrapperPlugin.
-   5. The PyWrapperPlugin spins up the embedded Python interpreter (via PyO3), adds ~/.config/sr3/plugins to the sys.path, loads the .py file, and instantiates the
-      Python class just like the original Python Sarracenia!
-   6. When the Rust flow loop reaches an execution phase (like after\_accept), it hands off its Rust Worklist to the PyWrapperPlugin. 
-   7. The wrapper seamlessly serializes the Worklist and Messages into Python dicts, executes the python plugin off the async runtime thread via
-      tokio::task::spawn\_blocking (safely dodging the GIL), and maps the resulting arrays back to standard Rust structs!
-
-This is the ultimate migration strategy—existing users with custom Sarracenia Python plugins won't have to rewrite a single line of code, but the underlying system
-gets all the performance and safety benefits of Rust!
-
 
 
 ## Incompatibilities
