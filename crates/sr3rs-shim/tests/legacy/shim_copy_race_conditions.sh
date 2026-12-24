@@ -36,11 +36,10 @@ cp ../libsr3shim.c file_to_delete
 echo "#test 1 link 050 symlink to a broken place"
 ln -sf broken_do_not_exist symlink_to_non_existent_place
 
-# (re-) creating a symlink that already exists should generate two messages
-# one link with a temporary name and one rename that renames the temporary name to the
-# correct name, and overwrites the already existing symlink in the process
+# Replacing a symlink is coalesced into one final link announcement. A
+# temporary-link rename also carries the rename operation in that message.
 
-echo "#test 1,1 link,rename 050 symlink to a broken place"
+echo "#test 1 link|link+rename 050 coalesced replacement of a broken symlink"
 ln -sf broken_do_not_exist symlink_to_non_existent_place
 
 #echo "#test 1 link 050 symlink to a broken place"

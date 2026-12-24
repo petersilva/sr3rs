@@ -22,6 +22,8 @@ exit_on_bad = (len(sys.argv) >= 3) and sys.argv[2] == 'exit_on_bad'
 test_algo = None
 test_actual_posts={}
 test_post_count = {}
+test_expected_alternatives = None
+test_actual_events = 0
 
 with open(sys.argv[1], 'r') as log:
     l = log.readlines()
@@ -38,8 +40,10 @@ with open(sys.argv[1], 'r') as log:
             count = int(fields.get('count', '0'))
             if kind and count > 0:
                 print(i)
-                test_actual_posts[kind] = test_actual_posts.get(kind, 0) + count
-                post_count[kind] = post_count.get(kind, 0) + count
+                for operation in kind.split('+'):
+                    test_actual_posts[operation] = test_actual_posts.get(operation, 0) + count
+                    post_count[operation] = post_count.get(operation, 0) + count
+                test_actual_events += count
             continue
       
         if (i[0] == '+') and line[1] != 'echo':
@@ -71,39 +75,67 @@ with open(sys.argv[1], 'r') as log:
             tests += 1
             if test_algo:  # finish previous test...
 
-                if len(test_actual_posts) == 0:
-                    if 'comment' in test_post_count:
-                        print ( f"RESULT: comment {test_description}", end=end_result)
-                        tests -= 1
-                    else:
-                        print( f"RESULT: {bad_str}! missing expected {test_post_count} for {test_description}", end=end_result)
-                        bad += 1
-
-                for m in test_actual_posts:
-                    if m in test_post_count and (test_post_count[m] == test_actual_posts[m]):
+                if test_expected_alternatives:
+                    if any(
+                        test_actual_posts == expected and test_actual_events == 1
+                        for expected in test_expected_alternatives
+                    ):
                         print(
-                            f"RESULT: {good_str}! {test_post_count[m]} {m} posts from {test_description}. as expected", end=end_result)
+                            f"RESULT: {good_str}! one coalesced post {test_actual_posts} from {test_description}. as expected",
+                            end=end_result,
+                        )
                         good += 1
                     else:
                         print(
-                            f"RESULT: {bad_str}! {test_actual_posts[m]} {m} posts, expected: {test_post_count} for {test_description}", end=end_result)
+                            f"RESULT: {bad_str}! {test_actual_events} posts {test_actual_posts}, expected one of {test_expected_alternatives} as one post for {test_description}",
+                            end=end_result,
+                        )
                         bad += 1
+                else:
+                    if len(test_actual_posts) == 0:
+                        if 'comment' in test_post_count:
+                            print ( f"RESULT: comment {test_description}", end=end_result)
+                            tests -= 1
+                        else:
+                            print( f"RESULT: {bad_str}! missing expected {test_post_count} for {test_description}", end=end_result)
+                            bad += 1
 
-                if bad and exit_on_bad:
-                    sys.exit(1)
+                    for m in test_actual_posts:
+                        if m in test_post_count and (test_post_count[m] == test_actual_posts[m]):
+                            print(
+                                f"RESULT: {good_str}! {test_post_count[m]} {m} posts from {test_description}. as expected", end=end_result)
+                            good += 1
+                        else:
+                            print(
+                                f"RESULT: {bad_str}! {test_actual_posts[m]} {m} posts, expected: {test_post_count} for {test_description}", end=end_result)
+                            bad += 1
+
+            if bad and exit_on_bad:
+                sys.exit(1)
 
             #print( f"setting: {line} " )
             test_post_count = {}
+            test_expected_alternatives = None
+            test_actual_events = 0
             test_algo = line[2].split(',')
             test_count = line[1].split(',')
-            if len(test_algo) != len(test_count):
+            if len(test_algo) == 1 and '|' in test_algo[0]:
+                if len(test_count) != 1:
+                    print( f"bad test specification {line} mismatch of count and alternatives. ")
+                    continue
+                count = int(test_count[0])
+                test_expected_alternatives = [
+                    {operation: count for operation in alternative.split('+')}
+                    for alternative in test_algo[0].split('|')
+                ]
+            elif len(test_algo) != len(test_count):
                 print( f"bad test specification {line} mismatch of count and method. ")
                 continue
-
-            i=0 
-            while i < len(test_count):
-                test_post_count[test_algo[i]] = int(test_count[i])
-                i+=1
+            else:
+                i=0
+                while i < len(test_count):
+                    test_post_count[test_algo[i]] = int(test_count[i])
+                    i+=1
 
             test_description = ' '.join(line[3:])
             test_actual_count = 0
@@ -135,6 +167,7 @@ with open(sys.argv[1], 'r') as log:
                 post_count[sum_algo] += 1
             else:
                 post_count[sum_algo] = 1
+            test_actual_events += 1
 
 
     print(f"posts: {post_count}")

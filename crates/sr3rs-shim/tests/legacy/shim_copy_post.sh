@@ -41,12 +41,12 @@ mv haha hihi
 
 # the testing framework cannot handle expecting two links of different types for one event.
 #  uncomment if you want to manually test this use case.
-echo "#test 1,1 link,rename symlink -f to existing file... creates two posts: symlink to tmp name, and subsquent rename"
+echo "#test 1 link|link+rename coalesced symlink replacement"
 ln -sf ../libsr3shim.c file_to_delete
 
 #echo "#test 1 rename hardlink to a symlink"
 #ln hihi hoohoo
-echo "#test 1,1 link,rename symlink -f absolute existing file... creates two posts: symlink to tmp name, and subsquent rename"
+echo "#test 1 link absolute symlink target"
 ln -sf `pwd`/../libsr3shim.c `pwd`/2nd_file_to_delete
 
 echo "#test 1 rename 080 moving a file. "
@@ -71,7 +71,7 @@ echo "lovely" >>link_to_dirone/filefive
 echo "#test 1 directory 130 mkdir 2"
 mkdir dirone/dirtwo
 
-echo "#test 1,1 link,rename 135 symlink in a sub-dir"
+echo "#test 1 link 135 symlink in a sub-dir"
 ln -sf `pwd`/link_to_dirone/fileone dirone/link_to_fileone
 
 echo "#test 1 sha512 140 stdout redirection in a subsubdir"

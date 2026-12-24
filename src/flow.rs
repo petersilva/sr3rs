@@ -44,6 +44,35 @@ fn strip_base_dir_prefix(rel_path: &str, base_dir: &std::path::Path) -> Option<S
     (!stripped.as_os_str().is_empty()).then(|| stripped.to_string_lossy().into_owned())
 }
 
+#[cfg(unix)]
+fn replace_with_symlink(target: &str, destination: &std::path::Path) -> std::io::Result<()> {
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+
+    for _ in 0..128 {
+        let nonce = rand::random::<u64>();
+        let temporary = parent.join(format!(".sr3rs-link-{}-{nonce:016x}", std::process::id()));
+        match std::os::unix::fs::symlink(target, &temporary) {
+            Ok(()) => {
+                if let Err(error) = std::fs::rename(&temporary, destination) {
+                    let _ = std::fs::remove_file(&temporary);
+                    return Err(error);
+                }
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not allocate a temporary symlink name",
+    ))
+}
+
 impl Worklist {
     pub fn new() -> Self {
         Self::default()
@@ -886,11 +915,7 @@ pub trait Flow: Send + Sync {
                             ok_count += 1;
                             continue;
                         }
-                        Err(error)
-                            if m.file_operation.contains_key("link")
-                                || m.file_operation.contains_key("hlink")
-                                || m.file_operation.contains_key("directory") =>
-                        {
+                        Err(error) if m.file_operation.contains_key("hlink") || m.file_operation.contains_key("directory") => {
                             crate::warn!(
                                 "WORK: rename source {} unavailable for {}; deferring link/directory rename: {}",
                                 old_file.display(),
@@ -904,6 +929,18 @@ pub trait Flow: Send + Sync {
                             worklist.failed.push(m);
                             failed_count += 1;
                             continue;
+                        }
+                        Err(error) if m.file_operation.contains_key("link") => {
+                            // A coalesced link+rename message may omit the
+                            // temporary symlink announcement. If its local
+                            // rename source is therefore absent, create the
+                            // advertised final link directly below.
+                            crate::info!(
+                                "WORK: coalesced link rename source {} unavailable for {}; creating final link instead: {}",
+                                old_file.display(),
+                                local_file.display(),
+                                error
+                            );
                         }
                         Err(error) => {
                             // A normal file rename can arrive before its old
@@ -930,12 +967,11 @@ pub trait Flow: Send + Sync {
                         let _ = std::fs::create_dir_all(parent);
                     }
 
-                    let _ = std::fs::remove_file(&local_file);
-
                     let is_hlink = m.file_operation.contains_key("hlink");
                     let mut linked = false;
 
                     if is_hlink {
+                        let _ = std::fs::remove_file(&local_file);
                         let target_file = if std::path::Path::new(&target_str).is_absolute() {
                             std::path::PathBuf::from(&target_str)
                         } else if mirror {
@@ -951,7 +987,7 @@ pub trait Flow: Send + Sync {
                         }
                     } else {
                         #[cfg(unix)]
-                        if std::os::unix::fs::symlink(&target_str, &local_file).is_ok() {
+                        if replace_with_symlink(&target_str, &local_file).is_ok() {
                             linked = true;
                         }
                     }
@@ -2543,10 +2579,11 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn test_work_retries_link_rename_when_source_arrives_later() {
+    async fn test_work_coalesced_link_rename_creates_final_link_without_temp_source() {
         use tempfile::tempdir;
 
         let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("final_link"), "old destination").unwrap();
         let mut config = Config::default();
         config.download = true;
         config.directory = dir.path().to_path_buf();
@@ -2561,22 +2598,13 @@ mod tests {
         msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
 
         flow.message_adjust_filter(&mut msg);
-        let mut first_attempt = Worklist::new();
-        first_attempt.incoming.push(msg);
-        flow.work(&mut first_attempt).await.unwrap();
-
-        assert!(first_attempt.ok.is_empty());
-        assert_eq!(first_attempt.failed.len(), 1);
-
-        let temporary_link = dir.path().join("temporary_link");
-        std::os::unix::fs::symlink("target", &temporary_link).unwrap();
-        let mut retry = Worklist::new();
-        retry.incoming.push(first_attempt.failed.pop().unwrap());
-        flow.work(&mut retry).await.unwrap();
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(msg);
+        flow.work(&mut worklist).await.unwrap();
 
         let final_link = dir.path().join("final_link");
-        assert_eq!(retry.ok.len(), 1);
-        assert!(std::fs::symlink_metadata(temporary_link).is_err());
+        assert_eq!(worklist.ok.len(), 1);
+        assert!(std::fs::symlink_metadata(dir.path().join("temporary_link")).is_err());
         assert_eq!(std::fs::read_link(final_link).unwrap(), std::path::Path::new("target"));
     }
 

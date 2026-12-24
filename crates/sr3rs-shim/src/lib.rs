@@ -8,7 +8,8 @@ use std::mem;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const ANNOUNCE: c_int = 0;
@@ -16,6 +17,10 @@ const REMOVE_FILE: c_int = 1;
 const REMOVE_DIRECTORY: c_int = 2;
 const ERROR_CAPACITY: usize = 512;
 const POSTER_ABI_VERSION: u32 = 1;
+// Debounce fast unlink/create and symlink/rename syscall sequences; distinct
+// from shim_post_minterval, which suppresses repeated advertisements over a
+// much longer interval.
+const EVENT_COALESCE_WINDOW: Duration = Duration::from_millis(50);
 
 #[repr(C)]
 struct Sr3Poster {
@@ -86,6 +91,74 @@ struct Remembered {
     last: Instant,
     clean: bool,
     rmflags: c_int,
+}
+
+#[derive(Clone, Debug)]
+struct PendingPathEvent {
+    path: PathBuf,
+    rmflags: c_int,
+    deadline: Instant,
+}
+
+#[derive(Default)]
+struct PendingEvents {
+    events: Vec<PendingPathEvent>,
+    shutdown: bool,
+}
+
+impl PendingEvents {
+    fn schedule(&mut self, path: PathBuf, rmflags: c_int, deadline: Instant) {
+        self.events.retain(|event| event.path != path);
+        self.events.push(PendingPathEvent { path, rmflags, deadline });
+    }
+
+    fn cancel_path(&mut self, path: &Path) -> bool {
+        let before = self.events.len();
+        self.events.retain(|event| event.path != path);
+        self.events.len() != before
+    }
+
+    fn take_link_for_rename(&mut self, path: &Path) -> bool {
+        let Some(index) = self
+            .events
+            .iter()
+            .position(|event| event.path == path && event.rmflags == ANNOUNCE)
+        else {
+            return false;
+        };
+        self.events.remove(index);
+        true
+    }
+
+    fn take_expired(&mut self, now: Instant) -> Vec<PendingPathEvent> {
+        let mut expired = Vec::new();
+        let mut pending = Vec::with_capacity(self.events.len());
+        for event in self.events.drain(..) {
+            if event.deadline <= now {
+                expired.push(event);
+            } else {
+                pending.push(event);
+            }
+        }
+        self.events = pending;
+        expired
+    }
+}
+
+struct EventCoalescer {
+    pending: Mutex<PendingEvents>,
+    changed: Condvar,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+static EVENT_COALESCER: OnceLock<EventCoalescer> = OnceLock::new();
+
+fn event_coalescer() -> &'static EventCoalescer {
+    EVENT_COALESCER.get_or_init(|| EventCoalescer {
+        pending: Mutex::new(PendingEvents::default()),
+        changed: Condvar::new(),
+        worker: Mutex::new(None),
+    })
 }
 
 #[derive(Default)]
@@ -379,6 +452,129 @@ fn is_remembered_or_parent(path: &Path, rmflags: c_int) -> bool {
     false
 }
 
+fn ensure_event_coalescer_worker() -> bool {
+    let coalescer = event_coalescer();
+    let mut worker = coalescer.worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if worker.is_some() {
+        return true;
+    }
+    if coalescer
+        .pending
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .shutdown
+    {
+        return false;
+    }
+
+    match thread::Builder::new().name("sr3rs-shim-events".to_string()).spawn(|| {
+        let _bypass = BypassGuard::enter();
+        event_coalescer_worker();
+    }) {
+        Ok(handle) => {
+            *worker = Some(handle);
+            true
+        }
+        Err(error) => {
+            eprintln!("sr3rs-shim: cannot start event coalescer: {error}");
+            false
+        }
+    }
+}
+
+fn queue_path_event(path: PathBuf, rmflags: c_int) -> bool {
+    if !ensure_event_coalescer_worker() {
+        return false;
+    }
+    let coalescer = event_coalescer();
+    let mut pending = coalescer.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pending.shutdown {
+        return false;
+    }
+    pending.schedule(path, rmflags, Instant::now() + EVENT_COALESCE_WINDOW);
+    coalescer.changed.notify_one();
+    true
+}
+
+fn pending_link_for_rename(path: &Path) -> bool {
+    let coalescer = event_coalescer();
+    let mut pending = coalescer.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let matched = pending.take_link_for_rename(path);
+    if matched {
+        coalescer.changed.notify_one();
+    }
+    matched
+}
+
+fn cancel_pending_path(path: &Path) {
+    let coalescer = event_coalescer();
+    let mut pending = coalescer.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pending.cancel_path(path) {
+        coalescer.changed.notify_one();
+    }
+}
+
+fn event_coalescer_worker() {
+    let coalescer = event_coalescer();
+    loop {
+        let (events, should_exit) = {
+            let mut pending = coalescer.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            loop {
+                if pending.shutdown {
+                    break (std::mem::take(&mut pending.events), true);
+                }
+
+                let now = Instant::now();
+                let expired = pending.take_expired(now);
+                if !expired.is_empty() {
+                    break (expired, false);
+                }
+
+                let timeout = pending
+                    .events
+                    .iter()
+                    .map(|event| event.deadline.saturating_duration_since(now))
+                    .min();
+                if let Some(timeout) = timeout {
+                    let result = coalescer.changed.wait_timeout(pending, timeout);
+                    pending = result.unwrap_or_else(std::sync::PoisonError::into_inner).0;
+                } else {
+                    pending = coalescer
+                        .changed
+                        .wait(pending)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            }
+        };
+
+        for event in events {
+            post_path_impl(&event.path, event.rmflags, false);
+        }
+        if should_exit {
+            return;
+        }
+    }
+}
+
+fn stop_event_coalescer() {
+    let coalescer = event_coalescer();
+    {
+        let mut pending = coalescer.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.shutdown = true;
+        coalescer.changed.notify_all();
+    }
+    let worker = coalescer
+        .worker
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(worker) = worker {
+        if worker.join().is_err() {
+            eprintln!("sr3rs-shim: event coalescer worker panicked");
+        }
+    }
+}
+
 fn post_path_impl(path: &Path, rmflags: c_int, force: bool) {
     if is_internal_path(path) || (!force && is_remembered_or_parent(path, rmflags)) {
         return;
@@ -455,25 +651,53 @@ fn shim_debug(message: &str) {
 }
 
 fn post_path(path: &Path, rmflags: c_int) {
-    post_path_impl(&absolute_path(path), rmflags, false);
+    let path = absolute_path(path);
+    if is_internal_path(&path) {
+        return;
+    }
+
+    initialize();
+    {
+        let state = lock_state();
+        if state.disabled || state.poster == 0 {
+            return;
+        }
+    }
+
+    let is_symlink_announcement = if rmflags == ANNOUNCE {
+        let _bypass = BypassGuard::enter();
+        std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    } else {
+        false
+    };
+
+    if rmflags == REMOVE_FILE || is_symlink_announcement {
+        if queue_path_event(path.clone(), rmflags) {
+            return;
+        }
+    } else {
+        cancel_pending_path(&path);
+    }
+
+    post_path_impl(&path, rmflags, false);
 }
 
 fn post_path_force(path: &Path, rmflags: c_int) {
     post_path_impl(&absolute_path(path), rmflags, true);
 }
 
-fn post_rename(old_path: &Path, new_path: &Path, is_link: bool) {
+fn post_rename(old_path: &Path, new_path: &Path, is_link: bool, coalesced_link: bool) -> bool {
     initialize();
     let _bypass = BypassGuard::enter();
     let Some(api) = poster_api() else {
-        return;
+        return false;
     };
     let state = lock_state();
     if state.disabled || state.poster == 0 {
-        return;
+        return false;
     }
     let (Some(old_c), Some(new_c)) = (path_cstring(old_path), path_cstring(new_path)) else {
-        return;
+        return false;
     };
     let mut error = [0 as c_char; ERROR_CAPACITY];
     let mut published = 0_usize;
@@ -492,8 +716,18 @@ fn post_rename(old_path: &Path, new_path: &Path, is_link: bool) {
     };
     if result != 0 {
         eprintln!("sr3rs-shim: rename/link posting failed: {}", error_string(&error));
+        false
     } else if published > 0 {
-        debug_post_event(if is_link { "hlink" } else { "rename" }, published);
+        if is_link {
+            debug_post_event("hlink", published);
+        } else if coalesced_link {
+            debug_post_event("link+rename", published);
+        } else {
+            debug_post_event("rename", published);
+        }
+        true
+    } else {
+        false
     }
 }
 
@@ -710,6 +944,7 @@ pub unsafe extern "C" fn remove(path: *const c_char) -> c_int {
         return unsafe { real_remove()(path) };
     }
     setup_exit();
+    initialize();
     let _bypass = BypassGuard::enter();
     let is_dir = c_path(path)
         .and_then(|path| std::fs::symlink_metadata(path).ok())
@@ -737,6 +972,7 @@ pub unsafe extern "C" fn symlink(target: *const c_char, linkpath: *const c_char)
         return unsafe { real_symlink()(target, linkpath) };
     }
     setup_exit();
+    initialize();
     // SAFETY: forwards the caller's arguments unchanged to libc.
     let status = unsafe { real_symlink()(target, linkpath) };
     let saved_errno = errno_value();
@@ -756,6 +992,7 @@ pub unsafe extern "C" fn symlinkat(target: *const c_char, dirfd: c_int, linkpath
         return unsafe { real_symlinkat()(target, dirfd, linkpath) };
     }
     setup_exit();
+    initialize();
     // SAFETY: forwards the caller's arguments unchanged to libc.
     let status = unsafe { real_symlinkat()(target, dirfd, linkpath) };
     let saved_errno = errno_value();
@@ -780,6 +1017,7 @@ pub unsafe extern "C" fn unlink(path: *const c_char) -> c_int {
         return unsafe { real_unlink()(path) };
     }
     setup_exit();
+    initialize();
     // SAFETY: forwards the caller's arguments unchanged to libc.
     let status = unsafe { real_unlink()(path) };
     let saved_errno = errno_value();
@@ -799,10 +1037,11 @@ pub unsafe extern "C" fn unlinkat(dirfd: c_int, path: *const c_char, flags: c_in
         return unsafe { real_unlinkat()(dirfd, path, flags) };
     }
     setup_exit();
+    initialize();
     let _bypass = BypassGuard::enter();
     let is_dir = path_at(dirfd, path)
-        .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|metadata| metadata.is_dir());
+        .and_then(|path| std::fs::symlink_metadata(path).ok())
+        .is_some_and(|metadata| metadata.file_type().is_dir());
     // SAFETY: forwards the caller's arguments unchanged to libc.
     let status = unsafe { real_unlinkat()(dirfd, path, flags) };
     let saved_errno = errno_value();
@@ -843,7 +1082,13 @@ fn do_renameat(
     if status == 0 {
         initialize();
         if let (Some(old_abs), Some(new_abs)) = (path_at(olddirfd, oldpath), path_at(newdirfd, newpath)) {
-            post_rename(&old_abs, &new_abs, is_link);
+            let coalesced_link = !is_link && pending_link_for_rename(&old_abs);
+            let posted = post_rename(&old_abs, &new_abs, is_link, coalesced_link);
+            if coalesced_link && !posted {
+                // If the combined rename advertisement could not be published,
+                // retain the final symlink state rather than losing the event.
+                post_path(&new_abs, ANNOUNCE);
+            }
         }
     }
     set_errno(saved_errno);
@@ -1280,6 +1525,8 @@ fn exit_cleanup() {
         }
     }
 
+    stop_event_coalescer();
+
     let remembered = {
         let mut state = lock_state();
         mem::take(&mut state.remembered)
@@ -1675,6 +1922,56 @@ syscall_entry!(sr3rs_shim_syscall_unlinkat(dirfd: c_int, path: *const c_char, fl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_remove_followed_by_link_keeps_only_final_link_event() {
+        let now = Instant::now();
+        let path = PathBuf::from("/tmp/destination");
+        let mut pending = PendingEvents::default();
+
+        pending.schedule(path.clone(), REMOVE_FILE, now + EVENT_COALESCE_WINDOW);
+        pending.schedule(path.clone(), ANNOUNCE, now + EVENT_COALESCE_WINDOW);
+
+        assert_eq!(pending.events.len(), 1);
+        assert_eq!(pending.events[0].path, path);
+        assert_eq!(pending.events[0].rmflags, ANNOUNCE);
+    }
+
+    #[test]
+    fn pending_event_is_canceled_when_path_is_recreated_as_a_regular_file() {
+        let now = Instant::now();
+        let path = PathBuf::from("/tmp/destination");
+        let mut pending = PendingEvents::default();
+        pending.schedule(path.clone(), REMOVE_FILE, now + EVENT_COALESCE_WINDOW);
+
+        assert!(pending.cancel_path(&path));
+        assert!(pending.events.is_empty());
+    }
+
+    #[test]
+    fn pending_link_is_consumed_only_by_rename_from_its_temp_path() {
+        let now = Instant::now();
+        let temp_link = PathBuf::from("/tmp/temp-link");
+        let mut pending = PendingEvents::default();
+        pending.schedule(temp_link.clone(), ANNOUNCE, now + EVENT_COALESCE_WINDOW);
+
+        assert!(!pending.take_link_for_rename(Path::new("/tmp/other")));
+        assert!(pending.take_link_for_rename(&temp_link));
+        assert!(pending.events.is_empty());
+    }
+
+    #[test]
+    fn pending_events_expire_and_flush_as_single_operations() {
+        let now = Instant::now();
+        let mut pending = PendingEvents::default();
+        pending.schedule(PathBuf::from("/tmp/old"), REMOVE_FILE, now);
+        pending.schedule(PathBuf::from("/tmp/new-link"), ANNOUNCE, now + Duration::from_secs(1));
+
+        let expired = pending.take_expired(now);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].rmflags, REMOVE_FILE);
+        assert_eq!(pending.events.len(), 1);
+    }
 
     #[test]
     fn poster_config_requires_a_basename_and_stays_under_sr3rs_config() {
