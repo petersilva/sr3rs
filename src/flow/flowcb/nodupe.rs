@@ -7,6 +7,7 @@ pub mod disk;
 pub mod modifiers;
 
 use crate::message::Message;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 
 #[derive(serde::Deserialize)]
 struct BlockPath {
@@ -51,12 +52,27 @@ pub fn derive_key(msg: &Message) -> String {
 
     // 2nd priority: derive from file_operation if link/slink/hlink or non-remove directory
     if !msg.file_operation.is_empty() {
-        if let Some(link_target) = msg
+        let link_operation = msg
             .file_operation
             .get("link")
-            .or_else(|| msg.file_operation.get("slink"))
-            .or_else(|| msg.file_operation.get("hlink"))
-        {
+            .map(|target| ("link", target))
+            .or_else(|| msg.file_operation.get("slink").map(|target| ("link", target)))
+            .or_else(|| msg.file_operation.get("hlink").map(|target| ("hlink", target)));
+        if let Some((link_kind, link_target)) = link_operation {
+            if let Some((rename_kind, rename_source)) = msg
+                .file_operation
+                .get("rename")
+                .map(|source| ("rename", source))
+                .or_else(|| msg.file_operation.get("move").map(|source| ("move", source)))
+            {
+                // A link+rename replaces an existing link, so it is a distinct
+                // operation from announcing the same link at the destination.
+                // Encode both operands to keep the cache key unambiguous and
+                // safe for its whitespace-delimited on-disk format.
+                let link_target = utf8_percent_encode(link_target, NON_ALPHANUMERIC);
+                let rename_source = utf8_percent_encode(rename_source, NON_ALPHANUMERIC);
+                return format!("{}+{},{},{}", link_kind, rename_kind, link_target, rename_source);
+            }
             return format!("link,{}", link_target);
         } else if msg.file_operation.get("directory").is_some() {
             if !msg.file_operation.contains_key("remove") && !msg.file_operation.contains_key("delete") {
@@ -162,6 +178,20 @@ mod tests {
             .file_operation
             .insert("hlink".to_string(), "SomeHlinkTarget".to_string());
         assert_eq!(derive_key(&msg_hlink), "link,SomeHlinkTarget");
+
+        let mut link_rename = make_message();
+        link_rename.rel_path = "symlink_to_non_existent_place".to_string();
+        link_rename
+            .file_operation
+            .insert("link".to_string(), "broken_do_not_exist".to_string());
+        let plain_link = link_rename.clone();
+        link_rename
+            .file_operation
+            .insert("rename".to_string(), "temporary_symlink".to_string());
+        assert_eq!(derive_relpath(&plain_link), derive_relpath(&link_rename));
+        assert_ne!(derive_key(&plain_link), derive_key(&link_rename));
+        let retry = link_rename.clone();
+        assert_eq!(derive_key(&link_rename), derive_key(&retry));
 
         // fileOp link with identity set: file_operation priority MUST win
         msg2.identity.insert("method".to_string(), "sha512".to_string());
