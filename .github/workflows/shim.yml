@@ -20,8 +20,8 @@ permissions:
   contents: read
 
 jobs:
-  legacy-shim:
-    name: Legacy shim suite / Ubuntu ${{ inputs.ubuntu }} (${{ inputs.arch }})
+  shim:
+    name: Shim library legacy test suite / Ubuntu ${{ inputs.ubuntu }} (${{ inputs.arch }})
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
 
@@ -83,14 +83,14 @@ jobs:
             echo "SSH_AGENT_PID=$SSH_AGENT_PID"
           } >> "$GITHUB_ENV"
 
-      - name: Run legacy shim suite
+      - name: Run shim library suite
         run: make -C crates/sr3rs-shim/tests/legacy test_shim USE_INSTALLED_LIBS=1 BUILD_SR3RS_CLI=0
 
       - name: Save shim test logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: legacy-shim-logs-ubuntu-${{ inputs.ubuntu }}-${{ inputs.arch }}-${{ github.run_id }}
+          name: shim-logs-ubuntu-${{ inputs.ubuntu }}-${{ inputs.arch }}-${{ github.run_id }}
           path: crates/sr3rs-shim/tests/legacy/*.rust.log
           if-no-files-found: warn
           retention-days: 7
