@@ -1,4 +1,4 @@
-name: Legacy shim tests
+name: Shim Library Coverage Tests
 
 on:
   workflow_call:

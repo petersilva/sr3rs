@@ -243,7 +243,7 @@ jobs:
           path: ~/cache_sr3rs.tar.gz
 
   run_legacy_shim_tests:
-    name: Legacy shim tests on Ubuntu ${{ matrix.ubuntu }} (${{ matrix.arch }})
+    name: Shim Library tests on Ubuntu ${{ matrix.ubuntu }} (${{ matrix.arch }})
     needs: build-deb
     strategy:
       fail-fast: false
@@ -261,7 +261,7 @@ jobs:
           - ubuntu: "26.04"
             arch: arm64
             runner: ubuntu-26.04-arm
-    uses: ./.github/workflows/shim-legacy.yml
+    uses: ./.github/workflows/shim.yml
     with:
       ubuntu: ${{ matrix.ubuntu }}
       arch: ${{ matrix.arch }}
