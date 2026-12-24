@@ -3,7 +3,7 @@ name: Wholistic Test Flow CI Tests
 
 on:
   pull_request:
-    types: [opened, edited, reopened]
+    types: [opened, edited, reopened, synchronize]
   push:
     branches:
       - main
@@ -192,3 +192,28 @@ jobs:
         with:
           name: sr3rs_${{ matrix.which_test }}_${{ matrix.osver }}_state_${{ github.sha }}
           path: ~/cache_sr3rs.tar.gz
+
+  run_legacy_shim_tests:
+    name: Legacy shim tests on Ubuntu ${{ matrix.ubuntu }} (${{ matrix.arch }})
+    needs: build-deb
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ubuntu: "24.04"
+            arch: amd64
+            runner: ubuntu-24.04
+          - ubuntu: "24.04"
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - ubuntu: "26.04"
+            arch: amd64
+            runner: ubuntu-26.04
+          - ubuntu: "26.04"
+            arch: arm64
+            runner: ubuntu-26.04-arm
+    uses: ./.github/workflows/shim-legacy.yml
+    with:
+      ubuntu: ${{ matrix.ubuntu }}
+      arch: ${{ matrix.arch }}
+      runner: ${{ matrix.runner }}

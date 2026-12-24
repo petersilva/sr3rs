@@ -1,0 +1,96 @@
+name: Legacy shim tests
+
+on:
+  workflow_call:
+    inputs:
+      ubuntu:
+        description: Ubuntu version of the sr3rs package artifact
+        required: true
+        type: string
+      arch:
+        description: Architecture of the sr3rs package artifact
+        required: true
+        type: string
+      runner:
+        description: GitHub Actions runner label
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  legacy-shim:
+    name: Legacy shim suite / Ubuntu ${{ inputs.ubuntu }} (${{ inputs.arch }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Ensure Rustup is available
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup --version
+
+      - name: Download sr3rs package for this runner
+        uses: actions/download-artifact@v7
+        with:
+          name: metpx-sr3rs-ubuntu-${{ inputs.ubuntu }}-${{ inputs.arch }}
+          path: ${{ runner.temp }}/sr3rs-deb
+
+      - name: Install sr3rs package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "${RUNNER_TEMP}/sr3rs-deb/"*.deb
+
+      - name: Install Rust build dependencies
+        run: |
+          sudo apt-get install -y --no-install-recommends devscripts equivs
+          sudo mk-build-deps \
+            --install \
+            --remove \
+            --tool "apt-get -y --no-install-recommends" \
+            debian/control
+
+      - name: Set up local broker and SFTP services
+        run: |
+          travis/flow_autoconfig.sh
+          travis/ssh_localhost.sh
+
+      - name: Enable localhost SFTP authentication in the isolated test homes
+        run: |
+          if [[ -f "$HOME/.ssh/id_flow" ]]; then
+            key_file="$HOME/.ssh/id_flow"
+          elif [[ -f "$HOME/.ssh/id_rsa" ]]; then
+            key_file="$HOME/.ssh/id_rsa"
+          else
+            echo "ssh_localhost.sh did not leave a usable private key" >&2
+            exit 1
+          fi
+
+          eval "$(ssh-agent -s)" >/dev/null
+          ssh-add "$key_file"
+          {
+            echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK"
+            echo "SSH_AGENT_PID=$SSH_AGENT_PID"
+          } >> "$GITHUB_ENV"
+
+      - name: Run legacy shim suite
+        run: make -C crates/sr3rs-shim/tests/legacy test_shim USE_INSTALLED_LIBS=1 BUILD_SR3RS_CLI=0
+
+      - name: Save shim test logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: legacy-shim-logs-ubuntu-${{ inputs.ubuntu }}-${{ inputs.arch }}-${{ github.run_id }}
+          path: crates/sr3rs-shim/tests/legacy/*.rust.log
+          if-no-files-found: warn
+          retention-days: 7

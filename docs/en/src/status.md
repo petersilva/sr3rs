@@ -41,8 +41,9 @@ So this was developed initially mostly with Google Gemini,
 
 ## In Progress
 
-Working on the shim library. There is a basic implementation. Using the shim self-tests in the 
-metpx-sr3c package to confirm functionality, but it's weird:
+All of the test\_shim tests imported from metpx-sr3c now pass. 
+
+A lot of issues were found and sorted out by going through the tests.
 
 * The C libraries test runs have errors also, and do not always pass. 
 * The C-library has gone through a lot of use, so it's unclear in some situations whether
@@ -50,12 +51,13 @@ metpx-sr3c package to confirm functionality, but it's weird:
 * in a some cases here, the test is just wrong, so it's not a simple as "do all the tests pass?"
   it's more about comparing results, and choosing the preferred behaviour.
 
-so have to delve a bit.
+so had to delve a bit.
 Maybe tests all passed on redhat 8, because that was the main deployment platform.
 
 After I noticed a pattern of failures for link contents that were equivalent, I asked
 the AI to improve the harness to accept equivalent links. and then tests started
 passing. Made this into a PR for the C as well.
+
 
 
 ### test\_shim\_post.
@@ -73,7 +75,7 @@ both sides have the same error:
 but the thing is, the values in those links... are correct. the tree is different because the link in the source tree points within it,
 and the link in the destination tree points within that.
 
-So both fail, but are more correct than the test.
+So both used to fail, but are more correct than the test.
 
 ### test\_shim\_copy\_mirror
 
@@ -129,8 +131,11 @@ Again, this is actually a pass, because the links are different but still resolv
 
 ### test\_shim\_copy\_baseDir
 
+works.
 
+### test\_shim\_race\_conditions
 
+works.
 
 
 ## ToDo
