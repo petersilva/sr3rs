@@ -874,35 +874,49 @@ pub trait Flow: Send + Sync {
                         let _ = std::fs::create_dir_all(parent);
                     }
 
-                    // `exists()` follows symlinks, so it reports false for a
-                    // dangling symlink. Rename the link itself when present.
-                    if std::fs::symlink_metadata(&old_file).is_ok() {
-                        let _ = std::fs::rename(&old_file, &local_file);
-                        crate::info!("WORK: renamed {} to {}", old_file.display(), local_file.display());
-                    } else if m.file_operation.contains_key("link") || m.file_operation.contains_key("hlink") {
-                        crate::warn!(
-                            "WORK: rename source {} not found locally for {}; deferring link rename",
-                            old_file.display(),
-                            local_file.display()
-                        );
-                        for cb_mutex in self.callbacks() {
-                            let cb = cb_mutex.lock().await;
-                            let _ = cb.on_work_failed(&m).await;
+                    // `exists()` follows symlinks, so use symlink_metadata to
+                    // recognize dangling symlink sources too.
+                    let rename_result =
+                        std::fs::symlink_metadata(&old_file).and_then(|_| std::fs::rename(&old_file, &local_file));
+                    match rename_result {
+                        Ok(()) => {
+                            crate::info!("WORK: renamed {} to {}", old_file.display(), local_file.display());
+                            m.set_report(201, "renamed".to_string());
+                            worklist.ok.push(m);
+                            ok_count += 1;
+                            continue;
                         }
-                        worklist.failed.push(m);
-                        failed_count += 1;
-                        continue;
-                    } else {
-                        crate::info!(
-                            "WORK: rename source {} not found locally for {}, accepting",
-                            old_file.display(),
-                            local_file.display()
-                        );
+                        Err(error)
+                            if m.file_operation.contains_key("link")
+                                || m.file_operation.contains_key("hlink")
+                                || m.file_operation.contains_key("directory") =>
+                        {
+                            crate::warn!(
+                                "WORK: rename source {} unavailable for {}; deferring link/directory rename: {}",
+                                old_file.display(),
+                                local_file.display(),
+                                error
+                            );
+                            for cb_mutex in self.callbacks() {
+                                let cb = cb_mutex.lock().await;
+                                let _ = cb.on_work_failed(&m).await;
+                            }
+                            worklist.failed.push(m);
+                            failed_count += 1;
+                            continue;
+                        }
+                        Err(error) => {
+                            // A normal file rename can arrive before its old
+                            // copy was transferred. Fetch the advertised new
+                            // path rather than accepting a missing local rename.
+                            crate::info!(
+                                "WORK: rename source {} unavailable for {}; downloading new path instead: {}",
+                                old_file.display(),
+                                local_file.display(),
+                                error
+                            );
+                        }
                     }
-                    m.set_report(201, "renamed".to_string());
-                    worklist.ok.push(m);
-                    ok_count += 1;
-                    continue;
                 }
 
                 // Handle link / hlink / symlink file operations
@@ -2564,6 +2578,40 @@ mod tests {
         assert_eq!(retry.ok.len(), 1);
         assert!(std::fs::symlink_metadata(temporary_link).is_err());
         assert_eq!(std::fs::read_link(final_link).unwrap(), std::path::Path::new("target"));
+    }
+
+    #[tokio::test]
+    async fn test_work_downloads_regular_rename_when_old_copy_is_missing() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let source_root = dir.path().join("source");
+        let dest_root = dir.path().join("destination");
+        std::fs::create_dir_all(source_root.join("dirthree")).unwrap();
+        std::fs::create_dir_all(&dest_root).unwrap();
+        std::fs::write(source_root.join("dirthree/test_file"), "renamed content").unwrap();
+
+        let mut config = Config::default();
+        config.download = true;
+        config.directory = dest_root.clone();
+        config.mirror = true;
+        let flow = BaseFlow::new(config).unwrap();
+
+        let base_url = format!("file:{}/", source_root.display());
+        let mut msg = Message::new(&base_url, "dirthree/test_file");
+        msg.file_operation.insert("rename".to_string(), "test_file".to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), dest_root.to_string_lossy().to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+
+        flow.message_adjust_filter(&mut msg);
+        let mut worklist = Worklist::new();
+        worklist.incoming.push(msg);
+        flow.work(&mut worklist).await.unwrap();
+
+        let renamed_file = dest_root.join("dirthree/test_file");
+        assert_eq!(worklist.ok.len(), 1);
+        assert_eq!(std::fs::read_to_string(renamed_file).unwrap(), "renamed content");
     }
 
     #[tokio::test]
