@@ -879,6 +879,19 @@ pub trait Flow: Send + Sync {
                     if std::fs::symlink_metadata(&old_file).is_ok() {
                         let _ = std::fs::rename(&old_file, &local_file);
                         crate::info!("WORK: renamed {} to {}", old_file.display(), local_file.display());
+                    } else if m.file_operation.contains_key("link") || m.file_operation.contains_key("hlink") {
+                        crate::warn!(
+                            "WORK: rename source {} not found locally for {}; deferring link rename",
+                            old_file.display(),
+                            local_file.display()
+                        );
+                        for cb_mutex in self.callbacks() {
+                            let cb = cb_mutex.lock().await;
+                            let _ = cb.on_work_failed(&m).await;
+                        }
+                        worklist.failed.push(m);
+                        failed_count += 1;
+                        continue;
                     } else {
                         crate::info!(
                             "WORK: rename source {} not found locally for {}, accepting",
@@ -2512,6 +2525,45 @@ mod tests {
             std::fs::read_link(final_link).unwrap(),
             std::path::Path::new("../libsr3shim.c")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_work_retries_link_rename_when_source_arrives_later() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let mut config = Config::default();
+        config.download = true;
+        config.directory = dir.path().to_path_buf();
+        config.mirror = true;
+        let flow = BaseFlow::new(config).unwrap();
+
+        let mut msg = Message::new("file:/", "final_link");
+        msg.file_operation.insert("link".to_string(), "target".to_string());
+        msg.file_operation.insert("rename".to_string(), "temporary_link".to_string());
+        msg.delete_on_post
+            .insert("_dest_dir".to_string(), dir.path().to_string_lossy().to_string());
+        msg.delete_on_post.insert("_mirror".to_string(), "true".to_string());
+
+        flow.message_adjust_filter(&mut msg);
+        let mut first_attempt = Worklist::new();
+        first_attempt.incoming.push(msg);
+        flow.work(&mut first_attempt).await.unwrap();
+
+        assert!(first_attempt.ok.is_empty());
+        assert_eq!(first_attempt.failed.len(), 1);
+
+        let temporary_link = dir.path().join("temporary_link");
+        std::os::unix::fs::symlink("target", &temporary_link).unwrap();
+        let mut retry = Worklist::new();
+        retry.incoming.push(first_attempt.failed.pop().unwrap());
+        flow.work(&mut retry).await.unwrap();
+
+        let final_link = dir.path().join("final_link");
+        assert_eq!(retry.ok.len(), 1);
+        assert!(std::fs::symlink_metadata(temporary_link).is_err());
+        assert_eq!(std::fs::read_link(final_link).unwrap(), std::path::Path::new("target"));
     }
 
     #[tokio::test]

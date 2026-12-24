@@ -19,6 +19,65 @@ use std::sync::Mutex;
 /// windows.  Mirrors Python's `os.pathsep`.
 const PATH_LIST_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
 
+const MOCK_CONFIG_PY: &str = r#"
+import logging
+
+class RustLogHandler(logging.Handler):
+    def __init__(self, rust_log_fn):
+        super().__init__()
+        self.rust_log_fn = rust_log_fn
+        self.setFormatter(logging.Formatter('%(message)s'))
+
+    def emit(self, record):
+        try:
+            msg = self.format(record)
+            self.rust_log_fn(record.levelno, record.name, msg)
+        except Exception:
+            self.handleError(record)
+
+def setup_logging(rust_log_fn):
+    root = logging.getLogger()
+    for h in list(root.handlers):
+        root.removeHandler(h)
+    handler = RustLogHandler(rust_log_fn)
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+    logging.info("Python logging successfully routed to Rust log crate.")
+
+# Lightweight subset of Config used to initialize callbacks in the Rust flow.
+class MockConfig:
+    def __init__(self, kwargs, options_map):
+        self._options_map = options_map
+        for k, v in kwargs.items():
+            setattr(self, k, v)
+        if 'post_baseDir' not in kwargs:
+            setattr(self, 'post_baseDir', None)
+        if 'logFormat' not in kwargs:
+            setattr(self, 'logFormat', '%(asctime)s [%(levelname)s] %(message)s')
+
+    def add_option(self, option, kind='list', default_value=None, all_values=None):
+        if option in self._options_map:
+            val = self._options_map[option]
+            logging.info("MockConfig: add_option found %s in options_map with value %s", option, val)
+            if kind == 'list':
+                val = [val]
+            elif kind == 'set':
+                val = set(x.strip() for x in val.split(','))
+            elif kind == 'flag':
+                val = str(val).lower() in ('true', '1', 'yes')
+            elif kind == 'count' or kind == 'int':
+                val = int(val)
+            setattr(self, option, val)
+        else:
+            logging.info(
+                "MockConfig: add_option did NOT find %s in options_map, using default %s",
+                option,
+                default_value,
+            )
+            if not hasattr(self, option):
+                setattr(self, option, default_value)
+"#;
+
 lazy_static! {
     /// Roots whose partial `sarracenia/` overlay has already been loaded into
     /// `sys.modules`, so a module's top-level code runs at most once per root.
@@ -271,60 +330,7 @@ impl PyWrapperPlugin {
 
             let class = module.getattr(class_name.as_str())?;
 
-            let py_config_code = r#"
-import logging
-
-class RustLogHandler(logging.Handler):
-    def __init__(self, rust_log_fn):
-        super().__init__()
-        self.rust_log_fn = rust_log_fn
-        self.setFormatter(logging.Formatter('%(message)s'))
-
-    def emit(self, record):
-        try:
-            msg = self.format(record)
-            self.rust_log_fn(record.levelno, record.name, msg)
-        except Exception:
-            self.handleError(record)
-
-def setup_logging(rust_log_fn):
-    root = logging.getLogger()
-    for h in list(root.handlers):
-        root.removeHandler(h)
-    handler = RustLogHandler(rust_log_fn)
-    root.addHandler(handler)
-    root.setLevel(logging.DEBUG)
-    logging.info("Python logging successfully routed to Rust log crate.")
-
-class MockConfig:
-    def __init__(self, kwargs, options_map):
-        self._options_map = options_map
-        for k, v in kwargs.items():
-            setattr(self, k, v)
-        if 'post_baseDir' not in kwargs:
-            setattr(self, 'post_baseDir', None)
-        if 'logFormat' not in kwargs:
-            setattr(self, 'logFormat', '%(asctime)s [%(levelname)s] %(message)s')
-
-    def add_option(self, name, kind, default=None, *args):
-        if name in self._options_map:
-            val = self._options_map[name]
-            logging.info("MockConfig: add_option found %s in options_map with value %s", name, val)
-            if kind == 'list':
-                val = [val]
-            elif kind == 'set':
-                val = set([x.strip() for x in val.split(',')])
-            elif kind == 'flag':
-                val = str(val).lower() in ('true', '1', 'yes')
-            elif kind == 'count' or kind == 'int':
-                val = int(val)
-            setattr(self, name, val)
-        else:
-            logging.info("MockConfig: add_option did NOT find %s in options_map, using default %s", name, default)
-            if not hasattr(self, name):
-                setattr(self, name, default)
-"#;
-            let mock_module = PyModule::from_code(py, py_config_code, "mockconfig.py", "mockconfig")?;
+            let mock_module = PyModule::from_code(py, MOCK_CONFIG_PY, "mockconfig.py", "mockconfig")?;
 
             let rust_log_fn = pyo3::wrap_pyfunction!(rust_log, mock_module)?;
             mock_module.call_method1("setup_logging", (rust_log_fn,))?;
@@ -744,6 +750,37 @@ mod tests {
             split_factory_path("filter.myPlugin"),
             ("filter.myPlugin".to_string(), "Myplugin".to_string())
         );
+    }
+
+    #[test]
+    fn test_mock_config_add_option_matches_python_default_value_api() {
+        Python::with_gil(|py| -> PyResult<()> {
+            let module = PyModule::from_code(py, MOCK_CONFIG_PY, "mockconfig.py", "mockconfig")?;
+            let mock_class = module.getattr("MockConfig")?;
+
+            let kwargs = PyDict::new(py);
+            let options_map = PyDict::new(py);
+            options_map.set_item("delay_batches", "3")?;
+            let options = mock_class.call1((kwargs, options_map))?;
+
+            let add_option = options.getattr("add_option")?;
+            let args = pyo3::types::PyTuple::new(py, ["delay_batches", "count"]);
+            let add_kwargs = PyDict::new(py);
+            add_kwargs.set_item("default_value", 10)?;
+            add_option.call(args, Some(add_kwargs))?;
+            assert_eq!(options.getattr("delay_batches")?.extract::<i32>()?, 3);
+
+            let default_args = pyo3::types::PyTuple::empty(py);
+            let default_kwargs = PyDict::new(py);
+            default_kwargs.set_item("option", "default_batches")?;
+            default_kwargs.set_item("kind", "count")?;
+            default_kwargs.set_item("default_value", 10)?;
+            default_kwargs.set_item("all_values", py.None())?;
+            add_option.call(default_args, Some(default_kwargs))?;
+            assert_eq!(options.getattr("default_batches")?.extract::<i32>()?, 10);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

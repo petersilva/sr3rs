@@ -50,6 +50,7 @@ logLevel debug
 debug True
 expire 10m
 nodupe_ttl 0
+housekeeping 60
 logMessageDump on
 callback log
 batch 1
