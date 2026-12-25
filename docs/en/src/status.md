@@ -41,12 +41,57 @@ So this was developed initially mostly with Google Gemini,
    * now using GPT-6 Luna. also great.
 
 
+## What Should it be Called?
+
+sr3rs is kind of a working title. looking for other name:
+* reduce potential for confusion with sr3, as they may diverge in future. 
+* reduce potential for confusion with bug reports, so a more distinctive name might be better.
+
+### Names
+
+* purpurea 4  ... Sarracenia Purpurea is a common variety of Sarracenia, and it's purplish, or 
+  at a stretch, kind of rust/oxide coloured.  I would think the cli being purpurea4 is too long,
+  so would shorten to purp4,  Unfortunately, there is a social network called purp. Is that confusing?
+
+* sr4... just out and out claim to be a successor to sr3. Not sure if that's a bit bold.
+
+* sr4rs... claim to higher versionhood without conflicting with a future version for the python original.
+
+* srp4, srpurp4 ... sarracenia-purpurea 4 ? 
+
+Other ideas?
+
+## Dreams: Unimplemented New/Divergent Features:
+
+Things that, if implemented, will diverge from python. Not sure if worth doing. thinking about them.
+
+## GUI.
+
+Done. but many more improvements possible. not really divergent, just something the original
+does not do.
+
+### vip in all components, rather than just poll.
+
+ * components in passive mode look at the output exchange, and prime their duplicate suppression cache that way.
+ * components in passive mode do not perform their gather phase other than looking at the output exchange as just explained.
+ * active modes perform the standard gather function for whatever the component does.
+ * active mode publishes to the output_exchange.
 
 
+### A stable ABI for rust plugins?
+
+having a stable ABI for plugins is not very idiomatic rust. I'm still trying to understand. It seems like rust avoids dynamic libraries,
+and wants everything to be compiled at once. The current plugin architecture means distributing as source
+and compiling the whole application with plugins at once. It's kind of the opposite of what a plugin should be.
+
+### new configuration file language.
+
+Something
 
 ## ToDo
 
  * time interval display format?  sec+usec isn't doing it for me.
+ * *show* configuration elements should be in alphabetical order.
  * audits.
    * log rotation?
  * re-factor. I talked it over with Grok, and I think the sender needs re-factoring.
@@ -65,6 +110,7 @@ So this was developed initially mostly with Google Gemini,
  * (intermittent?) in partitioned\_flow, config/subscribe/amqp\_f30 does not show in the ui.
    * I think it is because directory is all variables. it needs to use the resolved version.
    * then it went away... keep it in mind if it happens again. ?
+ * re-add nodupe/redis functionality? 
 
 ## Testing Method
 
@@ -345,23 +391,7 @@ stuff in messages is m.delete\_on\_post[ 'key' ] = ['value' ] ...
 
 If a python plugin sets such a field, it needs a mapping when calling it.
 
+* the pywrapper already fixed this I think.
 
-# Dreams:
-
-Future enhancements.
-
-## vip in all components, rather than just poll.
-
-  * components in passive mode look at the output exchange, and prime their duplicate suppression cache that way.
-  * components in passive mode do not perform their gather phase other than looking at the output exchange as just explained.
-  * active modes perform the standard gather function for whatever the component does.
-  * active mode publishes to the output_exchange.
-
-
-## A stable ABI for rust plugins?
-
-  * having a stable ABI for plugins is not very idiomatic rust. I'm still trying to understand. It seems like rust avoids dynamic libraries,
-    and wants everything to be compiled at once. The current plugin architecture means distributing as source
-    and compiling the whole application with plugins at once. It's kind of the opposite of what a plugin should be.
 
  

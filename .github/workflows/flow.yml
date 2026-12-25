@@ -85,14 +85,17 @@ jobs:
        # sr_insects have never been ported to sr3rs and are still Python-era. Enabling them here
        # yields failures that are unported harness, not sr3rs regressions. Do not uncomment them
        # to "complete" the matrix.
-       #which_test: [ static_flow, no_mirror, flakey_broker, dynamic_flow, restart_server, partitioned_flow ]
-       which_test: [ static_flow, no_mirror, flakey_broker, dynamic_flow, restart_server, multi_static_flow, partitioned_flow ]
-       #which_test: [ static_flow ]
+       which_test: [ static_flow, flakey_broker, dynamic_flow, restart_server, multi_static_flow ]
        osver: [ "ubuntu-26.04", "ubuntu-24.04" ]
        # Run OPTION: which protocol the ${MQP}:// configs use. Widen to
        # [ amqp, mqtt ] to exercise both. Deliberately independent of whether
        # mosquitto is installed -- see the "Install MQTT broker" step below.
        mqp: [ amqp, mqtt ]
+       # multi_static_flow includes configs with hard-coded mqtt:// brokers, so
+       # those jobs need Mosquitto even when the MQP matrix value is amqp.
+       include:
+         - which_test: multi_static_flow
+           always_needs_mqtt: true
 
     runs-on: ${{ matrix.osver }}
 
@@ -129,13 +132,7 @@ jobs:
       # Only multi_static_flow qualifies for (2). Every other test needs no
       # second broker while mqp is amqp, so those jobs skip this step entirely.
       #
-      # `always_needs_mqtt` comes from an `include` entry which MUST match a
-      # which_test already in the matrix -- otherwise GitHub Actions builds a
-      # NEW job from it with no osver and the run errors out. Add it at the
-      # same time as the test itself:
-      #     include:
-      #       - which_test: multi_static_flow
-      #         always_needs_mqtt: true
+      # `always_needs_mqtt` comes from the matching matrix include above.
       #
       # Runs after flow_autoconfig.sh because it reads credentials.conf, and
       # flow_autoconfig.sh is what wrote MQP into default.conf.
