@@ -1,8 +1,9 @@
 # Summary
 
 [Introduction](index.md)
-[Architecture](architecture.md)
+[Installation](install.md)
+[Usage](usage.md)
+[Development](development.md)
 [Design](design.md)
 [Status](status.md)
-[Usage](usage.md)
 

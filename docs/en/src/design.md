@@ -1,7 +1,7 @@
 # Sarracenia v3 (SR3) Design Overview
 
 This document provides a high-level overview of the class hierarchy and architectural pillars of Sarracenia v3, as analyzed by Gemini CLI.
-It was then touched up by humans.
+It was then touched up by humans. This is the target for what was re-implemented by sr3rs.
 
 ---
 

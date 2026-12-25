@@ -21,6 +21,7 @@ The documentation there should apply to this software, just replacing sr3 with s
 
 ## Development & Contributions
 
-- [Architecture](architecture.md)
+- [Development](development.md)
+- [Design](design.md)
 - [Status](status.md)
 

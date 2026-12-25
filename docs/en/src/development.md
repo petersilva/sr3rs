@@ -3,7 +3,7 @@
 Documentation of the sr3rs architecture.
 
 
-## Development Method
+## Logical/Abstract Development Model
 
 This is a re-implementation of the python package, but in Rust, coded by guided use of various AI,
 because that´s what the cool kids are doing these days. I wanted to learn rust, and play with AI... and
@@ -21,12 +21,12 @@ It is mostly dialog where I:
  * Once it has some particular behaviour right, and the unit tests it created all pass, then I commit.
    In the commit, I was initially usually saying "Gemini implemented" or something to that effect, but
    it got tedious and, with small rare exceptions, everything was done by Gemini. Lately, I'm using
-   a much wider variety of AI engines with opencode instead of gemini, so I'm also getting
+   a much wider variety of AI engines with opencode instead of Gemini, so I'm also getting
    more careful about noting the authoring AI. so each commit's log will include a note about 
    which AI was used.
  * Rinse, Lather, Repeat. that's the method.  
 
-Doe the technique is kind of pair programming with the AI. Discuss, have it try, discuss some more, 
+The technique is kind of pair programming with the AI. Discuss, have it try, discuss some more, 
 generate appropriate tests. when something makes sense, the human commits it.
 
 Also, I have conceptual design discussions with ChatGPT. ChatGPT is the AI that made initial outlines
@@ -44,4 +44,18 @@ Once in a while, I do audits, and correct code with a number of manual changes. 
 python unit tests for messages used incorrect ones, and confused the AI's with contradictory messages,
 so re-worked v02 and v03 postformat manually.
 
+## Concrete/Practical Development Method
 
+* git clone https://github.com/petersilva/sr3rs
+* cd sr3rs
+* start up open code: opencode
+  have used at least a half-dozen different AI models, and all of them worked reasonably well.
+* asking questions about the code.
+  * why does such and such a test fail?
+  * I have run something locally, and expected some result, but look what I got? Can you explain why?
+  * I want to implement a new feature, Lets discuss to make sure we both understand what I mean.
+    (iterate until what the AI says sounds like what your want.)
+  * I see this behaviour is wrong, can we fix it? (usually AI will devise a unit test to avoid it returning.)
+* there is an AGENTS.md that is maintained by the AI and opencode, when it makes changes, commit those
+  This is the context for whatever AI is in use.  
+* eventually push to the main repo, so it runs all the available tests.

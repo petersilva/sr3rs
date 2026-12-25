@@ -27,9 +27,9 @@ After the flows were passing, refactors are happenning:
    * with the above two taken care, or, can now work on github workflows.
 
 
-So this was developed initially mostly with Google Gemini, 
+So this was developed using AI.
 
-   * Asked Gemini AI to start coding a rust version, where the forked basically happenned at at v3.02.00
+   * Initially Asked Gemini AI to start coding a rust version, where the forked basically happenned at at v3.02.00
    * Other than AI assistance it is still being developed in small, single purpose, well-explained commits.
    * features added later will require parallel implementation.
    * Almost all development is AI driven, in that a human asks the AI to build something, then there is a dialog
@@ -51,13 +51,17 @@ sr3rs is kind of a working title. looking for other name:
 
 * purpurea 4  ... Sarracenia Purpurea is a common variety of Sarracenia, and it's purplish, or 
   at a stretch, kind of rust/oxide coloured.  I would think the cli being purpurea4 is too long,
-  so would shorten to purp4,  Unfortunately, there is a social network called purp. Is that confusing?
+  so would shorten to purp4, Unfortunately, there is a social network called purp. Is that confusing?
+  backronym availabe: Propagation Using Repeated Publication.
 
+  Downside is that if you call it something without sr, it looses brand recognition from the existing
+  product. dunno if it matters.
+  
 * sr4... just out and out claim to be a successor to sr3. Not sure if that's a bit bold.
 
 * sr4rs... claim to higher versionhood without conflicting with a future version for the python original.
 
-* srp4, srpurp4 ... sarracenia-purpurea 4 ? 
+* srp4, srpurp4 ... sarracenia-purpurea 4 ?  Continuity while clearly different.
 
 Other ideas?
 
@@ -84,9 +88,20 @@ having a stable ABI for plugins is not very idiomatic rust. I'm still trying to 
 and wants everything to be compiled at once. The current plugin architecture means distributing as source
 and compiling the whole application with plugins at once. It's kind of the opposite of what a plugin should be.
 
-### new configuration file language.
+### New Configuration File Language.
 
-Something
+One of the principal surprises for new users is the configuration file format. The idea of time progressing downward in the file,
+without explicit scoping seems to suprise people coming to the format.
+
+The most fashionable format family at the moment is toml. Something based on toml would be interesting.
+
+
+### Augment/Replace Components by Hierarchical Configuration groupings.
+
+More flexible hiearchy of configurations, so one can copy entire groups for configurations,
+such as the examples from the sr3-examples repository and just run them.
+Be able to group configs by purpose, e.g. radar/4MSC/shovel/...  radar/4NAVCANADA/shovel/...
+
 
 ## ToDo
 
