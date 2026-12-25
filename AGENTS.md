@@ -75,11 +75,10 @@ authorizes runtime behavior changes.
   config's environment into every other config parsed in the same process. Python had this
   same bug via `copy.deepcopy(os.environ)` still being an `os._Environ`; see
   MetPX/sarracenia#1703, fixed by PR #1711.
-- A second `broker` line binds the previous one with the default topic when no
-  `subtopic`/`topic` resolved it (`Config::broker_unresolved`), rather than discarding it.
-  This is a deliberate divergence from Python, whose `broker` setter overwrites and silently
-  loses the first broker; the interleaved `broker`/`subtopic` pattern used by Python's own
-  examples and tests behaves identically in both.
+- A second `broker` line replaces an unresolved previous broker, matching Python's setter
+  semantics. Bindings already resolved by a preceding `subtopic`/`topic` remain attached to
+  their original broker. Exchange suffix/prefix settings are snapshotted when each
+  subscription is resolved, so later settings affect only subsequent subscriptions.
 
 ## Python flowcb plugins
 

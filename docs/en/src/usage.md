@@ -8,6 +8,10 @@ Behaviours and options defined over there should, in general, work the same in s
 
 Differences from sr3 (the Python implementation):
 
+ * when ln -sf occurs, in the rust library, a single message is created coalescing the two separate events
+   generated at the file system level. the C-library transmits the two events created independently and thus
+   has some potential vulnerability to re-ordering.
+
  * All components defaults in \<component\>/default.inc so they are user visible, and can be changed by the user.
    This means we can be a bit more opinionated about defaults, since users can change them if they disagree.
    in Python they are built-in.

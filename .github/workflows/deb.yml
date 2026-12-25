@@ -3,9 +3,6 @@ name: Build Debian package
 on:
   workflow_dispatch:
   workflow_call:
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: read

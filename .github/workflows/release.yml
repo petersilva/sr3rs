@@ -1,0 +1,112 @@
+name: Draft release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-deb:
+    name: Build Debian packages
+    uses: ./.github/workflows/deb.yml
+    permissions:
+      contents: read
+
+  build-rpm:
+    name: Build RPM packages
+    uses: ./.github/workflows/rpm.yml
+    permissions:
+      contents: read
+
+  draft-release:
+    name: Create draft release
+    needs: [build-deb, build-rpm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out tagged source and history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Download Debian and RPM build artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: metpx-sr3rs-*
+          path: ${{ runner.temp }}/release-packages
+          merge-multiple: false
+
+      - name: Prepare release assets and notes
+        id: release-metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tag="${GITHUB_REF_NAME}"
+          download_dir="${RUNNER_TEMP}/release-packages"
+          asset_dir="${RUNNER_TEMP}/release-assets"
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          mkdir -p "$asset_dir"
+
+          while IFS= read -r -d '' package; do
+            artifact_name="$(basename "$(dirname "$package")")"
+            cp -- "$package" "$asset_dir/${artifact_name}--$(basename "$package")"
+          done < <(find "$download_dir" -type f \( -name '*.deb' -o -name '*.rpm' \) -print0)
+
+          mapfile -d '' assets < <(find "$asset_dir" -maxdepth 1 -type f -print0)
+          if [[ "${#assets[@]}" -eq 0 ]]; then
+            echo "No Debian or RPM packages were downloaded" >&2
+            exit 1
+          fi
+
+          previous_tag="$(
+            gh release list --limit 100 --json tagName,isDraft,isPrerelease |
+              jq -r --arg current "$tag" \
+                '[.[] | select(.tagName != $current and .isDraft == false and .isPrerelease == false)][0].tagName // ""'
+          )"
+
+          if [[ -n "$previous_tag" ]]; then
+            gh api --method POST \
+              "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="$tag" \
+              -f previous_tag_name="$previous_tag" \
+              --jq '.body // ""' > "$notes_file"
+            echo "Generated release notes since $previous_tag"
+          else
+            : > "$notes_file"
+            echo "No prior published release; leaving the draft announcement empty"
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Create or refresh the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tag="${{ steps.release-metadata.outputs.tag }}"
+          title="sr3rs ${tag}"
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+
+          if is_draft="$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            if [[ "$is_draft" != "true" ]]; then
+              echo "Release $tag already exists and is published; refusing to overwrite it" >&2
+              exit 1
+            fi
+            gh release edit "$tag" --title "$title" --notes-file "$notes_file"
+          else
+            gh release create "$tag" --draft --title "$title" --notes-file "$notes_file"
+          fi
+
+          mapfile -d '' assets < <(
+            find "${RUNNER_TEMP}/release-assets" -maxdepth 1 -type f -print0
+          )
+          gh release upload "$tag" "${assets[@]}" --clobber
