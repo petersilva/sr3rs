@@ -67,7 +67,7 @@ impl PostFormat for V03 {
                                         msg.identity.insert(id_k.clone(), id_v.to_string());
                                     }
                                 }
-                            } else if obj.len() == 1 {
+                            } else if obj.len() == 1 && !obj.contains_key("method") && !obj.contains_key("value") {
                                 // Normalize the legacy v02-style identity object
                                 // (for example {"arbitrary":"tag"}) at the
                                 // format boundary so all consumers see method/value.
@@ -314,5 +314,21 @@ mod tests {
         let msg = v03.import_mine(body, &HashMap::new(), &serde_json::Value::Null).unwrap();
         assert_eq!(msg.identity.get("method").map(String::as_str), Some("arbitrary"));
         assert_eq!(msg.identity.get("value").map(String::as_str), Some("opaque-external-id"));
+    }
+
+    #[test]
+    fn test_v03_preserves_partial_cod_identity() {
+        let body = br#"{
+            "baseUrl":"file:/test_dir",
+            "relPath":"product.dat",
+            "pubTime":"20260101T000000.000000",
+            "mtime":"2026-01-01T00:00:00Z",
+            "size":123,
+            "identity":{"method":"cod"}
+        }"#;
+        let v03 = V03::new();
+        let msg = v03.import_mine(body, &HashMap::new(), &serde_json::Value::Null).unwrap();
+        assert_eq!(msg.identity.get("method").map(String::as_str), Some("cod"));
+        assert!(!msg.identity.contains_key("value"));
     }
 }

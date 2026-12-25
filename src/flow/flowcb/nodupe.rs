@@ -219,6 +219,25 @@ mod tests {
     }
 
     #[test]
+    fn test_partial_cod_identity_uses_path_mtime_nodupe_key() {
+        use crate::postformat::PostFormat;
+
+        let body = br#"{
+            "baseUrl":"file:/test_dir",
+            "relPath":"product.dat",
+            "pubTime":"20260101T000000.000000",
+            "mtime":"2026-01-01T00:00:00Z",
+            "size":123,
+            "identity":{"method":"cod"}
+        }"#;
+        let msg = crate::postformat::v03::V03::new()
+            .import_mine(body, &std::collections::HashMap::new(), &serde_json::Value::Null)
+            .unwrap();
+
+        assert_eq!(derive_key(&msg), "product.dat,2026-01-01T00:00:00Z,123");
+    }
+
+    #[test]
     fn test_derive_relpath_uses_block_suffix_for_inplace_messages() {
         let mut msg = make_message();
         msg.fields.insert(
