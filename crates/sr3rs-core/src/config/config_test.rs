@@ -933,33 +933,45 @@ fn test_broker_finalize() {
 }
 
 #[test]
-fn test_broker_replacement_resolves_pending_subscription() {
+fn test_unresolved_broker_replacement_uses_later_exchange_suffix() {
     let mut config = Config::default();
     config.apply_component_defaults("subscribe");
 
-    // Two broker lines with no subtopic/topic between them. The first is bound with the
-    // default topic as soon as the second one arrives, instead of being silently discarded.
-    config.parse_string("broker amqp://user1@localhost", "test.conf").unwrap();
+    // q_f71's broker order: Python replaces the unresolved first broker. The suffix is
+    // applied when finalize binds the surviving broker to its default subscription.
+    config.parse_string("broker mqtt://user1@localhost", "test.conf").unwrap();
     config.parse_string("broker amqp://user2@localhost", "test.conf").unwrap();
-
-    // The flush happens on the second `broker` line, before finalize().
-    assert_eq!(config.subscriptions.len(), 1);
+    config.parse_string("exchangeSuffix poll", "test.conf").unwrap();
 
     config.finalize().unwrap();
 
-    // The second broker is bound too, so neither source is lost.
-    assert_eq!(config.subscriptions.len(), 2);
+    assert_eq!(config.subscriptions.len(), 1);
+    let subscription = &config.subscriptions[0];
+    assert_eq!(subscription.broker.as_ref().unwrap().url.scheme(), "amqp");
+    assert_eq!(subscription.broker.as_ref().unwrap().url.username(), "user2");
+    assert_eq!(subscription.bindings.len(), 1);
+    assert_eq!(subscription.bindings[0].exchange.as_deref(), Some("xs_user2_poll"));
+    assert_eq!(subscription.bindings[0].topic, "v03.post.#");
+}
 
-    let users: Vec<String> = config
-        .subscriptions
-        .iter()
-        .map(|s| s.broker.as_ref().unwrap().url.username().to_string())
-        .collect();
-    assert_eq!(users, vec!["user1", "user2"]);
+#[test]
+fn test_exchange_suffix_only_applies_to_subscriptions_parsed_after_it() {
+    let mut config = Config::default();
+    config.apply_component_defaults("subscribe");
+    config.parse_string("broker amqp://user@localhost", "test.conf").unwrap();
+    config.parse_string("exchangeSuffix poll", "test.conf").unwrap();
+    config.parse_string("subtopic first.#", "test.conf").unwrap();
+    config.parse_string("exchangeSuffix archive", "test.conf").unwrap();
+    config.parse_string("subtopic second.#", "test.conf").unwrap();
+    config.finalize().unwrap();
 
-    // Both fall back to the default topic, since no subtopic was given.
-    assert_eq!(config.subscriptions[0].bindings[0].topic, "v03.post.#");
-    assert_eq!(config.subscriptions[1].bindings[0].topic, "v03.post.#");
+    assert_eq!(config.subscriptions.len(), 1);
+    let bindings = &config.subscriptions[0].bindings;
+    assert_eq!(bindings.len(), 2);
+    assert_eq!(bindings[0].exchange.as_deref(), Some("xs_user_poll"));
+    assert_eq!(bindings[0].topic, "v03.post.first.#");
+    assert_eq!(bindings[1].exchange.as_deref(), Some("xs_user_archive"));
+    assert_eq!(bindings[1].topic, "v03.post.second.#");
 }
 
 #[test]

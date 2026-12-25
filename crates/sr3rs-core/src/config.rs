@@ -239,14 +239,9 @@ pub struct Config {
     pub configname: Option<String>,
     pub base_dir: Option<PathBuf>,
     pub broker: Option<Broker>,
-    /// True while `broker` holds a value that no `subtopic`/`topic` has snapshotted into a
-    /// subscription yet. Encountering a second `broker` line binds the pending one with the
-    /// default topic first, so a config may name two brokers without restating the default
-    /// subtopic between them.
-    ///
-    /// Deliberate divergence from Python sr3, whose `broker` setter simply overwrites and so
-    /// silently loses the first broker. The interleaved `broker`/`subtopic` pattern used by
-    /// Python's own examples and tests behaves identically in both.
+    /// True while the current `broker` has not yet been snapshotted into a subscription.
+    /// A later `broker` directive replaces an unresolved broker, matching Python sr3; a broker
+    /// already bound by a `subtopic`/`topic` remains in `subscriptions`.
     #[serde(default)]
     pub broker_unresolved: bool,
     pub exchange: String,
@@ -920,16 +915,9 @@ impl Config {
                 }
                 "broker" => {
                     if let Some(ref val) = v {
-                        // A previous broker was never resolved by a subtopic/topic: bind it with
-                        // the default topic now, before it is overwritten and lost.
-                        if self.broker.is_some() && self.broker_unresolved {
-                            log::debug!(
-                                "{}:{}: resolving pending broker with the default topic before replacing it",
-                                filename,
-                                line_no
-                            );
-                            self.parse_subscription(None, None);
-                        }
+                        // Match Python's broker setter: replace the current broker.
+                        // Any bindings already created from it remain in subscriptions, while
+                        // an unresolved broker is discarded rather than bound implicitly here.
                         self.broker = Some(Broker::parse(val).map_err(|e| ConfigError::ParseContext {
                             file: filename.to_string(),
                             line: line_no,
