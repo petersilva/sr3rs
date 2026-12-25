@@ -93,4 +93,4 @@ jobs:
           name: shim-logs-ubuntu-${{ inputs.ubuntu }}-${{ inputs.arch }}-${{ github.run_id }}
           path: crates/sr3rs-shim/tests/legacy/*.rust.log
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 5
