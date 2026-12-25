@@ -59,11 +59,33 @@ impl PostFormat for V03 {
                     }
                     "identity" => {
                         if let Some(obj) = v.as_object() {
-                            for (id_k, id_v) in obj {
-                                if let Some(s) = id_v.as_str() {
-                                    msg.identity.insert(id_k.clone(), s.to_string());
-                                } else {
-                                    msg.identity.insert(id_k.clone(), id_v.to_string());
+                            if obj.contains_key("method") && obj.contains_key("value") {
+                                for (id_k, id_v) in obj {
+                                    if let Some(s) = id_v.as_str() {
+                                        msg.identity.insert(id_k.clone(), s.to_string());
+                                    } else {
+                                        msg.identity.insert(id_k.clone(), id_v.to_string());
+                                    }
+                                }
+                            } else if obj.len() == 1 {
+                                // Normalize the legacy v02-style identity object
+                                // (for example {"arbitrary":"tag"}) at the
+                                // format boundary so all consumers see method/value.
+                                if let Some((method, identity_value)) = obj.iter().next() {
+                                    let value = identity_value
+                                        .as_str()
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| identity_value.to_string());
+                                    msg.identity.insert("method".to_string(), method.clone());
+                                    msg.identity.insert("value".to_string(), value);
+                                }
+                            } else {
+                                for (id_k, id_v) in obj {
+                                    if let Some(s) = id_v.as_str() {
+                                        msg.identity.insert(id_k.clone(), s.to_string());
+                                    } else {
+                                        msg.identity.insert(id_k.clone(), id_v.to_string());
+                                    }
                                 }
                             }
                         } else if let Some(s) = v.as_str() {
@@ -257,5 +279,40 @@ mod tests {
         let exported: serde_json::Value = serde_json::from_str(&exported_body).unwrap();
         assert_eq!(exported["blocks"]["method"], "inplace");
         assert_eq!(exported["blocks"]["manifest"]["1"]["size"], 2);
+    }
+
+    #[test]
+    fn test_v03_arbitrary_identity_round_trip() {
+        let body = br#"{
+            "baseUrl":"file:/test_dir",
+            "relPath":"product.dat",
+            "pubTime":"20260101T000000.000000",
+            "identity":{"method":"arbitrary","value":"opaque-external-id"}
+        }"#;
+        let v03 = V03::new();
+        let msg = v03.import_mine(body, &HashMap::new(), &serde_json::Value::Null).unwrap();
+        assert_eq!(msg.identity.get("method").map(String::as_str), Some("arbitrary"));
+        assert_eq!(msg.identity.get("value").map(String::as_str), Some("opaque-external-id"));
+
+        let (exported_body, _, _) = v03.export_mine(&msg, &serde_json::Value::Null).unwrap();
+        let exported: serde_json::Value = serde_json::from_str(&exported_body).unwrap();
+        assert_eq!(
+            exported["identity"],
+            serde_json::json!({"method": "arbitrary", "value": "opaque-external-id"})
+        );
+    }
+
+    #[test]
+    fn test_v03_normalizes_legacy_flat_arbitrary_identity() {
+        let body = br#"{
+            "baseUrl":"file:/test_dir",
+            "relPath":"product.dat",
+            "pubTime":"20260101T000000.000000",
+            "identity":{"arbitrary":"opaque-external-id"}
+        }"#;
+        let v03 = V03::new();
+        let msg = v03.import_mine(body, &HashMap::new(), &serde_json::Value::Null).unwrap();
+        assert_eq!(msg.identity.get("method").map(String::as_str), Some("arbitrary"));
+        assert_eq!(msg.identity.get("value").map(String::as_str), Some("opaque-external-id"));
     }
 }

@@ -205,6 +205,20 @@ mod tests {
     }
 
     #[test]
+    fn test_v02_arbitrary_identity_is_used_as_nodupe_key() {
+        use crate::postformat::PostFormat;
+
+        let body = b"20260101000000.000 file:/test_dir product.dat";
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("sum".to_string(), "a=opaque-external-id".to_string());
+        let msg = crate::postformat::v02::V02::new()
+            .import_mine(body, &headers, &serde_json::Value::Null)
+            .unwrap();
+
+        assert_eq!(derive_key(&msg), "arbitrary,opaque-external-id");
+    }
+
+    #[test]
     fn test_derive_relpath_uses_block_suffix_for_inplace_messages() {
         let mut msg = make_message();
         msg.fields.insert(

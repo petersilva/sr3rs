@@ -176,7 +176,12 @@ impl PostFormat for V02 {
                     "md5name" => {}
                     "" => {}
                     _ => {
-                        msg.identity.insert(sm.to_string(), final_sv.clone());
+                        // Keep identity in the canonical v03 in-memory shape.
+                        // v02's wire representation encodes the method in the
+                        // first character of `sum`; don't leak that legacy
+                        // map shape into nodupe or v03 re-publishing.
+                        msg.identity.insert("method".to_string(), sm.to_string());
+                        msg.identity.insert("value".to_string(), final_sv.clone());
                         msg.fields.insert(
                             "identity".to_string(),
                             serde_json::json!({"method": sm, "value": final_sv}).to_string(),
@@ -252,14 +257,22 @@ impl PostFormat for V02 {
                 headers.insert("sum".to_string(), "R".to_string());
             }
         } else if !msg.identity.is_empty() {
-            if let Some(val) = msg.identity.get("md5") {
+            let identity = match (msg.identity.get("method"), msg.identity.get("value")) {
+                (Some(method), Some(value)) => Some((method.as_str(), value.as_str())),
+                _ => msg
+                    .identity
+                    .iter()
+                    .next()
+                    .map(|(method, value)| (method.as_str(), value.as_str())),
+            };
+            if let Some(("md5", val)) = identity {
                 if let Ok(raw) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, val) {
                     headers.insert("sum".to_string(), format!("d={}", hex::encode(raw)));
                 } else {
                     headers.insert("sum".to_string(), format!("d={}", val));
                 }
-            } else if let Some((method, val)) = msg.identity.iter().next() {
-                let code = match method.as_str() {
+            } else if let Some((method, val)) = identity {
+                let code = match method {
                     "sha512" => "s",
                     "arbitrary" => "a",
                     "random" => "0",
@@ -279,6 +292,7 @@ impl PostFormat for V02 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::postformat::{v03::V03, PostFormat};
 
     #[test]
     fn test_v02_import_file_op() {
@@ -296,5 +310,38 @@ mod tests {
         headers2.insert("fileOp".to_string(), "{\"directory\":\"\"}".to_string());
         let msg2 = v02.import_mine(body, &headers2, &serde_json::Value::Null).unwrap();
         assert!(msg2.file_operation.contains_key("directory"));
+    }
+
+    #[test]
+    fn test_arbitrary_identity_round_trips_between_v02_and_v03() {
+        let body = b"20260101000000.000 file:/test_dir product.dat";
+        let mut headers = HashMap::new();
+        headers.insert("sum".to_string(), "a=opaque-external-id".to_string());
+
+        let v02 = V02::new();
+        let imported_v02 = v02.import_mine(body, &headers, &serde_json::Value::Null).unwrap();
+        assert_eq!(imported_v02.identity.get("method").map(String::as_str), Some("arbitrary"));
+        assert_eq!(
+            imported_v02.identity.get("value").map(String::as_str),
+            Some("opaque-external-id")
+        );
+
+        let (v02_body, v02_headers, _) = v02.export_mine(&imported_v02, &serde_json::Value::Null).unwrap();
+        assert_eq!(v02_body, "20260101000000.000 file:/test_dir product.dat");
+        assert_eq!(v02_headers.get("sum").map(String::as_str), Some("a=opaque-external-id"));
+
+        let v03 = V03::new();
+        let (v03_body, _, _) = v03.export_mine(&imported_v02, &serde_json::Value::Null).unwrap();
+        let v03_json: serde_json::Value = serde_json::from_str(&v03_body).unwrap();
+        assert_eq!(
+            v03_json["identity"],
+            serde_json::json!({"method": "arbitrary", "value": "opaque-external-id"})
+        );
+
+        let imported_v03 = v03
+            .import_mine(v03_body.as_bytes(), &HashMap::new(), &serde_json::Value::Null)
+            .unwrap();
+        let (_, v02_headers, _) = v02.export_mine(&imported_v03, &serde_json::Value::Null).unwrap();
+        assert_eq!(v02_headers.get("sum").map(String::as_str), Some("a=opaque-external-id"));
     }
 }

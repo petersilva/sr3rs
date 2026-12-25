@@ -1,10 +1,18 @@
 # Usage
 
 sr3rs is meant to be a drop in replacement for the sr3, the sarracenia implementation, written in Python.
-
-main documentation for that is at https://metpx.github.io/sarracenia/
+main documentation for the original is at https://metpx.github.io/sarracenia/
 
 Behaviours and options defined over there should, in general, work the same in sr3rs.
+We have ported all available regression tests over to the rust version, so everything that has a test
+in the original works correctly in the rust implementation.
+
+But there are likely gaps, and it hasn't been used enough in practice, so expect some features to be missing.
+Please Report any such gaps you find. Such gaps are not hard to fix, just hard to find. Once identified a test is developed, and
+the gap will be permanently addressed. As an example, I noticed that passing messages with the *arbitrary* identity algorithm
+was not correctly passed between v02 and v03 postformat messages. There is nothing in all the flow and unit tests that
+covered that functionality, however once the gap was identified, it was easily addressed.
+
 
 Differences from sr3 (the Python implementation):
 
