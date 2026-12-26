@@ -144,7 +144,7 @@ fn draw_status_legend(painter: &egui::Painter, graph_rect: egui::Rect, text_colo
     painter.text(
         panel_rect.left_top() + egui::vec2(8.0, 7.0),
         egui::Align2::LEFT_TOP,
-        "State colors",
+        "State colours",
         egui::FontId::proportional(12.0),
         text_color,
     );
