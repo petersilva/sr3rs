@@ -12,7 +12,7 @@ members = ["crates/sr4p-core", "crates/sr4p-post", "crates/sr4p-shim", "crates/s
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 
 [dependencies]
 sr4p-core = { path = "crates/sr4p-core" }

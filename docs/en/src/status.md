@@ -63,6 +63,11 @@ sr4p is kind of a working title. looking for other name:
 
 * srp4, srpurp4 ... sarracenia-purpurea 4 ?  Continuity while clearly different.
 
+* I went with sr4p for now... the issure with srp4 is that srp rhymes with sr3, so the potential for 
+  confusion is there. So just swap the 4 and the p.
+
+* I still like the idea of purp4 ... 
+
 Other ideas?
 
 ## Dreams: Unimplemented New/Divergent Features:
@@ -109,6 +114,7 @@ Be able to group configs by purpose, e.g. radar/4MSC/shovel/...  radar/4NAVCANAD
  * *show* configuration elements should be in alphabetical order.
  * audits.
    * log rotation?
+ * move the pclean plugins into the sr\_insects, so no mods required to sr3 at all.
  * re-factor. I talked it over with Grok, and I think the sender needs re-factoring.
    It re-implements subscription client, differently, from the rest of the subscribers.
    afaict, there is no reason for that, and it contradicts the python design, where sender

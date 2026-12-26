@@ -1,9 +1,11 @@
 # Sarracenia-Purpurea (MetPX-Sr4p)
 
-Sarracenia-Purpurea is a variety of Sarracenia famous for it's deep vibrant purplish,
-almost rusty, hue. This project takes the python metpx-sr3 project as a starting point
-and starts over, building in rust with a lot of AI help. The idea is to get to parity
-first, and then add new features.
+The purple version of Sarracenia: PURP - Propagation Using Repeated Publication.
+Sarracenia-Purpurea is a variety of the Sarracenia plant famous for it's deep 
+vibrant purplish, almost rusty, hue. This project re-implements the metpx-sr3 
+project implemented in Python as a starting point and starts over, building in 
+rust with a lot of AI help. The idea is to get to parity first, and then add 
+new features.
 
 * For CLI, it copies the design and techniques of the python implementation.
    * replace *sr3 anything* by *sr4p anything* and it should do the same thing.
