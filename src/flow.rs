@@ -1,4 +1,4 @@
-// This file is part of sr3rs a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
+// This file is part of sr4p a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
 // Copyright (C) Peter Silva, 2026
 //
 
@@ -53,7 +53,7 @@ fn replace_with_symlink(target: &str, destination: &std::path::Path) -> std::io:
 
     for _ in 0..128 {
         let nonce = rand::random::<u64>();
-        let temporary = parent.join(format!(".sr3rs-link-{}-{nonce:016x}", std::process::id()));
+        let temporary = parent.join(format!(".sr4p-link-{}-{nonce:016x}", std::process::id()));
         match std::os::unix::fs::symlink(target, &temporary) {
             Ok(()) => {
                 if let Err(error) = std::fs::rename(&temporary, destination) {
@@ -2091,7 +2091,7 @@ mod tests {
     #[tokio::test]
     async fn test_mirror_off_expands_source_from_exchange() {
         let mut config = Config::default();
-        config.directory = PathBuf::from("/tmp/sr3rs-mirror-off/${SOURCE}");
+        config.directory = PathBuf::from("/tmp/sr4p-mirror-off/${SOURCE}");
         config.mirror = false;
         config.options.insert("sourceFromExchange".to_string(), "on".to_string());
 
@@ -2107,7 +2107,7 @@ mod tests {
         assert_eq!(wl.incoming[0].fields.get("source").map(String::as_str), Some("tsource"));
         assert_eq!(
             wl.incoming[0].delete_on_post.get("new_dir").map(String::as_str),
-            Some("/tmp/sr3rs-mirror-off/tsource")
+            Some("/tmp/sr4p-mirror-off/tsource")
         );
         assert_eq!(
             wl.incoming[0].delete_on_post.get("new_file").map(String::as_str),
@@ -2152,7 +2152,7 @@ mod tests {
         );
     }
 
-    /// Python matches accept/reject masks against the URL only.  sr3rs also
+    /// Python matches accept/reject masks against the URL only.  sr4p also
     /// matched the bare `rel_path`, so a mask like `^sub/` accepted on the path
     /// alone even when the URL -- the thing Python tests -- did not match.
     #[tokio::test]
@@ -2195,7 +2195,7 @@ mod tests {
     /// A message with no `base_url` has no URL to match against or download
     /// from, so it is malformed rather than merely unmatched.  Python has no
     /// graceful path for this either: `m['baseUrl'][-1]` in `Flow.accept`
-    /// raises `IndexError`.  sr3rs rejects it instead of crashing, and does so
+    /// raises `IndexError`.  sr4p rejects it instead of crashing, and does so
     /// before the masks are consulted -- no pattern can rescue it.
     #[tokio::test]
     async fn test_filter_rejects_message_without_base_url() {
@@ -2925,11 +2925,11 @@ mod tests {
 
         let mut msg = Message::new(
             "sftp://peter@localhost/",
-            "home/peter/Sarracenia/sr3rs/crates/sr3rs-shim/tests/legacy/shim_dirA/dirone/dirtwo/filefour",
+            "home/peter/Sarracenia/sr4p/crates/sr4p-shim/tests/legacy/shim_dirA/dirone/dirtwo/filefour",
         );
         msg.file_operation.insert(
             "rename".to_string(),
-            "/home/peter/Sarracenia/sr3rs/crates/sr3rs-shim/tests/legacy/shim_dirA/dirone/dirtwo/filetwo".to_string(),
+            "/home/peter/Sarracenia/sr4p/crates/sr4p-shim/tests/legacy/shim_dirA/dirone/dirtwo/filetwo".to_string(),
         );
         msg.delete_on_post
             .insert("_dest_dir".to_string(), mirror_dir.to_string_lossy().to_string());

@@ -1,18 +1,18 @@
 //
-// This file is part of sr3rs a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
+// This file is part of sr4p a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
 // Copyright (C) Peter Silva, 2026
 //
 
-pub use sr3rs_core::block;
+pub use sr4p_core::block;
 #[cfg(not(target_arch = "wasm32"))]
-pub use sr3rs_core::broker;
+pub use sr4p_core::broker;
 #[cfg(not(target_arch = "wasm32"))]
-pub use sr3rs_core::config;
-pub use sr3rs_core::filemetadata;
+pub use sr4p_core::config;
+pub use sr4p_core::filemetadata;
 #[cfg(not(target_arch = "wasm32"))]
-pub use sr3rs_core::filter;
-pub use sr3rs_core::identity;
-pub use sr3rs_core::message;
+pub use sr4p_core::filter;
+pub use sr4p_core::identity;
+pub use sr4p_core::message;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod flow;
@@ -21,14 +21,14 @@ pub mod flow;
 pub mod transfer;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use sr3rs_core::moth;
+pub use sr4p_core::moth;
 
-pub use sr3rs_core::postformat;
+pub use sr4p_core::postformat;
 #[cfg(not(target_arch = "wasm32"))]
-pub use sr3rs_core::posting;
+pub use sr4p_core::posting;
 #[cfg(not(target_arch = "wasm32"))]
-pub use sr3rs_core::runtime_state;
-pub use sr3rs_ui as ui;
+pub use sr4p_core::runtime_state;
+pub use sr4p_ui as ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod utils;
 
@@ -36,5 +36,5 @@ pub mod utils;
 mod config_flow_tests;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use sr3rs_core::Config;
-pub use sr3rs_core::Message;
+pub use sr4p_core::Config;
+pub use sr4p_core::Message;

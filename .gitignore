@@ -5,10 +5,10 @@
 /public/
 debian/rustup-home/
 debian/cargo-home/
-debian/metpx-sr3rs/
-debian/metpx-sr3rs-post/
-debian/metpx-sr3rs-post-dev/
-debian/metpx-sr3rs-ui/
+debian/metpx-sr4p/
+debian/metpx-sr4p-post/
+debian/metpx-sr4p-post-dev/
+debian/metpx-sr4p-ui/
 debian/.debhelper/
 debian/*.substvars
 debian/*.debhelper.log

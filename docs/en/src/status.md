@@ -11,7 +11,7 @@ Got to this point by running flow tests:
  * runs all shim library unit tests (test\_shim\_* imported from metpx-sr3c)
 
 In December 2026, this is passing more tests than the Python implementation, but
-there is zero real-world use of sr3rs so far.
+there is zero real-world use of sr4p so far.
 
 Now that all these tests are passing, we have a baseline we 
 can use for re-factoring and regression testing.
@@ -43,7 +43,7 @@ So this was developed using AI.
 
 ## What Should it be Called?
 
-sr3rs is kind of a working title. looking for other name:
+sr4p is kind of a working title. looking for other name:
 * reduce potential for confusion with sr3, as they may diverge in future. 
 * reduce potential for confusion with bug reports, so a more distinctive name might be better.
 
@@ -131,12 +131,12 @@ Be able to group configs by purpose, e.g. radar/4MSC/shovel/...  radar/4NAVCANAD
 
 The pieces needed:
 
-* for rust, it's just the main branch ( https://github.com/petersilva/sr3rs/tree/main )
-* for flow\_tests, sr\_insects have a pas\_sr3rs branch ( https://github.com/MetPX/sr_insects/tree/pas_sr3rs )
+* for rust, it's just the main branch ( https://github.com/petersilva/sr4p/tree/main )
+* for flow\_tests, sr\_insects have a pas\_sr4p branch ( https://github.com/MetPX/sr_insects/tree/pas_sr4p )
 * for sr3, the sr3\_tolerate\_rust branc needs to be used ( https://github.com/MetPX/sarracenia/compare/development...sr3_tolerate_rust )
 
 
-check out the pas\_sr3rs branch in sr\_insects. If the rust package is installed,
+check out the pas\_sr4p branch in sr\_insects. If the rust package is installed,
 the scripts will notice it and prefer to use it.  
 
 
@@ -144,10 +144,10 @@ the scripts will notice it and prefer to use it.
 
 The existing python implementation had some things that prevent
 running rust flow tests. There are two changes that are really needed,
-the rest of pas\_sr3rs branch is just re-bases from development.
+the rest of pas\_sr4p branch is just re-bases from development.
 Which flow tests run?
 
-* Flows that have been adjusted to support sr3rs: static, flakey, restart, dynamic
+* Flows that have been adjusted to support sr4p: static, flakey, restart, dynamic
 * Flows in progress: multi\_static
 * all others are not adjusted yet.
 
@@ -158,7 +158,7 @@ Do not actually need this anymore, as conversion has now been implemented in
 the rust version, and the flow tests modified to use it.  Before,
 when doing flow\_setup.sh and installing configurations, the conversion logic
 would replace 'sr3' with 'sarra' in file paths to find the v2 configs.
-when running under rust, you ended up turning 'sr3rs' into 'sarrars' and
+when running under rust, you ended up turning 'sr4p' into 'sarrars' and
 so looking in ~/.config/sarrars, which failed, so no configurations were
 ever converted.  This is fixed by this patch:
 
@@ -180,13 +180,13 @@ of the chain, then creates one of: a hardlink, a symlink, or rename of
 the file. Once those events have propagated to the end, pclean\_f92
 will then unlink those files.
 
-The sr3rs has support for hardlinks which is not present in the python version.
+The sr4p has support for hardlinks which is not present in the python version.
 the pclean routine already created hard links for some files are part of the test
 suite, but the python implementation just treated them as normal files.
 The rust version, in contrast, creates actual hardlink events.  But the ftp and sftp senders
 cannot send them, as there is nothing in the protocol to permit it.
 
-So which directories contain which files changes with sr3rs. Changes
+So which directories contain which files changes with sr4p. Changes
 to the pclean routines are:
 
    https://github.com/MetPX/sarracenia/commit/1ac2ca6ce58027acc77443cfa2e9603925e957ec
@@ -217,7 +217,7 @@ Elements already addressed in the current implementation.
 
  * find out if rmdir events work.
    * the test\_shim suite identified and fixed issues with rmdir. solid now.
- * split rust into distinct crates for reduce dependencies: sr3rs, ui, post, and shim.
+ * split rust into distinct crates for reduce dependencies: sr4p, ui, post, and shim.
    * make the running binaries smaller.
    * be able to install without graphic dependencies on some machines.
  * implemented shim library.
@@ -261,8 +261,8 @@ Elements already addressed in the current implementation.
    This is better than python, because the user can override them if they so choose.
 
 
- * sr3rs view starts up a GUI with a canvas. On the canvas there are:
-    * a rectangle for each flow. A flow is defined by a file under ~/.config/sr3rs/<component>/<configuration>.conf and the sr3rs status command shows one flow per line of output. 
+ * sr4p view starts up a GUI with a canvas. On the canvas there are:
+    * a rectangle for each flow. A flow is defined by a file under ~/.config/sr4p/<component>/<configuration>.conf and the sr4p status command shows one flow per line of output. 
     * there would be green arrows between rectangles where one flow publishing to a broker and exchange that the other is subscribing to.
     * each rectangle would have its name inside it.
     * the green arrows would be labelled with the consumer side's binding topics on that exchange.

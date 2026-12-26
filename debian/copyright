@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: sr3rs
-Source: https://github.com/petersilva/sr3rs
+Upstream-Name: sr4p
+Source: https://github.com/petersilva/sr4p
 
 Files: *
 Copyright: 2026 Peter Silva

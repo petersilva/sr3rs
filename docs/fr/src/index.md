@@ -1,6 +1,6 @@
-# Documentation sr3rs
+# Documentation sr4p
 
-Bienvenue dans la documentation française de sr3rs.
+Bienvenue dans la documentation française de sr4p.
 
 ## Contenu
 - [Architecture](architecture.md)

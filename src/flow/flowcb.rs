@@ -1,5 +1,5 @@
 //
-// This file is part of sr3rs a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
+// This file is part of sr4p a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
 // Copyright (C) Peter Silva, 2026
 //
 
@@ -26,7 +26,7 @@ use tokio::sync::Mutex;
 ///
 /// Native Rust plugins are matched first and have no search path: they are
 /// compiled in, so there is nothing to look for.  Anything else is handed to
-/// the Python wrapper, which does have a search path (`$SR3RS_PYTHON_PLUGINS_DIR`
+/// the Python wrapper, which does have a search path (`$SR4P_PYTHON_PLUGINS_DIR`
 /// and `<config dir>/plugins`).
 ///
 /// A name that resolves to nothing is an error, not a missing optional extra:
@@ -202,7 +202,7 @@ pub trait FlowCB: Send + Sync {
         Ok(())
     }
 
-    /// Called during component cleanup (e.g. `sr3rs cleanup`).
+    /// Called during component cleanup (e.g. `sr4p cleanup`).
     async fn on_cleanup(&mut self) -> anyhow::Result<()> {
         Ok(())
     }

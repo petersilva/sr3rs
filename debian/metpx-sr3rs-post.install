@@ -1,2 +1,2 @@
-debian/build/release/libsr3rs_post.so.0 usr/lib
-crates/sr3rs-post/include/sr3rs_post.h usr/include
+debian/build/release/libsr4p_post.so.0 usr/lib
+crates/sr4p-post/include/sr4p_post.h usr/include

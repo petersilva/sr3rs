@@ -2,7 +2,7 @@ use crate::config::Config;
 
 #[test]
 fn declared_env_is_applied_when_the_flow_is_built() {
-    const KEY: &str = "SR3RS_TEST_SCOPED_ENV";
+    const KEY: &str = "SR4P_TEST_SCOPED_ENV";
 
     let mut config = Config::default();
     config
@@ -18,7 +18,7 @@ fn declared_env_is_applied_when_the_flow_is_built() {
 
 #[test]
 fn declared_env_does_not_leak_between_configs_or_flows() {
-    const KEY: &str = "SR3RS_TEST_LEAK";
+    const KEY: &str = "SR4P_TEST_LEAK";
 
     let mut a = Config::default();
     a.parse_string(&format!("declare env {}=from_a", KEY), "a.conf").unwrap();

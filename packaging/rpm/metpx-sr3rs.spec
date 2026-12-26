@@ -1,11 +1,11 @@
 %global rust_toolchain 1.99.1
 
-Name:           metpx-sr3rs
+Name:           metpx-sr4p
 Version:        0.1.0
 Release:        1%{?dist}
 Summary:        Rust implementation of Sarracenia v3
 License:        GPL-2.0-only
-URL:            https://github.com/petersilva/sr3rs
+URL:            https://github.com/petersilva/sr4p
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  cmake
@@ -30,10 +30,10 @@ BuildRequires:  wayland-devel
 BuildRequires:  zlib-devel
 
 Requires:       python3
-Recommends:     metpx-sr3rs-ui
+Recommends:     metpx-sr4p-ui
 
 %description
-sr3rs publishes and consumes file-advertisement messages to distribute files
+sr4p publishes and consumes file-advertisement messages to distribute files
 through configurable data flows. This package includes the full command-line
 application and standalone flow poster.
 
@@ -43,7 +43,7 @@ Summary:        C ABI file-posting library for Sarracenia
 %ifarch x86_64 aarch64
 %package shim
 Summary:        Rust libc interposition shim for Sarracenia
-Requires:       metpx-sr3rs-post = %{version}-%{release}
+Requires:       metpx-sr4p-post = %{version}-%{release}
 %endif
 
 %description post
@@ -53,12 +53,12 @@ libc-interposition shims. This package also provides the public C header.
 %ifarch x86_64 aarch64
 %description shim
 Preloadable Rust shared library that announces selected file operations
-through sr3rs. Configure with SR_POST_CONFIG and load with LD_PRELOAD.
+through sr4p. Configure with SR_POST_CONFIG and load with LD_PRELOAD.
 %endif
 
 %package ui
 Summary:        Native configuration UI for Sarracenia
-Requires:       metpx-sr3rs = %{version}-%{release}
+Requires:       metpx-sr4p = %{version}-%{release}
 
 %description ui
 Standalone native graphical UI for viewing and editing Sarracenia
@@ -69,56 +69,56 @@ configurations.
 
 %build
 rustup run %{rust_toolchain} cargo build --locked --release \
-    -p sr3rs --bin sr3rs --bin sr3rs_post
+    -p sr4p --bin sr4p --bin sr4p_post
 rustup run %{rust_toolchain} cargo build --locked --release \
-    -p sr3rs-ui --bin sr3rs_ui
+    -p sr4p-ui --bin sr4p_ui
 rustup run %{rust_toolchain} cargo build --locked --release \
-    -p sr3rs-post --lib
+    -p sr4p-post --lib
 %ifarch x86_64 aarch64
 rustup run %{rust_toolchain} cargo build --locked --release \
-    -p sr3rs-shim --lib
+    -p sr4p-shim --lib
 %endif
 
 %check
 rustup run %{rust_toolchain} cargo test --locked --release --workspace --lib
 
 %install
-install -Dpm 0755 target/release/sr3rs \
-    %{buildroot}%{_bindir}/sr3rs
-install -Dpm 0755 target/release/sr3rs_post \
-    %{buildroot}%{_bindir}/sr3rs_post
-install -Dpm 0755 target/release/sr3rs_ui \
-    %{buildroot}%{_bindir}/sr3rs_ui
-install -Dpm 0755 target/release/libsr3rs_post.so \
-    %{buildroot}%{_libdir}/libsr3rs_post.so.0
-ln -s libsr3rs_post.so.0 %{buildroot}%{_libdir}/libsr3rs_post.so
-install -Dpm 0644 crates/sr3rs-post/include/sr3rs_post.h \
-    %{buildroot}%{_includedir}/sr3rs_post.h
+install -Dpm 0755 target/release/sr4p \
+    %{buildroot}%{_bindir}/sr4p
+install -Dpm 0755 target/release/sr4p_post \
+    %{buildroot}%{_bindir}/sr4p_post
+install -Dpm 0755 target/release/sr4p_ui \
+    %{buildroot}%{_bindir}/sr4p_ui
+install -Dpm 0755 target/release/libsr4p_post.so \
+    %{buildroot}%{_libdir}/libsr4p_post.so.0
+ln -s libsr4p_post.so.0 %{buildroot}%{_libdir}/libsr4p_post.so
+install -Dpm 0644 crates/sr4p-post/include/sr4p_post.h \
+    %{buildroot}%{_includedir}/sr4p_post.h
 %ifarch x86_64 aarch64
-install -Dpm 0755 target/release/libsr3rs_shim.so \
-    %{buildroot}%{_libdir}/libsr3rs_shim.so.0
-ln -s libsr3rs_shim.so.0 %{buildroot}%{_libdir}/libsr3rs_shim.so
+install -Dpm 0755 target/release/libsr4p_shim.so \
+    %{buildroot}%{_libdir}/libsr4p_shim.so.0
+ln -s libsr4p_shim.so.0 %{buildroot}%{_libdir}/libsr4p_shim.so
 %endif
 
 %files
 %license LICENSE.txt
 %doc README.md
-%{_bindir}/sr3rs
-%{_bindir}/sr3rs_post
+%{_bindir}/sr4p
+%{_bindir}/sr4p_post
 
 %files post
-%{_libdir}/libsr3rs_post.so.0
-%{_libdir}/libsr3rs_post.so
-%{_includedir}/sr3rs_post.h
+%{_libdir}/libsr4p_post.so.0
+%{_libdir}/libsr4p_post.so
+%{_includedir}/sr4p_post.h
 
 %ifarch x86_64 aarch64
 %files shim
-%{_libdir}/libsr3rs_shim.so.0
-%{_libdir}/libsr3rs_shim.so
+%{_libdir}/libsr4p_shim.so.0
+%{_libdir}/libsr4p_shim.so
 %endif
 
 %files ui
-%{_bindir}/sr3rs_ui
+%{_bindir}/sr4p_ui
 
 %changelog
 * Thu Dec 17 2026 Peter Silva <peter@bsqt.homeip.net> - 0.1.0-1

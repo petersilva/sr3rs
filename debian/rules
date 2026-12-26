@@ -14,15 +14,15 @@ override_dh_auto_configure:
 
 override_dh_auto_build:
 	rustup run $(RUST_TOOLCHAIN) cargo build --locked --release \
-		-p sr3rs --bin sr3rs --bin sr3rs_post
+		-p sr4p --bin sr4p --bin sr4p_post
 	rustup run $(RUST_TOOLCHAIN) cargo build --locked --release \
-		-p sr3rs-ui --bin sr3rs_ui
+		-p sr4p-ui --bin sr4p_ui
 	rustup run $(RUST_TOOLCHAIN) cargo build --locked --release \
-		-p sr3rs-post --lib
-	cp debian/build/release/libsr3rs_post.so debian/build/release/libsr3rs_post.so.0
+		-p sr4p-post --lib
+	cp debian/build/release/libsr4p_post.so debian/build/release/libsr4p_post.so.0
 	rustup run $(RUST_TOOLCHAIN) cargo build --locked --release \
-		-p sr3rs-shim --lib
-	cp debian/build/release/libsr3rs_shim.so debian/build/release/libsr3rs_shim.so.0
+		-p sr4p-shim --lib
+	cp debian/build/release/libsr4p_shim.so debian/build/release/libsr4p_shim.so.0
 
 override_dh_auto_test:
 	rustup run $(RUST_TOOLCHAIN) cargo test --locked --release --workspace --lib

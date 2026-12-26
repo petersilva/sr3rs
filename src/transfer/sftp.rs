@@ -1,5 +1,5 @@
 //
-// This file is part of sr3rs a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
+// This file is part of sr4p a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
 // Copyright (C) Peter Silva, 2026
 //
 
@@ -420,12 +420,12 @@ mod tests {
 
     #[test]
     fn absolute_sftp_base_path_does_not_need_a_trailing_slash() {
-        let base_path = "/home/peter/Sarracenia/sr3rs/crates/sr3rs-shim/tests/legacy/shim_dirA";
+        let base_path = "/home/peter/Sarracenia/sr4p/crates/sr4p-shim/tests/legacy/shim_dirA";
         let path = resolve_remote_path(base_path, "hoho", Path::new("/home/peter"));
 
         assert_eq!(
             path,
-            PathBuf::from("/home/peter/Sarracenia/sr3rs/crates/sr3rs-shim/tests/legacy/shim_dirA/hoho")
+            PathBuf::from("/home/peter/Sarracenia/sr4p/crates/sr4p-shim/tests/legacy/shim_dirA/hoho")
         );
     }
 

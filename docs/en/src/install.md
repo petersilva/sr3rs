@@ -17,10 +17,10 @@ We will be trying older ubuntu and redhat releases in the future.
 
 The build produces three packages:
 
-- `metpx-sr3rs` — full CLI and standalone flow poster.
-- `metpx-sr3rs-post` — posting-only C ABI shared library and C header.
-- `metpx-sr3rs-shim` — the interposing/shim posting library that uses the post library.
-- `metpx-sr3rs-ui` — native configuration graphical UI.
+- `metpx-sr4p` — full CLI and standalone flow poster.
+- `metpx-sr4p-post` — posting-only C ABI shared library and C header.
+- `metpx-sr4p-shim` — the interposing/shim posting library that uses the post library.
+- `metpx-sr4p-ui` — native configuration graphical UI.
 
 ## from Github
 
@@ -28,11 +28,11 @@ Download the required `.deb` files from the release. To install all components
 from a local build, use:
 
 ```
-sudo apt install ./metpx-sr3rs*.deb
+sudo apt install ./metpx-sr4p*.deb
 ```
 
 The posting packages install the C ABI library and its development files.
-Link C/C++ applications with `-lsr3rs_post`.
+Link C/C++ applications with `-lsr4p_post`.
 
 ## local build
 
@@ -44,11 +44,11 @@ Link C/C++ applications with `-lsr3rs_post`.
   sudo apt-get install -y --no-install-recommends devscripts equivs
   sudo mk-build-deps --install --remove --tool "apt-get -y --no-install-recommends" debian/control
 
-  git clone https://github.com/petersilva/sr3rs
-  cd sr3rs
+  git clone https://github.com/petersilva/sr4p
+  cd sr4p
   debuild --prepend-path="$HOME/.cargo/bin" -us -uc -b
 
-  dpkg -i ../metpx-sr3rs*.deb
+  dpkg -i ../metpx-sr4p*.deb
 
 ```
 
@@ -74,15 +74,15 @@ built on github.
     export PATH="$HOME/.cargo/bin:$PATH"
     rustup toolchain install 1.99.1 --profile minimal --no-self-update
 
-    git clone https://github.com/petersilva/sr3rs
-    cd sr3rs
+    git clone https://github.com/petersilva/sr4p
+    cd sr4p
     topdir="${RUNNER_TEMP}/rpmbuild"
     mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
 
-    git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar --prefix=metpx-sr3rs-0.1.0/ HEAD | gzip -n > "$topdir/SOURCES/metpx-sr3rs-0.1.0.tar.gz"
-    cp packaging/rpm/metpx-sr3rs.spec "$topdir/SPECS/"
+    git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar --prefix=metpx-sr4p-0.1.0/ HEAD | gzip -n > "$topdir/SOURCES/metpx-sr4p-0.1.0.tar.gz"
+    cp packaging/rpm/metpx-sr4p.spec "$topdir/SPECS/"
 
-    rpmbuild -bb --define "_topdir $topdir" "$topdir/SPECS/metpx-sr3rs.spec"
+    rpmbuild -bb --define "_topdir $topdir" "$topdir/SPECS/metpx-sr4p.spec"
 
 ```
 
@@ -92,11 +92,11 @@ built on github.
 Obtain source, Compile and install the package.  Binaries will be in ~/.cargo/bin.  Need to adjust PATH to include it.
 
 ```
-    git clone https://github.com/petersilva/sr3rs
-    cd sr3rs
+    git clone https://github.com/petersilva/sr4p
+    cd sr4p
     cargo install --path="."
-    cargo install --path="crates/sr3rs-ui" --bin sr3rs_ui
-    cargo build --release -p sr3rs-shim -p sr3rs-post                                                                                                                                 
-    install -d "$HOME/.local/lib/sr3rs"                                                                                                                                               
-    install -m 755 target/release/libsr3rs_shim.so target/release/libsr3rs_post.so "$HOME/.local/lib/sr3rs"  
+    cargo install --path="crates/sr4p-ui" --bin sr4p_ui
+    cargo build --release -p sr4p-shim -p sr4p-post                                                                                                                                 
+    install -d "$HOME/.local/lib/sr4p"                                                                                                                                               
+    install -m 755 target/release/libsr4p_shim.so target/release/libsr4p_post.so "$HOME/.local/lib/sr4p"  
 ```

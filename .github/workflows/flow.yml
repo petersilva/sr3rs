@@ -82,8 +82,8 @@ jobs:
       fail-fast: false
       matrix:
        # NB: no_mirror and partitioned_flow are excluded ON PURPOSE -- their flow_* scripts in
-       # sr_insects have never been ported to sr3rs and are still Python-era. Enabling them here
-       # yields failures that are unported harness, not sr3rs regressions. Do not uncomment them
+       # sr_insects have never been ported to sr4p and are still Python-era. Enabling them here
+       # yields failures that are unported harness, not sr4p regressions. Do not uncomment them
        # to "complete" the matrix.
        which_test: [ static_flow, flakey_broker, dynamic_flow, restart_server, multi_static_flow ]
        osver: [ "ubuntu-26.04", "ubuntu-24.04" ]
@@ -113,16 +113,16 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Download sr3rs package for this Ubuntu release
+      - name: Download sr4p package for this Ubuntu release
         uses: actions/download-artifact@v7
         with:
-          name: metpx-sr3rs-${{ matrix.osver }}-amd64
-          path: ${{ runner.temp }}/sr3rs-deb
+          name: metpx-sr4p-${{ matrix.osver }}-amd64
+          path: ${{ runner.temp }}/sr4p-deb
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y "${RUNNER_TEMP}/sr3rs-deb/"*.deb
+          sudo apt-get install -y "${RUNNER_TEMP}/sr4p-deb/"*.deb
           travis/flow_autoconfig.sh
           travis/ssh_localhost.sh
 
@@ -223,21 +223,21 @@ jobs:
           # `bash -e` that aborts the whole block -- so mkdir/cd/tar never run
           # and the artifact (including the apt logs) is silently lost.
           killall flow_post.sh 2>/dev/null || true
-          sr3rs stop --dangerWillRobinson=1 || true
+          sr4p stop --dangerWillRobinson=1 || true
           # mkdir first: if an early step (e.g. Install dependencies) failed,
           # no test ever ran, this dir would not exist, and cd would abort the
           # step -- losing the apt logs that explain the failure.
-          mkdir -p ${HOME}/.cache/sr3rs
-          cd ${HOME}/.cache/sr3rs/
-          tar -czf ${HOME}/cache_sr3rs.tar.gz *
+          mkdir -p ${HOME}/.cache/sr4p
+          cd ${HOME}/.cache/sr4p/
+          tar -czf ${HOME}/cache_sr4p.tar.gz *
       
       - name: Save run artifacts
         if: always()
         uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
-          name: sr3rs_${{ matrix.which_test }}_${{ matrix.osver }}_state_${{ github.sha }}
-          path: ~/cache_sr3rs.tar.gz
+          name: sr4p_${{ matrix.which_test }}_${{ matrix.osver }}_state_${{ github.sha }}
+          path: ~/cache_sr4p.tar.gz
 
   run_legacy_shim_tests:
     name: Shim Library tests on Ubuntu ${{ matrix.ubuntu }} (${{ matrix.arch }})

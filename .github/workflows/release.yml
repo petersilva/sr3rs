@@ -36,7 +36,7 @@ jobs:
       - name: Download Debian and RPM build artifacts
         uses: actions/download-artifact@v7
         with:
-          pattern: metpx-sr3rs-*
+          pattern: metpx-sr4p-*
           path: ${{ runner.temp }}/release-packages
           merge-multiple: false
 
@@ -93,7 +93,7 @@ jobs:
           set -euo pipefail
 
           tag="${{ steps.release-metadata.outputs.tag }}"
-          title="sr3rs ${tag}"
+          title="sr4p ${tag}"
           notes_file="${RUNNER_TEMP}/release-notes.md"
 
           if is_draft="$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null)"; then

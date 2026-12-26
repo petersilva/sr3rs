@@ -63,7 +63,7 @@ jobs:
         run: |
           mkdir -p artifacts
           find .. -maxdepth 1 -type f \
-            -name 'metpx-sr3rs*.deb' \
+            -name 'metpx-sr4p*.deb' \
             ! -name '*-dbgsym.deb' \
             -exec cp -- '{}' artifacts/ \;
           test -n "$(find artifacts -maxdepth 1 -type f -name '*.deb' -print -quit)"
@@ -74,7 +74,7 @@ jobs:
       - name: Upload package artifact
         uses: actions/upload-artifact@v7
         with:
-          name: metpx-sr3rs-ubuntu-${{ matrix.ubuntu }}-${{ matrix.arch }}
+          name: metpx-sr4p-ubuntu-${{ matrix.ubuntu }}-${{ matrix.arch }}
           path: artifacts/*.deb
           if-no-files-found: error
           retention-days: 5

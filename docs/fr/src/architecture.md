@@ -1,3 +1,3 @@
 # Architecture
 
-Documentation de l'architecture de sr3rs.
+Documentation de l'architecture de sr4p.

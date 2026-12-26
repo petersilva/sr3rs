@@ -1,0 +1,16 @@
+[package]
+name = "sr4p-shim"
+version.workspace = true
+edition = "2021"
+license-file = "../../LICENSE.txt"
+authors = ["Peter Silva", "See AUTHORS.txt"]
+
+[lib]
+name = "sr4p_shim"
+crate-type = ["cdylib"]
+
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3.10"

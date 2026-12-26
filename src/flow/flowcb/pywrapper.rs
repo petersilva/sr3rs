@@ -1,5 +1,5 @@
 //
-// This file is part of sr3rs a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
+// This file is part of sr4p a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
 // Copyright (C) Peter Silva, 2026
 //
 
@@ -98,7 +98,7 @@ fn expand_home(p: &str) -> PathBuf {
 ///  1. `<config dir>/plugins` -- user and flow-test drop-ins.  This mirrors
 ///     what Python itself does in `sarracenia/config/__init__.py`, which runs
 ///     `sys.path.insert(0, get_user_config_dir() + "/plugins")`.
-///  2. each entry of `$SR3RS_PYTHON_PLUGINS_DIR`, a list separated by
+///  2. each entry of `$SR4P_PYTHON_PLUGINS_DIR`, a list separated by
 ///     `PATH_LIST_SEPARATOR` (`:` on unix) of directories that
 ///     *contain* a `sarracenia` package -- typically a `git clone` of the
 ///     Python sr3 tree, checked out on the branch whose flowcb plugins should
@@ -106,7 +106,7 @@ fn expand_home(p: &str) -> PathBuf {
 ///     over an installed `sarracenia`.
 ///
 /// Deliberately not searched: the current working directory, and any path
-/// baked in at build time.  `SR3RS_PYTHON_PLUGINS_DIR` names the Python
+/// baked in at build time.  `SR4P_PYTHON_PLUGINS_DIR` names the Python
 /// plugins only; native Rust plugins are compiled in (`flowcb::get_plugin`)
 /// and have no search path at all.
 fn python_plugin_roots() -> Vec<PathBuf> {
@@ -117,7 +117,7 @@ fn python_plugin_roots() -> Vec<PathBuf> {
         roots.push(user_dir);
     }
 
-    match std::env::var("SR3RS_PYTHON_PLUGINS_DIR") {
+    match std::env::var("SR4P_PYTHON_PLUGINS_DIR") {
         Ok(value) => {
             for entry in value.split(PATH_LIST_SEPARATOR) {
                 let entry = entry.trim();
@@ -130,12 +130,12 @@ fn python_plugin_roots() -> Vec<PathBuf> {
                         roots.push(path);
                     }
                 } else {
-                    crate::warn!("$SR3RS_PYTHON_PLUGINS_DIR entry '{}' does not exist, ignoring", entry);
+                    crate::warn!("$SR4P_PYTHON_PLUGINS_DIR entry '{}' does not exist, ignoring", entry);
                 }
             }
         }
         Err(std::env::VarError::NotPresent) => {}
-        Err(e) => crate::warn!("could not read $SR3RS_PYTHON_PLUGINS_DIR: {}", e),
+        Err(e) => crate::warn!("could not read $SR4P_PYTHON_PLUGINS_DIR: {}", e),
     }
 
     roots
@@ -161,7 +161,7 @@ fn python_plugin_roots() -> Vec<PathBuf> {
 const SEED_SOURCE: &str = r#"
 import importlib, importlib.util, os, sys
 
-def _sr3rs_seed(root):
+def _sr4p_seed(root):
     base = os.path.join(root, 'sarracenia')
     if not os.path.isdir(base):
         return 0, []
@@ -231,7 +231,7 @@ fn ensure_plugin_path(py: Python) -> PyResult<Vec<PathBuf>> {
             continue;
         }
         py.run(SEED_SOURCE, None, None)?;
-        let seed_fn = py.import("__main__")?.getattr("_sr3rs_seed")?;
+        let seed_fn = py.import("__main__")?.getattr("_sr4p_seed")?;
         let (count, skipped): (usize, Vec<String>) = seed_fn.call1((root.to_string_lossy().to_string(),))?.extract()?;
         crate::debug!("seeded {} module(s) from python plugin overlay {}", count, root.display());
         for reason in &skipped {
@@ -377,7 +377,7 @@ impl PyWrapperPlugin {
             // Say what the variable actually holds.  "Not found" and "not set"
             // are different mistakes and a single catch-all sentence hides the
             // one the user actually made.
-            let env = match std::env::var("SR3RS_PYTHON_PLUGINS_DIR") {
+            let env = match std::env::var("SR4P_PYTHON_PLUGINS_DIR") {
                 Ok(v) => format!("'{}'", v),
                 Err(std::env::VarError::NotPresent) => "<unset>".to_string(),
                 Err(other) => format!("<unreadable: {}>", other),
@@ -392,7 +392,7 @@ impl PyWrapperPlugin {
                  {}\n  \
                  class:  '{}'\n  \
                  searched, highest priority first: {}\n  \
-                 $SR3RS_PYTHON_PLUGINS_DIR = {}\n  \
+                 $SR4P_PYTHON_PLUGINS_DIR = {}\n  \
                  error: {:?}",
                 factory_path,
                 tried,
@@ -720,7 +720,7 @@ mod tests {
     use super::*;
 
     lazy_static::lazy_static! {
-        /// `$SR3RS_PYTHON_PLUGINS_DIR` is process-global, so the tests that
+        /// `$SR4P_PYTHON_PLUGINS_DIR` is process-global, so the tests that
         /// write it must not overlap each other.
         static ref ENV_LOCK: Mutex<()> = Mutex::new(());
     }
@@ -816,9 +816,9 @@ mod tests {
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
 
-        let saved = std::env::var("SR3RS_PYTHON_PLUGINS_DIR");
+        let saved = std::env::var("SR4P_PYTHON_PLUGINS_DIR");
         std::env::set_var(
-            "SR3RS_PYTHON_PLUGINS_DIR",
+            "SR4P_PYTHON_PLUGINS_DIR",
             format!(
                 "{}{}{}{}{}",
                 a.display(),
@@ -832,8 +832,8 @@ mod tests {
         let roots = python_plugin_roots();
 
         match saved {
-            Ok(v) => std::env::set_var("SR3RS_PYTHON_PLUGINS_DIR", v),
-            Err(_) => std::env::remove_var("SR3RS_PYTHON_PLUGINS_DIR"),
+            Ok(v) => std::env::set_var("SR4P_PYTHON_PLUGINS_DIR", v),
+            Err(_) => std::env::remove_var("SR4P_PYTHON_PLUGINS_DIR"),
         }
 
         // The config-dir entry may or may not be present and is not ours to
@@ -852,35 +852,35 @@ mod tests {
         // test pass or fail depending on whether sr3 happens to be pip
         // installed on the machine running it.
         let dir = tempfile::tempdir().unwrap();
-        let saved = std::env::var("SR3RS_PYTHON_PLUGINS_DIR");
-        std::env::set_var("SR3RS_PYTHON_PLUGINS_DIR", dir.path().to_string_lossy().to_string());
+        let saved = std::env::var("SR4P_PYTHON_PLUGINS_DIR");
+        std::env::set_var("SR4P_PYTHON_PLUGINS_DIR", dir.path().to_string_lossy().to_string());
 
-        let err = match PyWrapperPlugin::new("filter.sr3rs_no_such_plugin", &Config::new()) {
+        let err = match PyWrapperPlugin::new("filter.sr4p_no_such_plugin", &Config::new()) {
             Ok(_) => panic!("expected the plugin load to fail"),
             Err(e) => e,
         };
 
         match saved {
-            Ok(v) => std::env::set_var("SR3RS_PYTHON_PLUGINS_DIR", v),
-            Err(_) => std::env::remove_var("SR3RS_PYTHON_PLUGINS_DIR"),
+            Ok(v) => std::env::set_var("SR4P_PYTHON_PLUGINS_DIR", v),
+            Err(_) => std::env::remove_var("SR4P_PYTHON_PLUGINS_DIR"),
         }
 
         let msg = format!("{:#}", err);
         assert!(
-            msg.contains("'filter.sr3rs_no_such_plugin' ->"),
+            msg.contains("'filter.sr4p_no_such_plugin' ->"),
             "first attempt missing: {}",
             msg
         );
         assert!(
-            msg.contains("'sarracenia.flowcb.filter.sr3rs_no_such_plugin' ->"),
+            msg.contains("'sarracenia.flowcb.filter.sr4p_no_such_plugin' ->"),
             "second attempt missing: {}",
             msg
         );
-        assert!(msg.contains("Sr3rs_no_such_plugin"), "class name missing: {}", msg);
+        assert!(msg.contains("Sr4p_no_such_plugin"), "class name missing: {}", msg);
         // The variable must be echoed verbatim: "set but pointing nowhere" and
         // "unset" are different mistakes.
         assert!(
-            msg.contains(&format!("$SR3RS_PYTHON_PLUGINS_DIR = '{}'", dir.path().display())),
+            msg.contains(&format!("$SR4P_PYTHON_PLUGINS_DIR = '{}'", dir.path().display())),
             "raw env var missing: {}",
             msg
         );
@@ -892,14 +892,14 @@ mod tests {
 
         // Stand in for an installed copy: a site-packages entry, or the
         // `__editable__*.pth` a `pip install -e` drops in, already sitting on
-        // sys.path before sr3rs ever runs.  A plugin present in both must come
-        // from $SR3RS_PYTHON_PLUGINS_DIR.
+        // sys.path before sr4p ever runs.  A plugin present in both must come
+        // from $SR4P_PYTHON_PLUGINS_DIR.
         let checkout = tempfile::tempdir().unwrap();
         let site = tempfile::tempdir().unwrap();
         let site_str = site.path().to_string_lossy().to_string();
 
-        let saved = std::env::var("SR3RS_PYTHON_PLUGINS_DIR");
-        std::env::set_var("SR3RS_PYTHON_PLUGINS_DIR", checkout.path().to_string_lossy().to_string());
+        let saved = std::env::var("SR4P_PYTHON_PLUGINS_DIR");
+        std::env::set_var("SR4P_PYTHON_PLUGINS_DIR", checkout.path().to_string_lossy().to_string());
 
         let positions = Python::with_gil(|py| -> Vec<String> {
             let path = py.import("sys").unwrap().getattr("path").unwrap();
@@ -917,8 +917,8 @@ mod tests {
         });
 
         match saved {
-            Ok(v) => std::env::set_var("SR3RS_PYTHON_PLUGINS_DIR", v),
-            Err(_) => std::env::remove_var("SR3RS_PYTHON_PLUGINS_DIR"),
+            Ok(v) => std::env::set_var("SR4P_PYTHON_PLUGINS_DIR", v),
+            Err(_) => std::env::remove_var("SR4P_PYTHON_PLUGINS_DIR"),
         }
 
         let checkout_str = checkout.path().to_string_lossy().to_string();
@@ -946,24 +946,24 @@ mod tests {
         // No `sarracenia/__init__.py`: a namespace portion that would lose to
         // any installed copy unless we seed it.
         let dir = tempfile::tempdir().unwrap();
-        let module_file = dir.path().join("sarracenia").join("flowcb").join("sr3rs_test_overlay.py");
+        let module_file = dir.path().join("sarracenia").join("flowcb").join("sr4p_test_overlay.py");
         std::fs::create_dir_all(module_file.parent().unwrap()).unwrap();
         std::fs::write(&module_file, "MARKER = 'from_the_overlay'\n").unwrap();
 
-        let saved = std::env::var("SR3RS_PYTHON_PLUGINS_DIR");
-        std::env::set_var("SR3RS_PYTHON_PLUGINS_DIR", dir.path().to_string_lossy().to_string());
+        let saved = std::env::var("SR4P_PYTHON_PLUGINS_DIR");
+        std::env::set_var("SR4P_PYTHON_PLUGINS_DIR", dir.path().to_string_lossy().to_string());
 
         let roots = Python::with_gil(|py| ensure_plugin_path(py).unwrap());
 
         match saved {
-            Ok(v) => std::env::set_var("SR3RS_PYTHON_PLUGINS_DIR", v),
-            Err(_) => std::env::remove_var("SR3RS_PYTHON_PLUGINS_DIR"),
+            Ok(v) => std::env::set_var("SR4P_PYTHON_PLUGINS_DIR", v),
+            Err(_) => std::env::remove_var("SR4P_PYTHON_PLUGINS_DIR"),
         }
 
         assert!(roots.contains(&dir.path().to_path_buf()));
 
         Python::with_gil(|py| {
-            let m = py.import("sarracenia.flowcb.sr3rs_test_overlay").unwrap();
+            let m = py.import("sarracenia.flowcb.sr4p_test_overlay").unwrap();
             let marker: String = m.getattr("MARKER").unwrap().extract().unwrap();
             assert_eq!(marker, "from_the_overlay");
             let origin: String = m.getattr("__file__").unwrap().extract().unwrap();

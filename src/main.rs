@@ -1,5 +1,5 @@
 //
-// This file is part of sr3rs a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
+// This file is part of sr4p a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
 // Copyright (C) Peter Silva, 2026
 //
 
@@ -10,11 +10,11 @@ use axum::{
     Json, Router,
 };
 use clap::{Parser, Subcommand};
-use sr3rs::config::paths;
-use sr3rs::flow::{sender::SenderFlow, subscribe::SubscribeFlow, Flow, Worklist};
-use sr3rs::ui::{ConfigInfo, IoBackend, NativeBackend};
-use sr3rs::utils::{detect_component, is_process_running, resolve_patterns, setup_logging, stop_instances, StopTarget};
-use sr3rs::Config;
+use sr4p::config::paths;
+use sr4p::flow::{sender::SenderFlow, subscribe::SubscribeFlow, Flow, Worklist};
+use sr4p::ui::{ConfigInfo, IoBackend, NativeBackend};
+use sr4p::utils::{detect_component, is_process_running, resolve_patterns, setup_logging, stop_instances, StopTarget};
+use sr4p::Config;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
@@ -152,7 +152,7 @@ enum Commands {
     Sanity {},
 }
 
-fn get_user_declaration_hosts(cfg: &Config, admins: &std::collections::HashMap<String, sr3rs::broker::Broker>) -> Vec<String> {
+fn get_user_declaration_hosts(cfg: &Config, admins: &std::collections::HashMap<String, sr4p::broker::Broker>) -> Vec<String> {
     let mut hs = std::collections::HashSet::new();
     // User declarations are applied on admin/feeder brokers only. A flow's
     // subscription or publisher brokers may be remote public services; their
@@ -175,7 +175,7 @@ fn get_user_declaration_hosts(cfg: &Config, admins: &std::collections::HashMap<S
     }
 }
 
-async fn declare_rabbitmq_user(admin_broker: &sr3rs::broker::Broker, username: &str, password: &str, role: &str) -> Result<()> {
+async fn declare_rabbitmq_user(admin_broker: &sr4p::broker::Broker, username: &str, password: &str, role: &str) -> Result<()> {
     let client = reqwest::Client::new();
     let hostname = admin_broker.url.host_str().unwrap_or("localhost");
     let port = if admin_broker.url.scheme() == "amqps" { 15671 } else { 15672 };
@@ -189,7 +189,7 @@ async fn declare_rabbitmq_user(admin_broker: &sr3rs::broker::Broker, username: &
     let admin_user = admin_broker.url.username();
     let admin_pass = admin_broker.url.password().unwrap_or("");
 
-    sr3rs::info!(
+    sr4p::info!(
         "Declaring user {} with role {} on broker {}",
         username,
         role,
@@ -257,8 +257,8 @@ async fn declare_rabbitmq_user(admin_broker: &sr3rs::broker::Broker, username: &
 
 struct DeclarationPlan {
     loaded_configs: Vec<(String, String, Config)>,
-    users: Vec<(String, String, String, sr3rs::broker::Broker)>,
-    admin_exchanges: Vec<(String, sr3rs::broker::Broker, std::time::Duration)>,
+    users: Vec<(String, String, String, sr4p::broker::Broker)>,
+    admin_exchanges: Vec<(String, sr4p::broker::Broker, std::time::Duration)>,
 }
 
 fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Result<DeclarationPlan> {
@@ -309,7 +309,7 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
         }
     }
 
-    let mut cred_db = sr3rs::config::credentials::CredentialDb::new();
+    let mut cred_db = sr4p::config::credentials::CredentialDb::new();
     let cred_file = paths::get_user_config_dir().join("credentials.conf");
     if let Err(e) = cred_db.load(&cred_file) {
         log::warn!("Failed to load credentials from {}: {}", cred_file.display(), e);
@@ -414,7 +414,7 @@ async fn declare_until_success(config_patterns: Vec<String>, declare_users: bool
                 continue;
             }
             let host = broker.url.host_str().unwrap_or("localhost");
-            let declaration = match sr3rs::moth::MothFactory::new_with_timeout(broker, false, *timeout).await {
+            let declaration = match sr4p::moth::MothFactory::new_with_timeout(broker, false, *timeout).await {
                 Ok(mut moth) => {
                     let result = moth.declare_exchange(exchange, "topic").await;
                     let _ = moth.close().await;
@@ -550,12 +550,12 @@ async fn retry_declarations_after_failure(
     max_retry_delay: std::time::Duration,
 ) {
     if failures.is_empty() {
-        sr3rs::error!("Declaration is incomplete; retrying in {} seconds.", retry_delay.as_secs());
+        sr4p::error!("Declaration is incomplete; retrying in {} seconds.", retry_delay.as_secs());
     } else {
         for failure in failures {
-            sr3rs::error!("Declaration pending: {}", failure);
+            sr4p::error!("Declaration pending: {}", failure);
         }
-        sr3rs::error!("Retrying pending declarations in {} seconds.", retry_delay.as_secs());
+        sr4p::error!("Retrying pending declarations in {} seconds.", retry_delay.as_secs());
     }
     tokio::time::sleep(*retry_delay).await;
     *retry_delay = (*retry_delay * 2).min(max_retry_delay);
@@ -588,7 +588,7 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
         if let Err(e) = std::fs::remove_file(&subscriptions_json) {
             log::error!("Failed to remove {}: {}", subscriptions_json.display(), e);
         } else {
-            sr3rs::info!("Removed {}", subscriptions_json.display());
+            sr4p::info!("Removed {}", subscriptions_json.display());
         }
     }
 
@@ -597,7 +597,7 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
         if let Err(e) = std::fs::remove_file(&dot_state_json) {
             log::error!("Failed to remove {}: {}", dot_state_json.display(), e);
         } else {
-            sr3rs::info!("Removed {}", dot_state_json.display());
+            sr4p::info!("Removed {}", dot_state_json.display());
         }
     }
 
@@ -668,7 +668,7 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
 
 /// Pass a flow that would not build through the logger, then hand it back.
 ///
-/// `sr3rs start` launches `run-instance` with stderr on `/dev/null`, and
+/// `sr4p start` launches `run-instance` with stderr on `/dev/null`, and
 /// `setup_logging_with_perm(Some(log_file))` chains only the log file.  So the
 /// message Rust prints when `main` returns an `Err` reaches nobody at all, and
 /// a flow that dies on a missing plugin looks exactly like one that never
@@ -776,7 +776,7 @@ async fn main() -> Result<()> {
             let token_clone = token.clone();
             tokio::spawn(async move {
                 tokio::signal::ctrl_c().await.expect("Failed to listen for ctrl_c");
-                sr3rs::info!("Ctrl+C received, shutting down gracefully...");
+                sr4p::info!("Ctrl+C received, shutting down gracefully...");
                 token_clone.cancel();
             });
 
@@ -798,7 +798,7 @@ async fn main() -> Result<()> {
                 let _ = std::fs::remove_file(p);
             }
             if let Err(ref e) = res {
-                sr3rs::error!("Foreground failed: {:?}", e);
+                sr4p::error!("Foreground failed: {:?}", e);
             }
             res?;
         }
@@ -824,7 +824,7 @@ async fn main() -> Result<()> {
                 // Skip interactive components for start command unless sleep > 0
                 let is_interactive = (comp == "post" || comp == "cpost") && config.sleep.is_zero();
                 if is_interactive {
-                    sr3rs::info!("Skipping start for interactive component: {} ({})", comp, config_file);
+                    sr4p::info!("Skipping start for interactive component: {} ({})", comp, config_file);
                     continue;
                 }
 
@@ -894,7 +894,7 @@ async fn main() -> Result<()> {
 
             // Collect every instance of every configuration before signalling any of
             // them: stop_instances() signals the whole fleet first and only then waits
-            // ( see sr3rs::utils::stop_instances ). Stopping configuration by
+            // ( see sr4p::utils::stop_instances ). Stopping configuration by
             // configuration gave each one a fresh budget while the ones already
             // signalled were still winding down, so a poster could be dead for seconds
             // before the subscriber that feeds it was even asked to stop -- and
@@ -944,7 +944,7 @@ async fn main() -> Result<()> {
                 }
 
                 // Also check for strays matching this component/config
-                let strays = sr3rs::utils::find_stray_processes();
+                let strays = sr4p::utils::find_stray_processes();
                 for stray in strays {
                     if stray.component.as_deref() == Some(&comp) && stray.config_file.as_deref() == config_name {
                         let p_i32 = stray.pid as i32;
@@ -1168,7 +1168,7 @@ async fn main() -> Result<()> {
                 );
             }
 
-            let strays = sr3rs::utils::find_stray_processes();
+            let strays = sr4p::utils::find_stray_processes();
             if !strays.is_empty() {
                 println!();
                 println!("Stray Processes (running without pidfile):");
@@ -1323,25 +1323,25 @@ async fn main() -> Result<()> {
                 biased;
                 signal = tokio::signal::ctrl_c() => {
                     signal?;
-                    sr3rs::warn!("Declaration interrupted by Ctrl-C.");
+                    sr4p::warn!("Declaration interrupted by Ctrl-C.");
                     anyhow::bail!("Declaration interrupted by Ctrl-C.");
                 },
                 result = declare_until_success(config_patterns, cli.users) => result?,
             }
         }
         Commands::View => {
-            // Find the sr3rs_ui binary. It should be in the same directory as the current executable.
+            // Find the sr4p_ui binary. It should be in the same directory as the current executable.
             let current_exe = std::env::current_exe()?;
-            let ui_exe = current_exe.with_file_name("sr3rs_ui");
+            let ui_exe = current_exe.with_file_name("sr4p_ui");
 
             if !ui_exe.exists() {
                 anyhow::bail!(
-                    "sr3rs_ui binary not found at {}. Please build it with 'cargo build --bin sr3rs_ui'",
+                    "sr4p_ui binary not found at {}. Please build it with 'cargo build --bin sr4p_ui'",
                     ui_exe.display()
                 );
             }
 
-            sr3rs::info!("Starting UI: {}", ui_exe.display());
+            sr4p::info!("Starting UI: {}", ui_exe.display());
             let mut cmd = Command::new(ui_exe);
             if let Some(ref cd) = cli.config_dir {
                 cmd.arg("--configDir").arg(cd);
@@ -1350,8 +1350,8 @@ async fn main() -> Result<()> {
         }
         Commands::WebUi { port } => {
             setup_logging(log_level, None)?;
-            sr3rs::info!("Starting Web UI server on port {}", port);
-            sr3rs::info!("Open http://localhost:{} in your browser", port);
+            sr4p::info!("Starting Web UI server on port {}", port);
+            sr4p::info!("Open http://localhost:{} in your browser", port);
 
             // Serve the 'dist' directory for static files (Wasm, HTML, JS)
             let serve_dir =
@@ -1444,13 +1444,13 @@ async fn main() -> Result<()> {
                         }
 
                         if has_gather_work {
-                            sr3rs::info!("pending files waiting: looping...");
+                            sr4p::info!("pending files waiting: looping...");
                             let _ = flow.housekeeping().await;
                             tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
                             continue;
                         }
                         if has_retries && retry_empty_before_exit {
-                            sr3rs::info!("retryEmptyBeforeExit=true: retrying messages left in retry queues...");
+                            sr4p::info!("retryEmptyBeforeExit=true: retrying messages left in retry queues...");
                             let _ = flow.housekeeping().await;
                             tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
                             continue;
@@ -1458,11 +1458,11 @@ async fn main() -> Result<()> {
                         if has_retries {
                             if !final_attempt_done {
                                 final_attempt_done = true;
-                                sr3rs::info!("rotating pending retries into the active queue for a final attempt...");
+                                sr4p::info!("rotating pending retries into the active queue for a final attempt...");
                                 let _ = flow.housekeeping().await;
                                 continue;
                             }
-                            sr3rs::info!("retry queues still hold messages; leaving them for the next run.");
+                            sr4p::info!("retry queues still hold messages; leaving them for the next run.");
                             let _ = flow.housekeeping().await;
                         }
                         break;
@@ -1480,7 +1480,7 @@ async fn main() -> Result<()> {
                             }
                         }
                         if !has_gather_work && has_retries {
-                            sr3rs::info!("pending retries waiting: rotating queues...");
+                            sr4p::info!("pending retries waiting: rotating queues...");
                             let _ = flow.housekeeping().await;
                             tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
                         }
@@ -1492,7 +1492,7 @@ async fn main() -> Result<()> {
                     let _ = cb.on_stop().await;
                 }
                 flow.shutdown().await?;
-                sr3rs::info!(
+                sr4p::info!(
                     "Successfully announced {} files (out of {} found) using {}.",
                     total_announced,
                     total_found,
@@ -1518,14 +1518,14 @@ async fn main() -> Result<()> {
             }
 
             for config_file in configs {
-                sr3rs::info!("Cleaning up and removing configuration: {}", config_file);
+                sr4p::info!("Cleaning up and removing configuration: {}", config_file);
                 let state_dir = cleanup_config(&config_file).await;
 
                 if std::path::Path::new(&config_file).exists() {
                     if let Err(e) = std::fs::remove_file(&config_file) {
                         log::error!("Failed to remove configuration file {}: {}", config_file, e);
                     } else {
-                        sr3rs::info!("Removed configuration file {}", config_file);
+                        sr4p::info!("Removed configuration file {}", config_file);
                     }
                 }
 
@@ -1534,7 +1534,7 @@ async fn main() -> Result<()> {
                         if let Err(e) = std::fs::remove_dir_all(&state_dir) {
                             log::error!("Failed to remove state directory {}: {}", state_dir.display(), e);
                         } else {
-                            sr3rs::info!("Removed state directory {}", state_dir.display());
+                            sr4p::info!("Removed state directory {}", state_dir.display());
                         }
                     }
                 }
@@ -1565,8 +1565,8 @@ async fn main() -> Result<()> {
             let pid_file =
                 paths::get_pid_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), instance);
 
-            sr3rs::utils::setup_logging_with_perm(log_level, Some(log_file.clone()), config.perm_log)?;
-            sr3rs::info!(
+            sr4p::utils::setup_logging_with_perm(log_level, Some(log_file.clone()), config.perm_log)?;
+            sr4p::info!(
                 "Instance {} starting. Log: {}, PID: {}",
                 instance,
                 log_file.display(),
@@ -1588,7 +1588,7 @@ async fn main() -> Result<()> {
                     _ = tokio::signal::ctrl_c() => {},
                     _ = sigterm.recv() => {},
                 }
-                sr3rs::info!("Shutdown signal received, shutting down instance {}...", instance);
+                sr4p::info!("Shutdown signal received, shutting down instance {}...", instance);
                 token_clone.cancel();
             });
 
@@ -1608,13 +1608,13 @@ async fn main() -> Result<()> {
 
             let _ = std::fs::remove_file(pid_file);
             if let Err(ref e) = res {
-                sr3rs::error!("Instance {} of {} failed: {:?}", instance, config_file, e);
+                sr4p::error!("Instance {} of {} failed: {:?}", instance, config_file, e);
             }
             res?;
         }
         Commands::Convert { configs } => {
             setup_logging(log_level, None)?;
-            sr3rs::config::convert::convert_all(&configs, wololo, danger_will_robinson)?;
+            sr4p::config::convert::convert_all(&configs, wololo, danger_will_robinson)?;
         }
         Commands::Sanity {} => {
             log::warn!("Sanity not implemented");

@@ -11,7 +11,7 @@
 sudo apt -y install mosquitto mosquitto-clients
 
 # Setup basic configs
-mkdir -p ~/.config/sr3 ~/.config/sr3rs
+mkdir -p ~/.config/sr3 ~/.config/sr4p
 
 # NB: MQP is deliberately NOT touched here. It is a RUN option, set by
 # flow.yml (matrix.mqp -> env.MQP) and written into default.conf by
@@ -27,7 +27,7 @@ mkdir -p ~/.config/sr3 ~/.config/sr3rs
 # Passwords come from whichever credentials file exists: flow_autoconfig.sh
 # now writes ~/.config/sr3/credentials.conf, but don't assume it.
 CRED_SRC=~/.config/sr3/credentials.conf
-[ -f "${CRED_SRC}" ] || CRED_SRC=~/.config/sr3rs/credentials.conf
+[ -f "${CRED_SRC}" ] || CRED_SRC=~/.config/sr4p/credentials.conf
 ADMIN_PASSWORD="`grep -e 'amqp://bunnymaster:.*@localhost' "${CRED_SRC}" 2>/dev/null | head -1 | sed 's+amqp:\/\/bunnymaster:++;s+@localhost.*$++'`"
 OTHER_PASSWORD="`grep -e 'amqp://tsource:.*@localhost' "${CRED_SRC}" 2>/dev/null | head -1 | sed 's+amqp:\/\/tsource:++;s+@localhost.*$++'`"
 
@@ -38,10 +38,10 @@ if [ -z "${ADMIN_PASSWORD}" ] || [ -z "${OTHER_PASSWORD}" ]; then
     exit 1
 fi
 
-# sr3rs resolves credentials via get_user_config_dir() == ~/.config/sr3rs, NOT
-# ~/.config/sr3. Writing mqtt entries only to ~/.config/sr3 means sr3rs cannot
+# sr4p resolves credentials via get_user_config_dir() == ~/.config/sr4p, NOT
+# ~/.config/sr3. Writing mqtt entries only to ~/.config/sr3 means sr4p cannot
 # authenticate to mosquitto. Land them in both.
-for DEST in ~/.config/sr3/credentials.conf ~/.config/sr3rs/credentials.conf; do
+for DEST in ~/.config/sr3/credentials.conf ~/.config/sr4p/credentials.conf; do
     [ -f "${DEST}" ] || continue
     if grep -q '^mqtt://' "${DEST}"; then
         echo "mqtt credentials already present in ${DEST}"

@@ -15,10 +15,10 @@ set -x
 # `set -e` still stops the script AND we can see why.
 #
 # Logs go to the artifact directory, not /tmp, so they survive in
-# cache_sr3rs.tar.gz even when this step is the one that fails.
+# cache_sr4p.tar.gz even when this step is the one that fails.
 apt_run() {
     local tag="$1"; shift
-    local dir="${HOME}/.cache/sr3rs"
+    local dir="${HOME}/.cache/sr4p"
     local log="${dir}/apt_${tag}.log"
     mkdir -p "${dir}"
     if "$@" >"$log" 2>&1; then
@@ -91,27 +91,27 @@ done
 # linked_by_shim stay empty and every shim test reads 0. It exists on dev
 # machines left over from a Python sr3 install, which is why this only bites
 # a fresh CI box.
-mkdir -p ~/.config/sarra ~/.config/sr3rs ~/.config/sr3
+mkdir -p ~/.config/sarra ~/.config/sr4p ~/.config/sr3
 
 cat > ~/.config/sarra/default.conf << EOF
 expire 7h
 declare env FLOWBROKER=localhost
 declare env SFTPUSER=${USER}
 declare env TESTDOCROOT=${HOME}/sarra_devdocroot
-declare env SR3RS_PYTHON_PLUGINS_DIR=${HOME}/sr3
+declare env SR4P_PYTHON_PLUGINS_DIR=${HOME}/sr3
 # MQP comes from the job env (flow.yml: matrix.mqp), defaulting to amqp.
 # NB: this heredoc is UNQUOTED, so the shell expands the value right here.
 # The default keeps the script safe under set -u when run outside the
 # workflow. Do NOT put backticks or command substitution in this block --
 # they would be executed during expansion.
 # Replaces the old hardcoded MQP=amqp plus a post-hoc sed in the mosquitto
-# script, which only ever corrected sr3rs and left sarra on amqp -- two
+# script, which only ever corrected sr4p and left sarra on amqp -- two
 # components, different brokers, same test.
 declare env MQP=${MQP:-amqp}
 declare env several=3
 logEvents after_accept,after_work,on_housekeeping,post,after_post
 EOF
-cp ~/.config/sarra/default.conf ~/.config/sr3rs
+cp ~/.config/sarra/default.conf ~/.config/sr4p
 
 
 # `set -x` traces assignments, so these would print the generated passwords
@@ -133,9 +133,9 @@ amqps://anonymous:anonymous@dd2.weather.gc.ca
 amqps://anonymous:anonymous@hpfx.collab.science.gc.ca
 ftp://anonymous:anonymous@localhost:2121/
 EOF
-# install into all three: sarra (v2/Python), sr3rs (this Rust build), and sr3
+# install into all three: sarra (v2/Python), sr4p (this Rust build), and sr3
 # (the C shim's hardcoded lookup path).
-cp ~/.config/sarra/credentials.conf ~/.config/sr3rs
+cp ~/.config/sarra/credentials.conf ~/.config/sr4p
 cp ~/.config/sarra/credentials.conf ~/.config/sr3
 
 cat > ~/.config/sarra/admin.conf << EOF
@@ -146,7 +146,7 @@ declare source tsource
 declare subscriber tsub
 declare subscriber anonymous
 EOF
-cp ~/.config/sarra/admin.conf ~/.config/sr3rs
+cp ~/.config/sarra/admin.conf ~/.config/sr4p
 
 echo
 
@@ -195,9 +195,9 @@ cd
 echo
 
 # Configure users
-sr3rs --users declare
+sr4p --users declare
 echo "dir: +${PWD}+"
-git clone --branch pas_sr3rs --single-branch https://github.com/MetPX/sr_insects
+git clone --branch pas_sr4p --single-branch https://github.com/MetPX/sr_insects
 
 # this branch has pclean python plugins with hardlink support.
 git clone --branch sr3_tolerate_rust --single-branch https://github.com/metpx/sarracenia.git sr3

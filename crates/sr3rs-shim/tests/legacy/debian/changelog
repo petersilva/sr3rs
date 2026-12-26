@@ -1,5 +1,0 @@
-sr3rs-shim-tests (0.1.0) unstable; urgency=medium
-
-  * Isolated regression fixture for the Rust libc interposer.
-
- -- sr3rs test harness <noreply@example.invalid>  Fri, 18 Dec 2026 00:00:00 +0000

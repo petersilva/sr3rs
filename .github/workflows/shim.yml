@@ -4,11 +4,11 @@ on:
   workflow_call:
     inputs:
       ubuntu:
-        description: Ubuntu version of the sr3rs package artifact
+        description: Ubuntu version of the sr4p package artifact
         required: true
         type: string
       arch:
-        description: Architecture of the sr3rs package artifact
+        description: Architecture of the sr4p package artifact
         required: true
         type: string
       runner:
@@ -40,16 +40,16 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           rustup --version
 
-      - name: Download sr3rs package for this runner
+      - name: Download sr4p package for this runner
         uses: actions/download-artifact@v7
         with:
-          name: metpx-sr3rs-ubuntu-${{ inputs.ubuntu }}-${{ inputs.arch }}
-          path: ${{ runner.temp }}/sr3rs-deb
+          name: metpx-sr4p-ubuntu-${{ inputs.ubuntu }}-${{ inputs.arch }}
+          path: ${{ runner.temp }}/sr4p-deb
 
-      - name: Install sr3rs package
+      - name: Install sr4p package
         run: |
           sudo apt-get update
-          sudo apt-get install -y "${RUNNER_TEMP}/sr3rs-deb/"*.deb
+          sudo apt-get install -y "${RUNNER_TEMP}/sr4p-deb/"*.deb
 
       - name: Install Rust build dependencies
         run: |
@@ -84,13 +84,13 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Run shim library suite
-        run: make -C crates/sr3rs-shim/tests/legacy test_shim USE_INSTALLED_LIBS=1 BUILD_SR3RS_CLI=0
+        run: make -C crates/sr4p-shim/tests/legacy test_shim USE_INSTALLED_LIBS=1 BUILD_SR4P_CLI=0
 
       - name: Save shim test logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: shim-logs-ubuntu-${{ inputs.ubuntu }}-${{ inputs.arch }}-${{ github.run_id }}
-          path: crates/sr3rs-shim/tests/legacy/*.rust.log
+          path: crates/sr4p-shim/tests/legacy/*.rust.log
           if-no-files-found: warn
           retention-days: 5

@@ -1,4 +1,4 @@
-Source: metpx-sr3rs
+Source: metpx-sr4p
 Section: net
 Priority: optional
 Maintainer: Shared Services Canada Supercomputing <ssc.hpc-chp.spc@canada.ca>
@@ -24,21 +24,21 @@ Build-Depends:
  libxcb-icccm4-dev
 Standards-Version: 4.7.0
 Rules-Requires-Root: no
-Homepage: https://github.com/petersilva/sr3rs
+Homepage: https://github.com/petersilva/sr4p
 
-Package: metpx-sr3rs
+Package: metpx-sr4p
 Architecture: any
 Depends:
  ${shlibs:Depends},
  ${misc:Depends}
-Recommends: metpx-sr3rs-ui, python3
+Recommends: metpx-sr4p-ui, python3
 Suggests: rabbitmq-server
 Description: Rust implementation of Sarracenia v3
- sr3rs publishes and consumes file-advertisement messages to distribute
+ sr4p publishes and consumes file-advertisement messages to distribute
  files through configurable data flows. This package contains the full
  command-line application and standalone flow poster.
 
-Package: metpx-sr3rs-post
+Package: metpx-sr4p-post
 Architecture: any
 Depends:
  ${shlibs:Depends},
@@ -47,20 +47,20 @@ Description: C ABI file-posting runtime library for Sarracenia
  Minimal AMQP/MQTT file-posting shared library for native applications and
  libc-interposition shims. The package also provides the public C header.
 
-Package: metpx-sr3rs-shim
+Package: metpx-sr4p-shim
 Architecture: amd64 arm64
 Depends:
- metpx-sr3rs-post,
+ metpx-sr4p-post,
  ${shlibs:Depends},
  ${misc:Depends}
 Description: Rust libc interposition shim for Sarracenia
- Preloadable shared library that announces file operations through sr3rs.
+ Preloadable shared library that announces file operations through sr4p.
  Configure it with SR_POST_CONFIG and load it with LD_PRELOAD.
 
-Package: metpx-sr3rs-ui
+Package: metpx-sr4p-ui
 Architecture: any
 Depends:
- metpx-sr3rs,
+ metpx-sr4p,
  ${shlibs:Depends},
  ${misc:Depends}
 Description: Native configuration UI for Sarracenia

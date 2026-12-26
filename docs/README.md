@@ -1,6 +1,6 @@
 # Documentation
 
-This directory contains the documentation for the sr3rs project in both English and French.
+This directory contains the documentation for the sr4p project in both English and French.
 
 ## Structure
 

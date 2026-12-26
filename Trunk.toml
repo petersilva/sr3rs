@@ -2,10 +2,10 @@
 target = "webui.html"
 dist = "dist"
 filehash = true
-cargo_args = ["--package", "sr3rs-ui"]
+cargo_args = ["--package", "sr4p-ui"]
 
 [[bin]]
-name = "sr3rs_webui"
+name = "sr4p_webui"
 
 [serve]
 port = 8080

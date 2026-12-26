@@ -1,6 +1,6 @@
 # Architecture
 
-Documentation of the sr3rs architecture.
+Documentation of the sr4p architecture.
 
 
 ## Logical/Abstract Development Model
@@ -46,8 +46,8 @@ so re-worked v02 and v03 postformat manually.
 
 ## Concrete/Practical Development Method
 
-* git clone https://github.com/petersilva/sr3rs
-* cd sr3rs
+* git clone https://github.com/petersilva/sr4p
+* cd sr4p
 * start up open code: opencode
   have used at least a half-dozen different AI models, and all of them worked reasonably well.
 * asking questions about the code.

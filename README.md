@@ -1,30 +1,34 @@
-# Sarracenia v3 (MetPX-Sr3rs)
+# Sarracenia-Purpurea (MetPX-Sr4p)
 
-Sr3 in Rust, using various AI tools for many different parts of it.
-
-Status: This is a proof of concept for now.
+Sarracenia-Purpurea is a variety of Sarracenia famous for it's deep vibrant purplish,
+almost rusty, hue. This project takes the python metpx-sr3 project as a starting point
+and starts over, building in rust with a lot of AI help. The idea is to get to parity
+first, and then add new features.
 
 * For CLI, it copies the design and techniques of the python implementation.
-   * replace *sr3 anything* by *sr3rs anything* and it should do the same thing.
-   * it uses the same configs, but under ~/.config/sr3rs directory. Just copy and try them out.
-   * state files are under ~/.cache/sr3rs.
+   * replace *sr3 anything* by *sr4p anything* and it should do the same thing.
+   * it uses the same configs, but under ~/.config/sr4p directory. Just copy and try them out.
+   * state files are under ~/.cache/sr4p.
 
 * what is implemented: 
-   * All components, rudimentarily.  testing with sr\_insects: currently passes static\_flow, flakey\_broker, restart_flow, dynamic.
-   * passed restart\_server on first try (after passing flakey\_broker.)
-   * also passes multi\_static, which uses mqtt message driver.
+   * Everything in the main sr3 package, except: AMQP-1.0, and wis postformat.  They will be ported over later.
+   * Passes all the tests:
+     * sr\_insects: static\_flow, flakey\_broker, restart\_flow, dynamic\_flow, partitioned\_flow, multi\_static\_flow
+     * all the tests pass with both MQTT and AMQP-0.9
+     * all the tests pass with AMD64 or ARM64.
    * Many of the configuration options that are implemented and do the same thing they do in python.
    * options that have not yet had use cases, are not implemented yet.
    * it is kind of essentialist... things needed to run certain use cases are implemented, but many options/details missing.
-   * it should be able to run python flowcb plugins... but not really tested yet.  *NOTE: search path is currently wrong*
-   * Can write much quicker/faster/better rust plugins too.
+   * it should be able to run python flowcb plugins... but not really tested yet.  
+   * Can write much quicker/faster/better rust plugins too, but then you have to add them to the rust package and build
+     from source. Still thinking about how that should work.
 
 * Rust version:
    * There is a GUI? really? there is!
    * There is a web ui too... it's the same as the GUI.
    * is completely async, using mature tokio crate.
    * was researched to be idiomatic rust, and use rust conventions.
-     * internal vars do not use camel_case for example.
+     * internal vars do not use camel\_case for example.
    * improved directory tree walks:
      * properly 1 batch at a time... python walks the whole tree in one shot.
      * fileAgeMin implemented properly, ignoring files until old enough, then posting them.
@@ -36,9 +40,9 @@ Status: This is a proof of concept for now.
 
 * More Documentation:
 
-  Look here:  https://petersilva.github.io/sr3rs/
+  What little there is for now is here:  https://petersilva.github.io/sr4p/
 
-  It's very basic for now, Source is in the repo under docs/
+  Source is in the repo under docs/
 
 
 ## Getting Started
@@ -48,17 +52,25 @@ This should install compiled binaries in ~/.cargo/bin:
 
 ```shell
 
-   % git clone https://github.com/petersilva/sr3rs.git
-   % cd sr3rs
+    git clone https://github.com/petersilva/Sarracenia-Purpurea sr4p
+    cd sr4p
+    cargo install --path="."
+    cargo install --path="crates/sr4p-ui" --bin sr4p_ui
+    cargo build --release -p sr4p-shim -p sr4p-post
+    install -d "$HOME/.local/lib/sr4p"
+    install -m 755 target/release/libsr4p_shim.so target/release/libsr4p_post.so "$HOME/.local/lib/sr4p"
+
+   % git clone https://github.com/petersilva/sr4p.git
+   % cd sr4p
    % install_path=`pwd`
    % cargo install --path=${install_path}
-   % cargo install --path=crates/sr3rs-ui --bin sr3rs_ui
+   % cargo install --path=crates/sr4p-ui --bin sr4p_ui
 
 ```
-The main entry point is *sr3rs*, but just like the python version, there is also *sr3rs_post.*
+The main entry point is *sr4p*, but just like the python version, there is also *sr4p_post.*
 when invoking cpost and cpump subscriptions, it treats them as components, but we didn't
 bother with separate entry points, so configurations with with start|status|stop, but
-there is no sr3rs\_cpost (would be synonym of sr3rs\_post anyways.)
+there is no sr4p\_cpost (would be synonym of sr4p\_post anyways.)
 
 
 ### Native Graphical UI
@@ -70,24 +82,24 @@ If you are on linux or perhaps WSL, the local ui might work. to  try it out:
 
 ```shell
 
-   % git clone https://github.com/petersilva/sr3rs.git
-   % cd sr3rs
-   % cargo run -p sr3rs-ui --bin sr3rs_ui
+   % git clone https://github.com/petersilva/sr4p.git
+   % cd sr4p
+   % cargo run -p sr4p-ui --bin sr4p_ui
 
 ```
-That should start up the GUI, looking at the default location for the configuration tree: ~/.config/sr3rs.
-When it's running on the default configuration tree, it also looks at ~/.cache/sr3rs, so you can do 
+That should start up the GUI, looking at the default location for the configuration tree: ~/.config/sr4p.
+When it's running on the default configuration tree, it also looks at ~/.cache/sr4p, so you can do 
 operations on configurations with the right click menu (edit|start|stop|enable|disable)
 
 
-After that, entry points can be invoked in the shell with sr3rs_ui, or sr3rs view.
+After that, entry points can be invoked in the shell with sr4p_ui, or sr4p view.
 
 Debian and RPM builds publish separate app, UI, posting-library, and libc-shim packages.
-The posting package installs `libsr3rs_post.so` and `sr3rs_post.h` for C/C++
+The posting package installs `libsr4p_post.so` and `sr4p_post.h` for C/C++
 shims; its ABI is declared in
-`crates/sr3rs-post/include/sr3rs_post.h`.
-The preloadable Rust interposer is `libsr3rs_shim.so` (Linux x86_64/aarch64);
-set `SR_POST_CONFIG` to a basename located in `~/.config/sr3rs/post`, then add
+`crates/sr4p-post/include/sr4p_post.h`.
+The preloadable Rust interposer is `libsr4p_shim.so` (Linux x86_64/aarch64);
+set `SR_POST_CONFIG` to a basename located in `~/.config/sr4p/post`, then add
 the library to `LD_PRELOAD`.
 
 Many deployments store the configuration tree for a cluster in a git repo, and editing happens
@@ -95,27 +107,27 @@ when it isn't in the normal place (eg. ~/sr_config/ddsr ) so there is a  *config
 
 ```
 
-  % sr3rs_ui --configDir=~/sr_config/ddsr
+  % sr4p_ui --configDir=~/sr_config/ddsr
 
 
 ```
-With the default `sr3rs` backend, a non-standard configDir supports editing only.
+With the default `sr4p` backend, a non-standard configDir supports editing only.
 Note that the configuration tree for the python and rust implementations are the same, so the
 GUI can be used to browse python configuration trees as well.
 
 In the GUI, one can move the nodes around, and the state file is stored under the configDir,
 so a persistent arrangement of the boxes is kept. 
 
-To manage a Python `sr3` installation instead of `sr3rs`, launch the native UI directly with:
+To manage a Python `sr3` installation instead of `sr4p`, launch the native UI directly with:
 
 ```
-   % sr3rs_ui --sr3
+   % sr4p_ui --sr3
 ```
 
 This uses `~/.config/sr3` by default, requires the Python `sr3` command on `PATH`, and uses it
 for status, resolved-config display, and lifecycle actions. A custom local config tree can be
-selected with `--configDir`. The `--sr3` switch is currently available on `sr3rs_ui`; the
-`sr3rs view` wrapper does not forward it.
+selected with `--configDir`. The `--sr3` switch is currently available on `sr4p_ui`; the
+`sr4p view` wrapper does not forward it.
 
 
 
@@ -130,11 +142,27 @@ Note: there is no security on the web ui... so do this only where it is reasonab
 
    # clone the source repo.
    % trunk build
-   % cargo run webui --port=8080 --configTree=~/.config/sr3rs
+   % cargo run webui --port=8080 --configTree=~/.config/sr4p
 
 ```
 
 open a browser window for localhost:8080
+
+
+## To run the Shim Library
+
+Assuming metpx-sr4p is installed, in a shell:
+Place an appropriate posting configuration file in: ~/.config/sr4p/post/your\_post.conf
+
+export SR\_POST\_CONFIG="your\_post"
+
+(or perhaps in ~/.config/sr4p/cpost/your\_post.conf... it should accept either, but might not.)
+
+# If libraries are not installed in a system area, for example by a debian package, then typically it is in ~/.local/lib/sr4p
+# 
+export LD\_LIBRARY\_PATH="$HOME/.local/lib/sr4p${LD\_LIBRARY\_PATH:+:$LD\_LIBRARY\_PATH}"
+
+then start up sub-processes and their calls should be intercepted and files written should be posted.
 
 
 ## Documentation
@@ -142,7 +170,7 @@ open a browser window for localhost:8080
 look under docs.  There are en and fr sub-dirs for the languages.
 Just a place holder for now.
 
-[ sr3rs: [En](docs/en) [Fr](docs/fr) ]
+[ sr4p: [En](docs/en) [Fr](docs/fr) ]
 
 only thing uptodate for now is hopefully: [status](docs/en/status.md)
 

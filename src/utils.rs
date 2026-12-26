@@ -1,5 +1,5 @@
 //
-// This file is part of sr3rs a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
+// This file is part of sr4p a rust implementation of Sarracenia. ( https://metpx.github.io/sarracenia )
 // Copyright (C) Peter Silva, 2026
 //
 
@@ -440,9 +440,9 @@ pub fn find_stray_processes() -> Vec<StrayProcess> {
         let name = process.name();
         let cmd = process.cmd();
 
-        let is_sr3rs = name.contains("sr3rs") || cmd.iter().any(|arg| arg.contains("sr3rs"));
+        let is_sr4p = name.contains("sr4p") || cmd.iter().any(|arg| arg.contains("sr4p"));
 
-        if !is_sr3rs {
+        if !is_sr4p {
             continue;
         }
 
@@ -483,7 +483,7 @@ pub fn find_stray_processes() -> Vec<StrayProcess> {
 
             // Ignore interactive/one-shot post commands (without run-instance and without sleep > 0)
             let is_interactive_post =
-                (name.contains("sr3rs_post") || component.as_deref() == Some("post") || component.as_deref() == Some("cpost"))
+                (name.contains("sr4p_post") || component.as_deref() == Some("post") || component.as_deref() == Some("cpost"))
                     && !cmd.iter().any(|arg| arg == "run-instance")
                     && !cmd.iter().any(|arg| arg.contains("sleep"));
 
@@ -640,7 +640,7 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    /// Two configurations of two instances each: the shape `sr3rs stop` sees when a
+    /// Two configurations of two instances each: the shape `sr4p stop` sees when a
     /// flow test tears down every component at once. The pid files are created for
     /// real so that their removal can be checked, not just recorded.
     fn fleet(dir: &std::path::Path) -> Vec<StopTarget> {
@@ -822,11 +822,11 @@ mod tests {
     #[test]
     fn test_clean_target() {
         let raw =
-            "<sr3rs::flow::flowcb::nodupe::disk::DiskNoDupePlugin as sr3rs::flow::flowcb::FlowCB>::on_housekeeping::{{closure}}";
-        assert_eq!(clean_target(raw), "sr3rs::flow::flowcb::nodupe::disk::on_housekeeping");
+            "<sr4p::flow::flowcb::nodupe::disk::DiskNoDupePlugin as sr4p::flow::flowcb::FlowCB>::on_housekeeping::{{closure}}";
+        assert_eq!(clean_target(raw), "sr4p::flow::flowcb::nodupe::disk::on_housekeeping");
 
-        let raw_mod = "sr3rs::flow::flowcb::log";
-        assert_eq!(clean_target(raw_mod), "sr3rs::flow::flowcb::log");
+        let raw_mod = "sr4p::flow::flowcb::log";
+        assert_eq!(clean_target(raw_mod), "sr4p::flow::flowcb::log");
     }
 
     #[test]

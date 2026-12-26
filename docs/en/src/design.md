@@ -1,7 +1,7 @@
 # Sarracenia v3 (SR3) Design Overview
 
 This document provides a high-level overview of the class hierarchy and architectural pillars of Sarracenia v3, as analyzed by Gemini CLI.
-It was then touched up by humans. This is the target for what was re-implemented by sr3rs.
+It was then touched up by humans. This is the target for what was re-implemented by sr4p.
 
 ---
 
@@ -124,10 +124,10 @@ The configuration classes handle the "where" of the system:
 
 
 
-## Implementation Plan: MQTTv5 Driver for sr3rs
+## Implementation Plan: MQTTv5 Driver for sr4p
 
 ### Background & Motivation
-`sr3rs` requires an MQTT driver to communicate with MQTT brokers, complementing the existing AMQP 0.9.1 driver. It must closely follow the behavior of the Python `sarracenia` MQTT implementation, providing a familiar configuration semantics (e.g., using shared subscriptions by default, mapping AMQP exchanges to MQTT topic pre
+`sr4p` requires an MQTT driver to communicate with MQTT brokers, complementing the existing AMQP 0.9.1 driver. It must closely follow the behavior of the Python `sarracenia` MQTT implementation, providing a familiar configuration semantics (e.g., using shared subscriptions by default, mapping AMQP exchanges to MQTT topic pre
 fixes).
 
 ### Scope & Impact
@@ -166,7 +166,7 @@ ish()`.
 *   **Consume**:
     *   Poll the `EventLoop`. 
     *   On `Event::Incoming(Packet::Publish)`, extract the payload and User Properties.
-    *   Convert to `sr3rs::Message`, similar to the AMQP driver.
+    *   Convert to `sr4p::Message`, similar to the AMQP driver.
 *   **Ack / Nack**:
     *   Initialize `rumqttc` with `mqttoptions.set_manual_acks(true)`.
     *   In the `ack(ack_id)` method, parse the `ack_id` (which will store the packet identifier/delivery tag mapped to the packet).

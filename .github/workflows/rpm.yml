@@ -94,13 +94,13 @@ jobs:
             "$topdir/SRPMS"
 
           git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar \
-            --prefix=metpx-sr3rs-0.1.0/ HEAD \
-            | gzip -n > "$topdir/SOURCES/metpx-sr3rs-0.1.0.tar.gz"
-          cp packaging/rpm/metpx-sr3rs.spec "$topdir/SPECS/"
+            --prefix=metpx-sr4p-0.1.0/ HEAD \
+            | gzip -n > "$topdir/SOURCES/metpx-sr4p-0.1.0.tar.gz"
+          cp packaging/rpm/metpx-sr4p.spec "$topdir/SPECS/"
 
           rpmbuild -bb \
             --define "_topdir $topdir" \
-            "$topdir/SPECS/metpx-sr3rs.spec"
+            "$topdir/SPECS/metpx-sr4p.spec"
 
           mkdir -p artifacts
           find "$topdir/RPMS" -type f -name '*.rpm' \
@@ -113,7 +113,7 @@ jobs:
       - name: Upload RPM artifact
         uses: actions/upload-artifact@v7
         with:
-          name: metpx-sr3rs-${{ matrix.distro }}-${{ matrix.version }}-${{ matrix.arch }}
+          name: metpx-sr4p-${{ matrix.distro }}-${{ matrix.version }}-${{ matrix.arch }}
           path: artifacts/*.rpm
           if-no-files-found: error
           retention-days: 5

@@ -1,22 +1,22 @@
 [package]
-name = "sr3rs"
+name = "sr4p"
 version.workspace = true
 edition = "2021"
-default-run = "sr3rs"
+default-run = "sr4p"
 
 license-file = "LICENSE.txt"
 authors = [ "Peter Silva", "See AUTHORS.txt" ]
 
 [workspace]
-members = ["crates/sr3rs-core", "crates/sr3rs-post", "crates/sr3rs-shim", "crates/sr3rs-ui"]
+members = ["crates/sr4p-core", "crates/sr4p-post", "crates/sr4p-shim", "crates/sr4p-ui"]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
 
 [dependencies]
-sr3rs-core = { path = "crates/sr3rs-core" }
-sr3rs-ui = { path = "crates/sr3rs-ui" }
+sr4p-core = { path = "crates/sr4p-core" }
+sr4p-ui = { path = "crates/sr4p-ui" }
 regex = "1.10"
 chrono = { version = "0.4", features = ["serde"] }
 url = "2.5"

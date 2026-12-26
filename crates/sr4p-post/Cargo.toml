@@ -1,0 +1,16 @@
+[package]
+name = "sr4p-post"
+version.workspace = true
+edition = "2021"
+license-file = "../../LICENSE.txt"
+authors = ["Peter Silva", "See AUTHORS.txt"]
+
+[lib]
+name = "sr4p_post"
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow = "1.0"
+libc = "0.2"
+sr4p-core = { path = "../sr4p-core", features = ["moth"] }
+tokio = { version = "1.37", features = ["full"] }

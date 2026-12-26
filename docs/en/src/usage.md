@@ -1,9 +1,9 @@
 # Usage
 
-sr3rs is meant to be a drop in replacement for the sr3, the sarracenia implementation, written in Python.
+sr4p is meant to be a drop in replacement for the sr3, the sarracenia implementation, written in Python.
 main documentation for the original is at https://metpx.github.io/sarracenia/
 
-Behaviours and options defined over there should, in general, work the same in sr3rs.
+Behaviours and options defined over there should, in general, work the same in sr4p.
 We have ported all available regression tests over to the rust version, so everything that has a test
 in the original works correctly in the rust implementation.
 
@@ -42,7 +42,7 @@ Differences from sr3 (the Python implementation):
 
      * messageCountInFlightReceiveMax: used to specify the amount of messages to allow to be inflight without
        stalling transits. If this number is too low, messages may be lost. Too high, waste of resources.
-       sr3rs will produce warnings when it is getting too full.
+       sr4p will produce warnings when it is getting too full.
        This MQTTv5 standard setting establishes the *receive_maximum* setting for consuming flows.
      * mqttMessageMaxBytes: maximum inbound MQTT packet size in bytes (default 1MiB). Increase it
        when large block manifests exceed the limit.
