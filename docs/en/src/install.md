@@ -86,7 +86,7 @@ built on github.
 
 ```
 
-## Source code
+## From Source
 
 
 Obtain source, Compile and install the package.  Binaries will be in ~/.cargo/bin.  Need to adjust PATH to include it.

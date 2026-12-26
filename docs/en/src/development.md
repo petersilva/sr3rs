@@ -46,6 +46,7 @@ so re-worked v02 and v03 postformat manually.
 
 ## Concrete/Practical Development Method
 
+* See [Installation from Source](install.md#From Source)
 * git clone https://github.com/petersilva/Sarracenia-Purpurea sr4p
 * cd sr4p
 * start up open code: opencode
@@ -59,3 +60,10 @@ so re-worked v02 and v03 postformat manually.
 * there is an AGENTS.md that is maintained by the AI and opencode, when it makes changes, commit those
   This is the context for whatever AI is in use.  
 * eventually push to the main repo, so it runs all the available tests.
+
+## Incrementing Version
+
+* edit cargo.toml in the root of the tree.
+* cargo check --workspace --locked to update cargo.lock.
+* commit both.
+
