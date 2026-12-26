@@ -153,7 +153,7 @@ Note: there is no security on the web ui... so do this only where it is reasonab
 open a browser window for localhost:8080
 
 
-## To run the Shim Library
+## Shim Library Usage
 
 Assuming metpx-sr4p is installed, in a shell:
 Place an appropriate posting configuration file in: ~/.config/sr4p/post/your\_post.conf
@@ -161,9 +161,8 @@ Place an appropriate posting configuration file in: ~/.config/sr4p/post/your\_po
 export SR\_POST\_CONFIG="your\_post"
 
 (or perhaps in ~/.config/sr4p/cpost/your\_post.conf... it should accept either, but might not.)
+If libraries are not installed in a system area, for example by a debian package, then typically it is in ~/.local/lib/sr4p
 
-# If libraries are not installed in a system area, for example by a debian package, then typically it is in ~/.local/lib/sr4p
-# 
 export LD\_LIBRARY\_PATH="$HOME/.local/lib/sr4p${LD\_LIBRARY\_PATH:+:$LD\_LIBRARY\_PATH}"
 
 then start up sub-processes and their calls should be intercepted and files written should be posted.

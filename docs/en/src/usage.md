@@ -46,3 +46,42 @@ Differences from sr3 (the Python implementation):
        This MQTTv5 standard setting establishes the *receive_maximum* setting for consuming flows.
      * mqttMessageMaxBytes: maximum inbound MQTT packet size in bytes (default 1MiB). Increase it
        when large block manifests exceed the limit.
+
+
+# The GUI
+
+The GUI is unique to Sarracenia Purpurea. Invoke it with:
+
+```
+
+  sr3rs\_ui
+
+```
+
+Below is a sample snapshot (taken of v0.1.1) of what the GUI looks like: 
+
+* There are nodes representing the currently installed configuration (under ~/.config/sr4p)
+* All nodes can be dragged around the canvas for aesthetic/readbility reasons.
+* groups can be selected and dragged as a group
+* Nodes
+   * rhomboids represent exchanges that are published to.
+   * cylinders represent storage (where files are written and read.)
+   * rectangles are configurations that can be right clicked on to
+   * circles represent external brokers.
+
+* Configuration Colours:
+   * yellow -- interactive.
+   * gray -- stopped or inactive.
+   * green -- running
+   * lighter green -- wVip
+   * blue -- stopped
+   * purple -- exchanges.   
+
+* Secondary/Right-Click Configuration actions
+   * Edit - brings up the configuration file to allow editing.
+   * Show - shows the resolved configuration, as well as the log file.
+   * Start/Stop/Enable/Disable - same functions as in sr4p cli.
+
+![GUI snapshot](../../gui_snapshot.png)
+
+

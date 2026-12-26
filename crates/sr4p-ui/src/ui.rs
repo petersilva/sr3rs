@@ -12,6 +12,9 @@ const GRAPH_VIEW_OFFSET_KEY: &str = "__sr4p_ui_graph_view_offset";
 const GRAPH_VIEW_ZOOM_KEY: &str = "__sr4p_ui_graph_view_zoom";
 const HIERARCHICAL_LAYOUT_VERSION_KEY: &str = "__sr4p_ui_hierarchical_layout_version";
 const HIERARCHICAL_LAYOUT_VERSION: f32 = 5.0;
+const STATUS_REFRESH_INTERVAL_KEY: &str = "__sr4p_ui_status_refresh_interval_secs";
+const DEFAULT_STATUS_REFRESH_INTERVAL_SECS: u32 = 5;
+const STATUS_REFRESH_INTERVAL_CHOICES: [u32; 7] = [0, 2, 5, 10, 15, 30, 60];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ConfigInfo {
@@ -108,6 +111,22 @@ pub struct StorageLink {
 
 fn default_file_protocol() -> String {
     "file:".to_string()
+}
+
+fn config_state_color(state: &str) -> egui::Color32 {
+    if state.contains("(ERR)") {
+        return egui::Color32::from_rgb(200, 100, 100);
+    }
+
+    match state.trim() {
+        "run" | "running" | "fore" | "stby" | "standby" => egui::Color32::from_rgb(100, 200, 100),
+        "wVip" | "waitVip" => egui::Color32::from_rgb(150, 255, 150),
+        "stop" | "stopped" | "disabled" => egui::Color32::from_rgb(100, 100, 200),
+        "part" | "partial" | "inte" | "intermediate" | "retr" | "retry" | "lag" => egui::Color32::from_rgb(200, 200, 100),
+        "crashed" | "down" | "hung" | "missing" => egui::Color32::from_rgb(200, 100, 100),
+        "new" | "idle" => egui::Color32::LIGHT_GRAY,
+        _ => egui::Color32::LIGHT_GRAY,
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
@@ -476,7 +495,10 @@ struct RawStorageDirectives {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn is_local_view_state_key(key: &str) -> bool {
-    matches!(key, SHOW_STORAGE_POSITION_KEY | GRAPH_VIEW_OFFSET_KEY | GRAPH_VIEW_ZOOM_KEY)
+    matches!(
+        key,
+        SHOW_STORAGE_POSITION_KEY | GRAPH_VIEW_OFFSET_KEY | GRAPH_VIEW_ZOOM_KEY | STATUS_REFRESH_INTERVAL_KEY
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1147,6 +1169,8 @@ pub struct MyApp {
     pub offset: egui::Vec2,
     pub open_editors: HashMap<String, OpenEditor>,
     pub save_status: Option<String>,
+    pub status_refresh_interval_secs: u32,
+    pub last_status_refresh_time: Option<f64>,
     #[cfg(not(target_arch = "wasm32"))]
     pub backend: Arc<dyn IoBackend + Send + Sync>,
     #[cfg(target_arch = "wasm32")]
@@ -1180,6 +1204,8 @@ impl MyApp {
             offset: egui::Vec2::ZERO,
             open_editors: HashMap::new(),
             save_status: None,
+            status_refresh_interval_secs: DEFAULT_STATUS_REFRESH_INTERVAL_SECS,
+            last_status_refresh_time: None,
             backend,
             async_load_result: Arc::new(std::sync::Mutex::new(None)),
             async_save_result: Arc::new(std::sync::Mutex::new(None)),
@@ -1210,6 +1236,8 @@ impl MyApp {
             offset: egui::Vec2::ZERO,
             open_editors: HashMap::new(),
             save_status: None,
+            status_refresh_interval_secs: DEFAULT_STATUS_REFRESH_INTERVAL_SECS,
+            last_status_refresh_time: None,
             backend,
             async_load_result: Arc::new(std::sync::Mutex::new(None)),
             async_save_result: Arc::new(std::sync::Mutex::new(None)),
@@ -1379,6 +1407,14 @@ impl MyApp {
                 self.zoom = zoom;
             }
         }
+        if let Some(&(interval, _)) = positions.get(STATUS_REFRESH_INTERVAL_KEY) {
+            if interval.is_finite() && interval >= 0.0 && interval <= 60.0 {
+                let interval = interval.round() as u32;
+                if STATUS_REFRESH_INTERVAL_CHOICES.contains(&interval) {
+                    self.status_refresh_interval_secs = interval;
+                }
+            }
+        }
         let mut exchange_to_idx: HashMap<String, usize> = HashMap::new();
         let mut broker_to_idx: HashMap<String, usize> = HashMap::new();
         let mut external_broker_edges: HashSet<(usize, usize, String, bool)> = HashSet::new();
@@ -1411,19 +1447,7 @@ impl MyApp {
         }
 
         for (i, info) in config_infos.into_iter().enumerate() {
-            let color = if info.state.contains("(ERR)") {
-                egui::Color32::from_rgb(200, 100, 100) // Red
-            } else {
-                match info.state.as_str() {
-                    "run" | "running" | "standby" => egui::Color32::from_rgb(100, 200, 100), // Green
-                    "stop" | "stopped" | "disabled" => egui::Color32::from_rgb(100, 100, 200), // Blue
-                    "new" => egui::Color32::LIGHT_GRAY,                                      // Grey
-                    "part" | "partial" => egui::Color32::from_rgb(200, 200, 100),            // Yellow/Gold
-                    "crashed" | "down" | "hung" | "missing" => egui::Color32::from_rgb(200, 100, 100), // Red
-                    "wVip" | "waitVip" => egui::Color32::from_rgb(150, 255, 150),            // Light Green
-                    _ => egui::Color32::LIGHT_GRAY,
-                }
-            };
+            let color = config_state_color(&info.state);
 
             let pos = positions
                 .get(&info.name)
@@ -1594,6 +1618,17 @@ impl MyApp {
             force_hierarchical,
         );
         self.layout_needs_save = force_hierarchical || layout_changed;
+    }
+
+    fn update_node_states(&mut self, configs: Vec<ConfigInfo>) {
+        let states_by_path: HashMap<String, String> =
+            configs.into_iter().map(|config| (config.file_path, config.state)).collect();
+        for node in &mut self.nodes {
+            if let Some(state) = states_by_path.get(&node.info.file_path) {
+                node.info.state.clone_from(state);
+                node.color = config_state_color(state);
+            }
+        }
     }
 }
 
@@ -2330,6 +2365,11 @@ fn find_non_overlapping_label_rect(base: egui::Rect, occupied: &[egui::Rect], st
 
 impl eframe::App for MyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let status_refresh_now = ctx.input(|i| i.time);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.last_status_refresh_time.get_or_insert(status_refresh_now);
+
         let loaded = if let Ok(mut guard) = self.async_load_result.lock() {
             guard.take()
         } else {
@@ -2449,6 +2489,41 @@ impl eframe::App for MyApp {
                         egui::RichText::new(format!("Config Dir: {}", config_dir.display())).color(egui::Color32::DARK_GRAY),
                     );
                 });
+            });
+
+            #[cfg(not(target_arch = "wasm32"))]
+            ui.horizontal(|ui| {
+                ui.label("Status refresh:");
+                let old_interval = self.status_refresh_interval_secs;
+                let selected_text = if old_interval == 0 {
+                    "Off".to_string()
+                } else {
+                    format!("{} s", old_interval)
+                };
+                egui::ComboBox::from_id_source("status_refresh_interval")
+                    .selected_text(selected_text)
+                    .show_ui(ui, |ui| {
+                        for interval in STATUS_REFRESH_INTERVAL_CHOICES {
+                            let label = if interval == 0 {
+                                "Off".to_string()
+                            } else {
+                                format!("{} s", interval)
+                            };
+                            ui.selectable_value(&mut self.status_refresh_interval_secs, interval, label);
+                        }
+                    });
+                if self.status_refresh_interval_secs != old_interval {
+                    self.last_status_refresh_time = Some(status_refresh_now);
+                    save_layout = true;
+                }
+
+                if self.status_refresh_interval_secs == 0 {
+                    ui.label("Automatic status refresh is off");
+                } else {
+                    let elapsed = (status_refresh_now - self.last_status_refresh_time.unwrap_or(status_refresh_now)).max(0.0);
+                    let remaining = (self.status_refresh_interval_secs as f64 - elapsed).ceil().max(0.0) as u32;
+                    ui.label(format!("Next refresh in {} s", remaining));
+                }
             });
 
             let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
@@ -3082,6 +3157,10 @@ impl eframe::App for MyApp {
                 HIERARCHICAL_LAYOUT_VERSION_KEY.to_string(),
                 (HIERARCHICAL_LAYOUT_VERSION, 0.0),
             );
+            positions.insert(
+                STATUS_REFRESH_INTERVAL_KEY.to_string(),
+                (self.status_refresh_interval_secs as f32, 0.0),
+            );
             let _backend = self.backend.clone();
 
             #[cfg(not(target_arch = "wasm32"))]
@@ -3122,6 +3201,11 @@ impl eframe::App for MyApp {
         for path in paths_to_fetch {
             self.fetch_logs_for(&path, ctx);
         }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let automatic_status_refresh_due = self.status_refresh_interval_secs > 0
+            && status_refresh_now - self.last_status_refresh_time.unwrap_or(status_refresh_now)
+                >= self.status_refresh_interval_secs as f64;
 
         if any_running {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -3303,6 +3387,7 @@ impl eframe::App for MyApp {
                 let configs = pollster::block_on(backend.load_configs());
                 let positions = pollster::block_on(backend.load_positions());
                 self.build_graph(configs, positions);
+                self.last_status_refresh_time = Some(status_refresh_now);
             }
 
             // For WASM we'd need another async_refresh_result mechanism.
@@ -3311,6 +3396,18 @@ impl eframe::App for MyApp {
             {
                 // Web refresh not fully implemented in this turn.
             }
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            if automatic_status_refresh_due {
+                self.last_status_refresh_time = Some(status_refresh_now);
+                let configs = pollster::block_on(self.backend.load_configs());
+                self.update_node_states(configs);
+            }
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.status_refresh_interval_secs > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
 }
@@ -4137,6 +4234,36 @@ mod tests {
             .find(|storage| storage.path == normalize_storage_path("/tmp/sent_by_tsource2send"))
             .unwrap();
         assert!(output.writers.iter().any(|link| link.config_idx == 1 && link.inferred));
+    }
+
+    #[test]
+    fn status_snapshot_updates_node_color_without_rebuilding_graph() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let initial = graph_config("sender", "sender", None, None, None, None, None, None);
+        app.build_graph(vec![initial.clone()], HashMap::new());
+        assert_eq!(app.nodes[0].color, config_state_color("stop"));
+
+        let mut running = initial.clone();
+        running.state = "run".to_string();
+        app.update_node_states(vec![running.clone()]);
+        assert_eq!(app.nodes[0].info.state, "run");
+        assert_eq!(app.nodes[0].color, config_state_color("run"));
+
+        running.state = "inte".to_string();
+        app.update_node_states(vec![running]);
+        assert_eq!(app.nodes[0].color, config_state_color("inte"));
+    }
+
+    #[test]
+    fn status_refresh_interval_restores_from_saved_view_settings() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let mut positions = HashMap::new();
+        positions.insert(STATUS_REFRESH_INTERVAL_KEY.to_string(), (15.0, 0.0));
+
+        app.build_graph(Vec::new(), positions);
+
+        assert_eq!(app.status_refresh_interval_secs, 15);
+        assert!(is_local_view_state_key(STATUS_REFRESH_INTERVAL_KEY));
     }
 
     #[test]
