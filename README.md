@@ -40,7 +40,7 @@ first, and then add new features.
 
 * More Documentation:
 
-  What little there is for now is here:  https://petersilva.github.io/sr4p/
+  What little there is for now is here:  https://petersilva.github.io/Sarracenia-Purpurea
 
   Source is in the repo under docs/
 
@@ -60,7 +60,7 @@ This should install compiled binaries in ~/.cargo/bin:
     install -d "$HOME/.local/lib/sr4p"
     install -m 755 target/release/libsr4p_shim.so target/release/libsr4p_post.so "$HOME/.local/lib/sr4p"
 
-   % git clone https://github.com/petersilva/sr4p.git
+   % git clone https://github.com/petersilva/Sarracenia-Purpurea.git sr4p
    % cd sr4p
    % install_path=`pwd`
    % cargo install --path=${install_path}
@@ -82,7 +82,7 @@ If you are on linux or perhaps WSL, the local ui might work. to  try it out:
 
 ```shell
 
-   % git clone https://github.com/petersilva/sr4p.git
+   % git clone https://github.com/petersilva/Sarracenia-Purpurea.git sr4p
    % cd sr4p
    % cargo run -p sr4p-ui --bin sr4p_ui
 
@@ -92,18 +92,18 @@ When it's running on the default configuration tree, it also looks at ~/.cache/s
 operations on configurations with the right click menu (edit|start|stop|enable|disable)
 
 
-After that, entry points can be invoked in the shell with sr4p_ui, or sr4p view.
+After that, entry points can be invoked in the shell with sr4p\_ui, or sr4p view.
 
 Debian and RPM builds publish separate app, UI, posting-library, and libc-shim packages.
 The posting package installs `libsr4p_post.so` and `sr4p_post.h` for C/C++
 shims; its ABI is declared in
 `crates/sr4p-post/include/sr4p_post.h`.
-The preloadable Rust interposer is `libsr4p_shim.so` (Linux x86_64/aarch64);
+The preloadable Rust interposer is `libsr4p_shim.so` (Linux x86\_64/aarch64);
 set `SR_POST_CONFIG` to a basename located in `~/.config/sr4p/post`, then add
 the library to `LD_PRELOAD`.
 
 Many deployments store the configuration tree for a cluster in a git repo, and editing happens
-when it isn't in the normal place (eg. ~/sr_config/ddsr ) so there is a  *configDir* option:
+when it isn't in the normal place (eg. ~/sr\_config/ddsr ) so there is a  *configDir* option:
 
 ```
 
