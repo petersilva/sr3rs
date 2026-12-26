@@ -1,6 +1,6 @@
 [package]
 name = "sr3rs"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 default-run = "sr3rs"
 
@@ -10,6 +10,9 @@ authors = [ "Peter Silva", "See AUTHORS.txt" ]
 [workspace]
 members = ["crates/sr3rs-core", "crates/sr3rs-post", "crates/sr3rs-shim", "crates/sr3rs-ui"]
 resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
 
 [dependencies]
 sr3rs-core = { path = "crates/sr3rs-core" }
