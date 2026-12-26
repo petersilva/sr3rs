@@ -44,7 +44,7 @@ Link C/C++ applications with `-lsr4p_post`.
   sudo apt-get install -y --no-install-recommends devscripts equivs
   sudo mk-build-deps --install --remove --tool "apt-get -y --no-install-recommends" debian/control
 
-  git clone https://github.com/petersilva/sr4p
+  git clone https://github.com/petersilva/Sarracenia-Purpurea sr4p
   cd sr4p
   debuild --prepend-path="$HOME/.cargo/bin" -us -uc -b
 
@@ -74,7 +74,7 @@ built on github.
     export PATH="$HOME/.cargo/bin:$PATH"
     rustup toolchain install 1.99.1 --profile minimal --no-self-update
 
-    git clone https://github.com/petersilva/sr4p
+    git clone https://github.com/petersilva/Sarracenia-Purpurea sr4p
     cd sr4p
     topdir="${RUNNER_TEMP}/rpmbuild"
     mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
@@ -92,7 +92,7 @@ built on github.
 Obtain source, Compile and install the package.  Binaries will be in ~/.cargo/bin.  Need to adjust PATH to include it.
 
 ```
-    git clone https://github.com/petersilva/sr4p
+    git clone https://github.com/petersilva/Sarracenia-Purpurea sr4p
     cd sr4p
     cargo install --path="."
     cargo install --path="crates/sr4p-ui" --bin sr4p_ui

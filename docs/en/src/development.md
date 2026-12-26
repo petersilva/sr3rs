@@ -46,7 +46,7 @@ so re-worked v02 and v03 postformat manually.
 
 ## Concrete/Practical Development Method
 
-* git clone https://github.com/petersilva/sr4p
+* git clone https://github.com/petersilva/Sarracenia-Purpurea sr4p
 * cd sr4p
 * start up open code: opencode
   have used at least a half-dozen different AI models, and all of them worked reasonably well.

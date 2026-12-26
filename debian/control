@@ -24,7 +24,7 @@ Build-Depends:
  libxcb-icccm4-dev
 Standards-Version: 4.7.0
 Rules-Requires-Root: no
-Homepage: https://github.com/petersilva/sr4p
+Homepage: https://github.com/petersilva/Sarracenia-Purpurea sr4p
 
 Package: metpx-sr4p
 Architecture: any

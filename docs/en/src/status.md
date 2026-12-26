@@ -131,7 +131,7 @@ Be able to group configs by purpose, e.g. radar/4MSC/shovel/...  radar/4NAVCANAD
 
 The pieces needed:
 
-* for rust, it's just the main branch ( https://github.com/petersilva/sr4p/tree/main )
+* for rust, it's just the main branch ( https://github.com/petersilva/Sarracenia-Purpurea sr4p/tree/main )
 * for flow\_tests, sr\_insects have a pas\_sr4p branch ( https://github.com/MetPX/sr_insects/tree/pas_sr4p )
 * for sr3, the sr3\_tolerate\_rust branc needs to be used ( https://github.com/MetPX/sarracenia/compare/development...sr3_tolerate_rust )
 

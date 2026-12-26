@@ -5,7 +5,7 @@ Version:        0.1.0
 Release:        1%{?dist}
 Summary:        Rust implementation of Sarracenia v3
 License:        GPL-2.0-only
-URL:            https://github.com/petersilva/sr4p
+URL:            https://github.com/petersilva/Sarracenia-Purpurea
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  cmake
