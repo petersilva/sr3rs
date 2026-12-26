@@ -57,6 +57,9 @@ pub struct ConfigInfo {
 pub struct ExchangeLink {
     pub exchange: String,
     pub topic: String,
+    /// Resolved broker for this particular publisher or subscription binding.
+    #[serde(default)]
+    pub broker_id: Option<String>,
 }
 
 pub struct Node {
@@ -148,6 +151,10 @@ fn config_info_from_config(
             .iter()
             .flat_map(|publisher| {
                 let topic = publisher.topic_prefix.join(".");
+                let broker_id = publisher
+                    .broker
+                    .as_ref()
+                    .and_then(|broker| broker_identity_from_url(&broker.url));
                 publisher
                     .exchange
                     .iter()
@@ -155,14 +162,22 @@ fn config_info_from_config(
                     .map(move |exchange| ExchangeLink {
                         exchange: exchange.clone(),
                         topic: topic.clone(),
+                        broker_id: broker_id.clone(),
                     })
             })
             .collect(),
         subscription_links: config
             .subscriptions
             .iter()
-            .flat_map(|subscription| subscription.bindings.iter())
+            .flat_map(|subscription| {
+                let broker_id = subscription
+                    .broker
+                    .as_ref()
+                    .and_then(|broker| broker_identity_from_url(&broker.url));
+                subscription.bindings.iter().map(move |binding| (binding, broker_id.clone()))
+            })
             .filter_map(|binding| {
+                let (binding, broker_id) = binding;
                 binding
                     .exchange
                     .as_ref()
@@ -170,6 +185,7 @@ fn config_info_from_config(
                     .map(|exchange| ExchangeLink {
                         exchange: exchange.clone(),
                         topic: binding.topic.clone(),
+                        broker_id,
                     })
             })
             .collect(),
@@ -1478,36 +1494,41 @@ impl MyApp {
                     });
                 }
             }
-            for (broker_id, outgoing, exchange_links) in [
-                (node.info.broker_id.as_deref(), false, &node.info.subscription_links),
-                (node.info.post_broker_id.as_deref(), true, &node.info.publisher_links),
+            for (outgoing, exchange_links, fallback_broker_id) in [
+                (false, &node.info.subscription_links, node.info.broker_id.as_deref()),
+                (true, &node.info.publisher_links, node.info.post_broker_id.as_deref()),
             ] {
-                let Some(host) = broker_id.and_then(broker_host_identity) else {
-                    continue;
-                };
-                if node.info.reference_broker_hosts.is_empty()
-                    || node
-                        .info
-                        .reference_broker_hosts
-                        .iter()
-                        .any(|reference_host| reference_host.eq_ignore_ascii_case(&host))
-                {
-                    continue;
-                }
-
-                let broker_idx = *broker_to_idx.entry(host.clone()).or_insert_with(|| {
-                    let idx = self.broker_nodes.len();
-                    let pos = positions
-                        .get(&format!("broker:{}", host))
-                        .map(|&(x, y)| egui::pos2(x, y))
-                        .unwrap_or(egui::Pos2::ZERO);
-                    self.broker_nodes.push(BrokerNode { host: host.clone(), pos });
-                    idx
-                });
                 for exchange_link in exchange_links {
+                    let Some(host) = exchange_link
+                        .broker_id
+                        .as_deref()
+                        .or(fallback_broker_id)
+                        .and_then(broker_host_identity)
+                    else {
+                        continue;
+                    };
+                    if node.info.reference_broker_hosts.is_empty()
+                        || node
+                            .info
+                            .reference_broker_hosts
+                            .iter()
+                            .any(|reference_host| reference_host.eq_ignore_ascii_case(&host))
+                    {
+                        continue;
+                    }
+
                     let Some(&exchange_idx) = exchange_to_idx.get(&exchange_link.exchange) else {
                         continue;
                     };
+                    let broker_idx = *broker_to_idx.entry(host.clone()).or_insert_with(|| {
+                        let idx = self.broker_nodes.len();
+                        let pos = positions
+                            .get(&format!("broker:{}", host))
+                            .map(|&(x, y)| egui::pos2(x, y))
+                            .unwrap_or(egui::Pos2::ZERO);
+                        self.broker_nodes.push(BrokerNode { host: host.clone(), pos });
+                        idx
+                    });
                     let label = if outgoing {
                         exchange_link.topic.clone()
                     } else {
@@ -1532,7 +1553,7 @@ impl MyApp {
             }
         }
 
-        infer_broker_storage_reads(&self.nodes, &self.edges, &mut self.storage_nodes);
+        infer_broker_storage_reads(&self.nodes, &mut self.storage_nodes);
 
         let mut path_replace_writes = Vec::new();
         for storage in &self.storage_nodes {
@@ -1556,7 +1577,7 @@ impl MyApp {
                 true,
             );
         }
-        infer_broker_storage_reads(&self.nodes, &self.edges, &mut self.storage_nodes);
+        infer_broker_storage_reads(&self.nodes, &mut self.storage_nodes);
 
         let layout_version = positions
             .get(HIERARCHICAL_LAYOUT_VERSION_KEY)
@@ -1621,27 +1642,30 @@ fn add_storage_reference(
     }
 }
 
-fn infer_broker_storage_reads(nodes: &[Node], edges: &[Edge], storage_nodes: &mut [StorageNode]) {
-    let mut publishers_by_exchange: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut subscribers_by_exchange: HashMap<usize, Vec<usize>> = HashMap::new();
-    for edge in edges {
-        match (edge.start, edge.end) {
-            (GraphEndpoint::Config(config_idx), GraphEndpoint::Exchange(exchange_idx)) => {
-                publishers_by_exchange.entry(exchange_idx).or_default().push(config_idx);
-            }
-            (GraphEndpoint::Exchange(exchange_idx), GraphEndpoint::Config(config_idx)) => {
-                subscribers_by_exchange.entry(exchange_idx).or_default().push(config_idx);
-            }
-            _ => {}
+fn infer_broker_storage_reads(nodes: &[Node], storage_nodes: &mut [StorageNode]) {
+    let mut publishers_by_exchange: HashMap<&str, Vec<(usize, Option<&str>)>> = HashMap::new();
+    let mut subscribers_by_exchange: HashMap<&str, Vec<(usize, Option<&str>)>> = HashMap::new();
+    for (config_idx, node) in nodes.iter().enumerate() {
+        for publisher in &node.info.publisher_links {
+            publishers_by_exchange.entry(&publisher.exchange).or_default().push((
+                config_idx,
+                publisher.broker_id.as_deref().or(node.info.post_broker_id.as_deref()),
+            ));
+        }
+        for subscription in &node.info.subscription_links {
+            subscribers_by_exchange.entry(&subscription.exchange).or_default().push((
+                config_idx,
+                subscription.broker_id.as_deref().or(node.info.broker_id.as_deref()),
+            ));
         }
     }
 
     let mut inferred_reads = Vec::new();
-    for (exchange_idx, publisher_indices) in &publishers_by_exchange {
-        let Some(subscriber_indices) = subscribers_by_exchange.get(exchange_idx) else {
+    for (exchange, publisher_links) in &publishers_by_exchange {
+        let Some(subscriber_links) = subscribers_by_exchange.get(exchange) else {
             continue;
         };
-        for &source_idx in publisher_indices {
+        for &(source_idx, source_broker_id) in publisher_links {
             let source = &nodes[source_idx].info;
             // A publisher with output storage serves that output to the next
             // consumer. If it has no output store, pass its known input storage
@@ -1649,9 +1673,8 @@ fn infer_broker_storage_reads(nodes: &[Node], edges: &[Edge], storage_nodes: &mu
             let source_has_output_storage = storage_nodes
                 .iter()
                 .any(|storage| storage.writers.iter().any(|link| link.config_idx == source_idx));
-            for &target_idx in subscriber_indices {
-                let target = &nodes[target_idx].info;
-                if source.post_broker_id.is_none() || source.post_broker_id != target.broker_id {
+            for &(target_idx, target_broker_id) in subscriber_links {
+                if source_broker_id.is_none() || source_broker_id != target_broker_id {
                     continue;
                 }
 
@@ -2202,6 +2225,12 @@ fn broker_identity(broker: &crate::broker::Broker) -> String {
         .map(|port| port.to_string())
         .unwrap_or_default();
     format!("{}://{}:{}/{}", scheme, host, port, broker.vhost)
+}
+
+fn broker_identity_from_url(url: &url::Url) -> Option<String> {
+    crate::broker::Broker::parse(url.as_str())
+        .ok()
+        .map(|broker| broker_identity(&broker))
 }
 
 fn broker_host_identity(identity: &str) -> Option<String> {
@@ -3308,6 +3337,7 @@ mod tests {
                     vec![ExchangeLink {
                         exchange: exchange.to_string(),
                         topic: "v03.post".to_string(),
+                        broker_id: post_broker_id.map(str::to_string),
                     }]
                 })
                 .unwrap_or_default(),
@@ -3316,6 +3346,7 @@ mod tests {
                     vec![ExchangeLink {
                         exchange: exchange.to_string(),
                         topic: "v03.#".to_string(),
+                        broker_id: broker_id.map(str::to_string),
                     }]
                 })
                 .unwrap_or_default(),
@@ -3347,10 +3378,12 @@ mod tests {
                 publisher_links: vec![ExchangeLink {
                     exchange: "ex_post".to_string(),
                     topic: "v03.post".to_string(),
+                    broker_id: None,
                 }],
                 subscription_links: vec![ExchangeLink {
                     exchange: "ex_test".to_string(),
                     topic: "v03.#".to_string(),
+                    broker_id: None,
                 }],
                 file_path: "/tmp/test.conf".to_string(),
                 broker_id: None,
@@ -3398,10 +3431,12 @@ mod tests {
             publisher_links: vec![ExchangeLink {
                 exchange: "ex2".to_string(),
                 topic: "v03.post".to_string(),
+                broker_id: None,
             }],
             subscription_links: vec![ExchangeLink {
                 exchange: "ex1".to_string(),
                 topic: "#".to_string(),
+                broker_id: None,
             }],
             file_path: "/tmp/n1.conf".to_string(),
             broker_id: None,
@@ -3440,6 +3475,7 @@ mod tests {
                     .map(|(exchange, topic)| ExchangeLink {
                         exchange: exchange.to_string(),
                         topic: topic.to_string(),
+                        broker_id: None,
                     })
                     .collect(),
                 subscription_links: subscription_links
@@ -3447,6 +3483,7 @@ mod tests {
                     .map(|(exchange, topic)| ExchangeLink {
                         exchange: exchange.to_string(),
                         topic: topic.to_string(),
+                        broker_id: None,
                     })
                     .collect(),
                 file_path: format!("/tmp/{}.conf", name),
@@ -3592,16 +3629,19 @@ mod tests {
         config.feeder = Some(crate::broker::Broker::parse("amqp://feeder@feeder.example/").unwrap());
 
         let info = config_info_from_config(&config, "/tmp/resolved.conf", "subscribe", "stop".to_string(), None);
+        let expected_broker_id = config.broker.as_ref().map(broker_identity);
         assert_eq!(
             info.subscription_links,
             vec![
                 ExchangeLink {
                     exchange: "input_one".to_string(),
                     topic: "v03.one.#".to_string(),
+                    broker_id: expected_broker_id.clone(),
                 },
                 ExchangeLink {
                     exchange: "input_two".to_string(),
                     topic: "v03.two.#".to_string(),
+                    broker_id: expected_broker_id.clone(),
                 },
             ]
         );
@@ -3610,6 +3650,7 @@ mod tests {
             vec![ExchangeLink {
                 exchange: "output_resolved".to_string(),
                 topic: "v03.alert".to_string(),
+                broker_id: expected_broker_id,
             }]
         );
         assert_eq!(info.broker_topic_prefix, "v03");
@@ -3745,6 +3786,7 @@ mod tests {
             publisher_links: vec![ExchangeLink {
                 exchange: "shared_exchange".to_string(),
                 topic: "v03.post".to_string(),
+                broker_id: None,
             }],
             subscription_links: Vec::new(),
             file_path: "/tmp/writer.conf".to_string(),
@@ -3768,6 +3810,7 @@ mod tests {
             subscription_links: vec![ExchangeLink {
                 exchange: "shared_exchange".to_string(),
                 topic: "v03.#".to_string(),
+                broker_id: None,
             }],
             file_path: "/tmp/reader.conf".to_string(),
             broker_id: Some("amqp://broker:5672/vhost".to_string()),
@@ -3803,6 +3846,7 @@ mod tests {
             publisher_links: vec![ExchangeLink {
                 exchange: "cpost_exchange".to_string(),
                 topic: "v03.post".to_string(),
+                broker_id: None,
             }],
             subscription_links: Vec::new(),
             file_path: "/tmp/cpost_writer.conf".to_string(),
@@ -3826,6 +3870,7 @@ mod tests {
             subscription_links: vec![ExchangeLink {
                 exchange: "cpost_exchange".to_string(),
                 topic: "v03.#".to_string(),
+                broker_id: None,
             }],
             file_path: "/tmp/consumer.conf".to_string(),
             broker_id: Some("amqp://broker:5672/vhost".to_string()),
@@ -3983,6 +4028,7 @@ mod tests {
                 subscription_links: vec![ExchangeLink {
                     exchange: "input".to_string(),
                     topic: "v03.#".to_string(),
+                    broker_id: None,
                 }],
                 file_path: "/tmp/transformer.conf".to_string(),
                 broker_id: None,
@@ -4010,6 +4056,87 @@ mod tests {
         assert_eq!(output.writers.len(), 1);
         assert_eq!(output.writers[0].config_idx, 0);
         assert!(output.writers[0].inferred);
+    }
+
+    #[test]
+    fn path_replace_uses_matching_publisher_broker_when_config_has_multiple_publishers() {
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        let amqp_broker = "amqp://localhost:5672/";
+        let mqtt_broker = "mqtt://localhost:1883/";
+        app.build_graph(
+            vec![
+                ConfigInfo {
+                    name: "f40".to_string(),
+                    component: "watch".to_string(),
+                    publisher_links: vec![
+                        ExchangeLink {
+                            exchange: "xs_tsource".to_string(),
+                            topic: "v03.post".to_string(),
+                            broker_id: Some(amqp_broker.to_string()),
+                        },
+                        ExchangeLink {
+                            exchange: "xs_tsource".to_string(),
+                            topic: "v03.post".to_string(),
+                            broker_id: Some(mqtt_broker.to_string()),
+                        },
+                    ],
+                    subscription_links: Vec::new(),
+                    file_path: "/tmp/watch/f40.conf".to_string(),
+                    broker_id: None,
+                    // This is the last post_broker in the config. The earlier
+                    // AMQP publisher still has its own broker identity above.
+                    post_broker_id: Some(mqtt_broker.to_string()),
+                    reference_broker_hosts: vec!["localhost".to_string()],
+                    broker_topic_prefix: String::new(),
+                    post_base_url: Some("file:/".to_string()),
+                    directory: None,
+                    paths: vec!["/tmp/downloaded_by_sub_amqp".to_string()],
+                    path_replacements: Vec::new(),
+                    post_base_dir: None,
+                    read_protocol: "file:".to_string(),
+                    write_protocol: "file:".to_string(),
+                    state: "stop".to_string(),
+                },
+                ConfigInfo {
+                    name: "tsource2send_f50".to_string(),
+                    component: "sender".to_string(),
+                    publisher_links: Vec::new(),
+                    subscription_links: vec![ExchangeLink {
+                        exchange: "xs_tsource".to_string(),
+                        topic: "v03.post.#".to_string(),
+                        broker_id: Some(amqp_broker.to_string()),
+                    }],
+                    file_path: "/tmp/sender/tsource2send_f50.conf".to_string(),
+                    broker_id: Some(amqp_broker.to_string()),
+                    post_broker_id: None,
+                    reference_broker_hosts: vec!["localhost".to_string()],
+                    broker_topic_prefix: String::new(),
+                    post_base_url: None,
+                    directory: None,
+                    paths: Vec::new(),
+                    path_replacements: vec!["downloaded_by_sub_amqp,sent_by_tsource2send".to_string()],
+                    post_base_dir: None,
+                    read_protocol: "file:".to_string(),
+                    write_protocol: "file:".to_string(),
+                    state: "stop".to_string(),
+                },
+            ],
+            HashMap::new(),
+        );
+
+        let input = app
+            .storage_nodes
+            .iter()
+            .find(|storage| storage.path == normalize_storage_path("/tmp/downloaded_by_sub_amqp"))
+            .unwrap();
+        assert!(input.readers.iter().any(|link| link.config_idx == 1 && link.inferred));
+
+        let output = app
+            .storage_nodes
+            .iter()
+            .find(|storage| storage.path == normalize_storage_path("/tmp/sent_by_tsource2send"))
+            .unwrap();
+        assert!(output.writers.iter().any(|link| link.config_idx == 1 && link.inferred));
     }
 
     #[test]
