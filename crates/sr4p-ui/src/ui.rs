@@ -129,6 +129,56 @@ fn config_state_color(state: &str) -> egui::Color32 {
     }
 }
 
+fn draw_status_legend(painter: &egui::Painter, graph_rect: egui::Rect, text_color: egui::Color32, visuals: &egui::Visuals) {
+    let panel_width = 280.0_f32.min((graph_rect.width() - 16.0).max(0.0));
+    if panel_width < 180.0 {
+        return;
+    }
+
+    let panel_rect = egui::Rect::from_min_size(
+        egui::pos2(graph_rect.right() - panel_width - 8.0, graph_rect.top() + 8.0),
+        egui::vec2(panel_width, 160.0),
+    );
+    painter.rect_filled(panel_rect, egui::Rounding::same(5.0), visuals.window_fill());
+    painter.rect_stroke(panel_rect, egui::Rounding::same(5.0), visuals.window_stroke());
+    painter.text(
+        panel_rect.left_top() + egui::vec2(8.0, 7.0),
+        egui::Align2::LEFT_TOP,
+        "State colors",
+        egui::FontId::proportional(12.0),
+        text_color,
+    );
+
+    let entries = [
+        ("run / running / fore / stby", "run"),
+        ("wVip / waitVip", "wVip"),
+        ("stop / stopped / disabled", "stop"),
+        ("part / partial / inte / retr / lag", "inte"),
+        ("crashed / down / hung / missing / (ERR)", "hung"),
+        ("new / idle / other", "new"),
+    ];
+    let chip_width = panel_width - 16.0;
+    for (row, (label, state)) in entries.iter().enumerate() {
+        let chip_rect = egui::Rect::from_min_size(
+            egui::pos2(panel_rect.left() + 8.0, panel_rect.top() + 25.0 + row as f32 * 21.0),
+            egui::vec2(chip_width, 18.0),
+        );
+        painter.rect_filled(chip_rect, egui::Rounding::same(3.0), config_state_color(state));
+        painter.rect_stroke(
+            chip_rect,
+            egui::Rounding::same(3.0),
+            egui::Stroke::new(0.5_f32, visuals.window_stroke().color),
+        );
+        painter.text(
+            chip_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            *label,
+            egui::FontId::proportional(10.0),
+            egui::Color32::BLACK,
+        );
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 pub trait IoBackend {
@@ -3100,6 +3150,8 @@ impl eframe::App for MyApp {
                     }
                 }
             }
+
+            draw_status_legend(&painter, response.rect, edge_text_color, ui.visuals());
         });
 
         if let Some(delta) = group_drag_delta {
