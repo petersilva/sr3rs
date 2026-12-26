@@ -22,14 +22,6 @@ jobs:
             version: "45"
             arch: x86_64
             image: fedora:45
-          - distro: rocky
-            version: "9"
-            arch: x86_64
-            image: rockylinux/rockylinux:9
-          - distro: rocky
-            version: "10"
-            arch: x86_64
-            image: rockylinux/rockylinux:10
 
     steps:
       - name: Enable Rocky CRB and EPEL repositories
