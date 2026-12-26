@@ -141,125 +141,7 @@ pub fn detect_component(config_path: &str) -> String {
 }
 
 pub fn resolve_patterns(patterns: Vec<String>, default_component: &str) -> Vec<String> {
-    let config_dir = paths::get_user_config_dir();
-
-    let mut results = Vec::new();
-    if patterns.is_empty() {
-        let p = config_dir.join("**").join("*.conf").to_string_lossy().to_string();
-        if let Ok(entries) = glob(&p) {
-            for entry in entries.flatten() {
-                if entry.is_file() {
-                    let path_str = entry.to_string_lossy().to_string();
-                    if !is_global_config(&path_str) && !results.contains(&path_str) {
-                        results.push(path_str);
-                    }
-                }
-            }
-        }
-        return results;
-    }
-
-    for p in patterns {
-        let p_path = std::path::Path::new(&p);
-        if p_path.exists() && p_path.is_file() && !is_global_config(&p) {
-            if !results.contains(&p) {
-                results.push(p.clone());
-            }
-            continue;
-        }
-
-        let search_patterns = if p.contains('*') {
-            if p.contains('/') {
-                vec![config_dir.join(&p).to_string_lossy().to_string()]
-            } else {
-                let mut v = vec![config_dir
-                    .join(default_component)
-                    .join("**")
-                    .join(&p)
-                    .to_string_lossy()
-                    .to_string()];
-                if default_component == "post" {
-                    v.push(config_dir.join("cpost").join("**").join(&p).to_string_lossy().to_string());
-                } else if default_component == "cpost" {
-                    v.push(config_dir.join("post").join("**").join(&p).to_string_lossy().to_string());
-                } else if default_component == "shovel" {
-                    v.push(config_dir.join("cpump").join("**").join(&p).to_string_lossy().to_string());
-                } else if default_component == "cpump" {
-                    v.push(config_dir.join("shovel").join("**").join(&p).to_string_lossy().to_string());
-                }
-                v
-            }
-        } else {
-            if p.contains('/') {
-                vec![
-                    config_dir.join(&p).to_string_lossy().to_string(),
-                    config_dir.join(format!("{}.conf", p)).to_string_lossy().to_string(),
-                ]
-            } else {
-                let mut v = vec![
-                    config_dir.join(default_component).join(&p).to_string_lossy().to_string(),
-                    config_dir
-                        .join(default_component)
-                        .join(format!("{}.conf", p))
-                        .to_string_lossy()
-                        .to_string(),
-                ];
-                if default_component == "post" {
-                    v.push(config_dir.join("cpost").join(&p).to_string_lossy().to_string());
-                    v.push(
-                        config_dir
-                            .join("cpost")
-                            .join(format!("{}.conf", p))
-                            .to_string_lossy()
-                            .to_string(),
-                    );
-                } else if default_component == "cpost" {
-                    v.push(config_dir.join("post").join(&p).to_string_lossy().to_string());
-                    v.push(
-                        config_dir
-                            .join("post")
-                            .join(format!("{}.conf", p))
-                            .to_string_lossy()
-                            .to_string(),
-                    );
-                } else if default_component == "shovel" {
-                    v.push(config_dir.join("cpump").join(&p).to_string_lossy().to_string());
-                    v.push(
-                        config_dir
-                            .join("cpump")
-                            .join(format!("{}.conf", p))
-                            .to_string_lossy()
-                            .to_string(),
-                    );
-                } else if default_component == "cpump" {
-                    v.push(config_dir.join("shovel").join(&p).to_string_lossy().to_string());
-                    v.push(
-                        config_dir
-                            .join("shovel")
-                            .join(format!("{}.conf", p))
-                            .to_string_lossy()
-                            .to_string(),
-                    );
-                }
-                v
-            }
-        };
-
-        for sp in search_patterns {
-            if let Ok(entries) = glob(&sp) {
-                for entry in entries.flatten() {
-                    if entry.is_file() {
-                        let path_str = entry.to_string_lossy().to_string();
-                        if !is_global_config(&path_str) && !results.contains(&path_str) {
-                            results.push(path_str);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    results
+    crate::config::resolve_patterns(patterns, default_component)
 }
 
 pub fn detect_component_from_config(config: &crate::Config) -> String {
@@ -364,6 +246,7 @@ pub struct StrayProcess {
     pub name: String,
     pub cmdline: String,
     pub component: Option<String>,
+    pub group_path: Option<String>,
     pub config_file: Option<String>,
 }
 
@@ -459,12 +342,14 @@ pub fn find_stray_processes() -> Vec<StrayProcess> {
             }
 
             let mut component = None;
+            let mut group_path = None;
             let mut config_file = None;
 
             for (idx, arg) in cmd.iter().enumerate() {
                 if arg == "run-instance" && idx + 2 < cmd.len() {
                     component = Some(cmd[idx + 1].clone());
                     let raw_cfg = &cmd[idx + 2];
+                    group_path = Some(crate::config::detect_group_path(raw_cfg));
                     let stem = std::path::Path::new(raw_cfg)
                         .file_stem()
                         .map(|s| s.to_string_lossy().to_string())
@@ -473,6 +358,7 @@ pub fn find_stray_processes() -> Vec<StrayProcess> {
                 } else if arg == "--config" && idx + 1 < cmd.len() {
                     let raw_cfg = &cmd[idx + 1];
                     component = Some(detect_component(raw_cfg));
+                    group_path = Some(crate::config::detect_group_path(raw_cfg));
                     let stem = std::path::Path::new(raw_cfg)
                         .file_stem()
                         .map(|s| s.to_string_lossy().to_string())
@@ -497,6 +383,7 @@ pub fn find_stray_processes() -> Vec<StrayProcess> {
                     name: name.to_string(),
                     cmdline,
                     component,
+                    group_path,
                     config_file,
                 });
             }
@@ -546,20 +433,27 @@ pub fn get_state(config_file: &str) -> String {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
     };
+    let group_path = if config.group_path.is_empty() {
+        crate::config::detect_group_path(config_file)
+    } else {
+        config.group_path.clone()
+    };
 
     let mut running_count = 0;
     let expected_count = if config_loaded { config.instances } else { 1 };
 
-    let mut state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
-        .join(&comp)
-        .join(config_name.as_deref().unwrap_or("unknown"));
+    let mut state_dir = paths::get_config_state_dir(
+        config.host_dir.as_deref(),
+        &group_path,
+        &comp,
+        config_name.as_deref().unwrap_or("unknown"),
+    );
 
     if !config_loaded && !state_dir.exists() {
         if let Ok(h) = hostname::get() {
             let h_str = h.to_string_lossy().to_string();
-            let guessed_dir = paths::get_user_cache_dir(Some(&h_str))
-                .join(&comp)
-                .join(config_name.as_deref().unwrap_or("unknown"));
+            let guessed_dir =
+                paths::get_config_state_dir(Some(&h_str), &group_path, &comp, config_name.as_deref().unwrap_or("unknown"));
             if guessed_dir.exists() {
                 state_dir = guessed_dir;
                 config.host_dir = Some(h_str);
@@ -579,7 +473,9 @@ pub fn get_state(config_file: &str) -> String {
     };
 
     for i in 1..=100 {
-        if let Some(pid_file) = paths::find_pid_filename(config.host_dir.as_deref(), &comp, config_name.as_deref(), i) {
+        if let Some(pid_file) =
+            paths::find_grouped_pid_filename(config.host_dir.as_deref(), &group_path, &comp, config_name.as_deref(), i)
+        {
             if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
                 if let Ok(pid) = pid_str.trim().parse::<i32>() {
                     if is_process_running(pid) {
@@ -842,6 +738,19 @@ mod tests {
         let results = resolve_patterns(vec!["test_cpost.conf".to_string()], "post");
         assert_eq!(results.len(), 1);
         assert_eq!(detect_component(&results[0]), "cpost");
+
+        let nested_component_dir = dir.path().join("hpc_mirroring").join("small").join("shovel");
+        std::fs::create_dir_all(&nested_component_dir).unwrap();
+        let grouped_config = nested_component_dir.join("feed.conf");
+        std::fs::write(&grouped_config, "# grouped shovel config\n").unwrap();
+
+        let top_group = resolve_patterns(vec!["hpc_mirroring".to_string()], "subscribe");
+        assert_eq!(top_group, vec![grouped_config.to_string_lossy().to_string()]);
+        assert_eq!(detect_component(&top_group[0]), "shovel");
+
+        let nested_group = resolve_patterns(vec!["hpc_mirroring/small".to_string()], "subscribe");
+        assert_eq!(nested_group, vec![grouped_config.to_string_lossy().to_string()]);
+        assert_eq!(detect_component(&nested_group[0]), "shovel");
     }
 
     #[test]

@@ -37,10 +37,13 @@ impl DiskNoDupePlugin {
     pub fn new(config: &Config) -> Self {
         let config_part = config.configname.clone().unwrap_or_else(|| "unknown".to_string());
 
-        let cache_file = crate::config::paths::get_user_cache_dir(config.host_dir.as_deref())
-            .join(&config.component)
-            .join(&config_part)
-            .join(format!("recent_files_001.cache"));
+        let cache_file = crate::config::paths::get_config_state_dir(
+            config.host_dir.as_deref(),
+            &config.group_path,
+            &config.component,
+            &config_part,
+        )
+        .join(format!("recent_files_001.cache"));
 
         let file_age_min = config.file_age_min.as_secs_f64();
         let file_age_max = config.file_age_max.as_secs_f64();

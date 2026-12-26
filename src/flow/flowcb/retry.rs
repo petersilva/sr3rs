@@ -211,6 +211,7 @@ pub struct RetryPlugin {
     /// pid for an ad-hoc/interactive run.
     queue_id: String,
     host_dir: Option<String>,
+    group_path: String,
     component: String,
     configname: Option<String>,
 }
@@ -225,9 +226,12 @@ impl RetryPlugin {
 
         let config_part = config.configname.clone().unwrap_or_else(|| "unknown".to_string());
 
-        let cache_dir = crate::config::paths::get_user_cache_dir(config.host_dir.as_deref())
-            .join(&config.component)
-            .join(config_part);
+        let cache_dir = crate::config::paths::get_config_state_dir(
+            config.host_dir.as_deref(),
+            &config.group_path,
+            &config.component,
+            &config_part,
+        );
 
         // A managed daemon instance keeps a stable queue name across restarts
         // (Python uses `post_retry_%03d`), so it picks its own leftovers back
@@ -252,6 +256,7 @@ impl RetryPlugin {
             cache_dir,
             queue_id,
             host_dir: config.host_dir.clone(),
+            group_path: config.group_path.clone(),
             component: config.component.clone(),
             configname: config.configname.clone(),
         }
@@ -295,8 +300,9 @@ impl RetryPlugin {
             return crate::utils::is_process_running(pid);
         }
         if let Ok(instance) = owner.parse::<u32>() {
-            let pid_file = crate::config::paths::find_pid_filename(
+            let pid_file = crate::config::paths::find_grouped_pid_filename(
                 self.host_dir.as_deref(),
+                &self.group_path,
                 &self.component,
                 self.configname.as_deref(),
                 instance,
@@ -876,9 +882,12 @@ mod tests {
 
     /// Where a plugin built from `config` keeps its queues.
     fn cache_dir_for(config: &Config) -> PathBuf {
-        crate::config::paths::get_user_cache_dir(config.host_dir.as_deref())
-            .join(&config.component)
-            .join(config.configname.as_deref().unwrap_or("unknown"))
+        crate::config::paths::get_config_state_dir(
+            config.host_dir.as_deref(),
+            &config.group_path,
+            &config.component,
+            config.configname.as_deref().unwrap_or("unknown"),
+        )
     }
 
     fn queue_file(path: &PathBuf, msgs: Vec<Message>) {

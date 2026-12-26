@@ -103,7 +103,8 @@ The posting package installs `libsr4p_post.so` and `sr4p_post.h` for C/C++
 shims; its ABI is declared in
 `crates/sr4p-post/include/sr4p_post.h`.
 The preloadable Rust interposer is `libsr4p_shim.so` (Linux x86\_64/aarch64);
-set `SR_POST_CONFIG` to a basename located in `~/.config/sr4p/post`, then add
+set `SR_POST_CONFIG` to a basename in `~/.config/sr4p/post` or a config-root-relative
+group path such as `hpc_mirroring/small/post/shim_f63`, then add
 the library to `LD_PRELOAD`.
 
 Many deployments store the configuration tree for a cluster in a git repo, and editing happens

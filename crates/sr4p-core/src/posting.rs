@@ -36,7 +36,7 @@ pub struct PostingService {
 }
 
 impl PostingService {
-    /// Load one poster config by basename from the user's sr4p configuration tree.
+    /// Load one poster config by basename or config-root-relative path.
     pub async fn open(config_name: &str) -> anyhow::Result<Self> {
         shim_debug("resolving poster config");
         let config_root = std::env::var_os("HOME")
@@ -240,12 +240,33 @@ fn shim_debug(message: &str) {
 
 fn resolve_poster_config(config_root: &Path, config_name: &str) -> anyhow::Result<PathBuf> {
     let name = Path::new(config_name);
-    if name.components().count() != 1 || !matches!(name.components().next(), Some(std::path::Component::Normal(_))) {
-        anyhow::bail!("poster config name must be a basename: {config_name:?}");
+    if name.is_absolute()
+        || config_name.contains('\\')
+        || !name
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+    {
+        anyhow::bail!("poster config must be a basename or config-root-relative path: {config_name:?}");
     }
 
     let canonical_root =
         fs::canonicalize(config_root).map_err(|e| anyhow::anyhow!("poster config root {}: {e}", config_root.display()))?;
+    if name.components().count() > 1 {
+        let mut candidates = vec![config_root.join(name)];
+        if name.extension().is_none() {
+            candidates.push(config_root.join(format!("{config_name}.conf")));
+        }
+        for candidate in candidates {
+            if candidate.is_file() {
+                let canonical = fs::canonicalize(&candidate)?;
+                if canonical.starts_with(&canonical_root) {
+                    return Ok(canonical);
+                }
+            }
+        }
+        anyhow::bail!("poster config {config_name:?} not found under {}", config_root.display());
+    }
+
     let mut bases = vec![config_root.join("post"), config_root.join("cpost"), config_root.to_path_buf()];
     let mut candidates: Vec<PathBuf> = Vec::new();
     for base in bases.drain(..) {
@@ -292,20 +313,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn poster_config_resolution_is_rooted_and_basename_only() {
+    fn poster_config_resolution_is_rooted_and_accepts_group_paths() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join(".config/sr4p");
         let post_dir = root.join("post");
         fs::create_dir_all(&post_dir).unwrap();
         let path = post_dir.join("shim.conf");
         fs::write(&path, "post_broker amqp://anonymous@localhost/").unwrap();
+        let grouped_post_dir = root.join("hpc_mirroring/small/post");
+        fs::create_dir_all(&grouped_post_dir).unwrap();
+        let grouped_path = grouped_post_dir.join("shim.conf");
+        fs::write(&grouped_path, "post_broker amqp://anonymous@localhost/").unwrap();
 
         assert_eq!(
             resolve_poster_config(&root, "shim.conf").unwrap(),
             fs::canonicalize(path).unwrap()
         );
+        assert_eq!(
+            resolve_poster_config(&root, "hpc_mirroring/small/post/shim.conf").unwrap(),
+            fs::canonicalize(grouped_path).unwrap()
+        );
         assert!(resolve_poster_config(&root, "../shim.conf").is_err());
-        assert!(resolve_poster_config(&root, "post/shim.conf").is_err());
     }
 }
 

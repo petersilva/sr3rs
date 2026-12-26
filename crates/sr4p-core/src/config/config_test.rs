@@ -1528,3 +1528,55 @@ fn test_poll_sleep_to_scheduled_interval() {
     assert!(config2.scheduled_interval.is_zero());
     assert_eq!(config2.sleep, std::time::Duration::from_millis(100));
 }
+
+#[test]
+fn nested_config_paths_separate_group_from_component() {
+    let root = std::path::Path::new("/tmp/sr4p-configs");
+    let default_config = root.join("shovel").join("foo.conf");
+    let grouped_config = root.join("hpc_mirroring").join("small").join("shovel").join("foo.conf");
+    let component_named_group = root.join("shovel").join("small").join("subscribe").join("foo.conf");
+
+    assert_eq!(detect_component_in(root, default_config.to_str().unwrap()), "shovel");
+    assert_eq!(detect_group_path_in(root, default_config.to_str().unwrap()), "");
+    assert_eq!(detect_component_in(root, grouped_config.to_str().unwrap()), "shovel");
+    assert_eq!(
+        detect_group_path_in(root, grouped_config.to_str().unwrap()),
+        "hpc_mirroring/small"
+    );
+    assert_eq!(
+        detect_component_in(root, component_named_group.to_str().unwrap()),
+        "subscribe"
+    );
+    assert_eq!(
+        detect_group_path_in(root, component_named_group.to_str().unwrap()),
+        "shovel/small"
+    );
+}
+
+#[test]
+fn grouped_runtime_paths_preserve_default_group_layout() {
+    let default_state = paths::get_config_state_dir(Some("test-host"), "", "shovel", "feed");
+    let grouped_state = paths::get_config_state_dir(Some("test-host"), "hpc_mirroring/small", "shovel", "feed");
+
+    assert_eq!(
+        default_state,
+        paths::get_user_cache_dir(Some("test-host")).join("shovel").join("feed")
+    );
+    assert!(grouped_state.ends_with(std::path::Path::new("hpc_mirroring/small/shovel/feed")));
+}
+
+#[test]
+fn loading_a_nested_config_records_its_group_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let component_dir = temp.path().join("hpc_mirroring/small/shovel");
+    std::fs::create_dir_all(&component_dir).unwrap();
+    let config_file = component_dir.join("group_path_test.conf");
+    std::fs::write(&config_file, "topicPrefix v03.post\n").unwrap();
+
+    let mut config = Config::new_restricted(temp.path().to_path_buf());
+    config.apply_component_defaults("shovel");
+    config.load(config_file.to_str().unwrap()).unwrap();
+
+    assert_eq!(config.component, "shovel");
+    assert_eq!(config.group_path, "hpc_mirroring/small");
+}

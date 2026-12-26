@@ -35,8 +35,8 @@ impl State {
         }
     }
 
-    pub fn load_or_create(host_dir: Option<&str>, component: &str, configname: &str) -> Self {
-        let state_dir = paths::get_user_cache_dir(host_dir).join(component).join(configname);
+    pub fn load_or_create(host_dir: Option<&str>, group_path: &str, component: &str, configname: &str) -> Self {
+        let state_dir = paths::get_config_state_dir(host_dir, group_path, component, configname);
 
         let state_json_path = state_dir.join(".state.json");
         let subscriptions_path = state_dir.join("subscriptions.json");
@@ -95,10 +95,8 @@ impl State {
         Self::new(host_dir.map(|s| s.to_string()))
     }
 
-    pub fn save(&self, component: &str, configname: &str) -> anyhow::Result<()> {
-        let state_dir = paths::get_user_cache_dir(self.host_dir.as_deref())
-            .join(component)
-            .join(configname);
+    pub fn save(&self, group_path: &str, component: &str, configname: &str) -> anyhow::Result<()> {
+        let state_dir = paths::get_config_state_dir(self.host_dir.as_deref(), group_path, component, configname);
 
         fs::create_dir_all(&state_dir)?;
 

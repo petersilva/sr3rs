@@ -268,7 +268,8 @@ Elements already addressed in the current implementation.
 
 
  * sr4p view starts up a GUI with a canvas. On the canvas there are:
-    * a rectangle for each flow. A flow is defined by a file under ~/.config/sr4p/<component>/<configuration>.conf and the sr4p status command shows one flow per line of output. 
+     * a rectangle for each flow. Default-group flows are under ~/.config/sr4p/<component>/<configuration>.conf; named groups may nest before the component directory (for example ~/.config/sr4p/hpc_mirroring/small/shovel/transfer.conf).
+       The sr4p status command separates groups with headings and shows one flow per line.
     * there would be green arrows between rectangles where one flow publishing to a broker and exchange that the other is subscribing to.
     * each rectangle would have its name inside it.
     * the green arrows would be labelled with the consumer side's binding topics on that exchange.

@@ -10,7 +10,7 @@ use axum::{
     Json, Router,
 };
 use clap::{Parser, Subcommand};
-use sr4p::config::paths;
+use sr4p::config::{detect_group_path, paths};
 use sr4p::flow::{sender::SenderFlow, subscribe::SubscribeFlow, Flow, Worklist};
 use sr4p::ui::{ConfigInfo, IoBackend, NativeBackend};
 use sr4p::utils::{detect_component, is_process_running, resolve_patterns, setup_logging, stop_instances, StopTarget};
@@ -71,17 +71,17 @@ enum Commands {
         /// Path or pattern to the configuration file(s)
         config_patterns: Vec<String>,
     },
-    /// Start flow instances as daemons
+    /// Start flow instances as daemons; a group directory selects all nested configs
     Start {
         /// Path or pattern to the configuration file(s)
         config_patterns: Vec<String>,
     },
-    /// Stop flow instances
+    /// Stop flow instances; a group directory selects all nested configs
     Stop {
         /// Path or pattern to the configuration file(s)
         config_patterns: Vec<String>,
     },
-    /// Show the status of flow instances
+    /// Show flow status; a group directory selects all nested configs
     Status {
         /// Path or pattern to the configuration file(s)
         config_patterns: Vec<String>,
@@ -574,10 +574,18 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
     };
+    let group_path = if config.group_path.is_empty() {
+        detect_group_path(config_file)
+    } else {
+        config.group_path.clone()
+    };
 
-    let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
-        .join(&comp)
-        .join(config_name.as_deref().unwrap_or("unknown"));
+    let state_dir = paths::get_config_state_dir(
+        config.host_dir.as_deref(),
+        &group_path,
+        &comp,
+        config_name.as_deref().unwrap_or("unknown"),
+    );
     let state_file = state_dir.join("instances_expected");
     if state_file.exists() {
         let _ = std::fs::remove_file(state_file);
@@ -604,7 +612,9 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
     let mut stopped_count = 0;
     let instances = if config_loaded { config.instances } else { 1 };
     for i in 1..=100 {
-        if let Some(pid_file) = paths::find_pid_filename(config.host_dir.as_deref(), &comp, config_name.as_deref(), i) {
+        if let Some(pid_file) =
+            paths::find_grouped_pid_filename(config.host_dir.as_deref(), &group_path, &comp, config_name.as_deref(), i)
+        {
             if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
                 if let Ok(pid) = pid_str.trim().parse::<i32>() {
                     if is_process_running(pid) {
@@ -678,6 +688,14 @@ fn log_unbuildable_flow(e: anyhow::Error) -> anyhow::Error {
     e
 }
 
+fn config_display_name(group_path: &str, component: &str, config_name: &str) -> String {
+    if group_path.is_empty() {
+        format!("{}/{}", component, config_name)
+    } else {
+        format!("{}/{}/{}", group_path, component, config_name)
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -747,9 +765,12 @@ async fn main() -> Result<()> {
 
             config.finalize()?;
 
-            let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
-                .join(&component)
-                .join(config.configname.as_deref().unwrap_or("unknown"));
+            let state_dir = paths::get_config_state_dir(
+                config.host_dir.as_deref(),
+                &config.group_path,
+                &component,
+                config.configname.as_deref().unwrap_or("unknown"),
+            );
             if state_dir.join("disabled").exists() {
                 anyhow::bail!("Config {} is disabled. It must be enabled before running.", config_file);
             }
@@ -760,7 +781,13 @@ async fn main() -> Result<()> {
             let is_interactive = (component == "post" || component == "cpost") && config.sleep.is_zero();
 
             let pid_file = if !is_interactive {
-                let p = paths::get_pid_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), 1);
+                let p = paths::get_grouped_pid_filename(
+                    config.host_dir.as_deref(),
+                    &config.group_path,
+                    &component,
+                    config.configname.as_deref(),
+                    1,
+                );
                 if let Some(parent) = p.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
@@ -828,9 +855,12 @@ async fn main() -> Result<()> {
                     continue;
                 }
 
-                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
-                    .join(&comp)
-                    .join(config.configname.as_deref().unwrap_or("unknown"));
+                let state_dir = paths::get_config_state_dir(
+                    config.host_dir.as_deref(),
+                    &config.group_path,
+                    &comp,
+                    config.configname.as_deref().unwrap_or("unknown"),
+                );
                 if state_dir.join("disabled").exists() {
                     log::error!("Config {} is disabled. It must be enabled before starting.", config_file);
                     continue;
@@ -849,14 +879,24 @@ async fn main() -> Result<()> {
                 write!(f, "{}", num_instances)?;
 
                 for i in 1..=num_instances {
-                    let log_file = paths::get_log_filename(config.host_dir.as_deref(), &comp, config.configname.as_deref(), i);
+                    let log_file = paths::get_grouped_log_filename(
+                        config.host_dir.as_deref(),
+                        &config.group_path,
+                        &comp,
+                        config.configname.as_deref(),
+                        i,
+                    );
                     if let Some(parent) = log_file.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
 
-                    if let Some(pid_file) =
-                        paths::find_pid_filename(config.host_dir.as_deref(), &comp, config.configname.as_deref(), i)
-                    {
+                    if let Some(pid_file) = paths::find_grouped_pid_filename(
+                        config.host_dir.as_deref(),
+                        &config.group_path,
+                        &comp,
+                        config.configname.as_deref(),
+                        i,
+                    ) {
                         if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
                             if let Ok(pid) = pid_str.trim().parse::<i32>() {
                                 if is_process_running(pid) {
@@ -914,9 +954,12 @@ async fn main() -> Result<()> {
 
                 let config_name = config.configname.as_deref();
 
-                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
-                    .join(&comp)
-                    .join(config_name.unwrap_or("unknown"));
+                let state_dir = paths::get_config_state_dir(
+                    config.host_dir.as_deref(),
+                    &config.group_path,
+                    &comp,
+                    config_name.unwrap_or("unknown"),
+                );
                 let state_file = state_dir.join("instances_expected");
                 if state_file.exists() {
                     let _ = std::fs::remove_file(state_file);
@@ -925,7 +968,9 @@ async fn main() -> Result<()> {
                 let mut targets: Vec<StopTarget> = Vec::new();
 
                 for i in 1..=100 {
-                    if let Some(pid_file) = paths::find_pid_filename(config.host_dir.as_deref(), &comp, config_name, i) {
+                    if let Some(pid_file) =
+                        paths::find_grouped_pid_filename(config.host_dir.as_deref(), &config.group_path, &comp, config_name, i)
+                    {
                         if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
                             if let Ok(pid) = pid_str.trim().parse::<i32>() {
                                 if is_process_running(pid) {
@@ -946,7 +991,10 @@ async fn main() -> Result<()> {
                 // Also check for strays matching this component/config
                 let strays = sr4p::utils::find_stray_processes();
                 for stray in strays {
-                    if stray.component.as_deref() == Some(&comp) && stray.config_file.as_deref() == config_name {
+                    if stray.component.as_deref() == Some(&comp)
+                        && stray.group_path.as_deref() == Some(config.group_path.as_str())
+                        && stray.config_file.as_deref() == config_name
+                    {
                         let p_i32 = stray.pid as i32;
                         if !targets.iter().any(|t| t.pid == p_i32) && is_process_running(p_i32) {
                             targets.push(StopTarget {
@@ -984,7 +1032,17 @@ async fn main() -> Result<()> {
         }
         Commands::Status { config_patterns } => {
             setup_logging(log_level, None)?;
-            let configs = resolve_patterns(config_patterns, "subscribe");
+            let mut configs = resolve_patterns(config_patterns, "subscribe");
+            configs.sort_by_key(|config_file| {
+                (
+                    detect_group_path(config_file),
+                    detect_component(config_file),
+                    std::path::Path::new(config_file)
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                )
+            });
 
             if configs.is_empty() {
                 println!("No configurations found in {}", paths::get_user_config_dir().display());
@@ -1000,6 +1058,8 @@ async fn main() -> Result<()> {
                 "----------------", "-----", "---------", "-----", "-------"
             );
 
+            let show_group_headings = configs.iter().any(|config_file| !detect_group_path(config_file).is_empty());
+            let mut displayed_group: Option<String> = None;
             for config_file in configs {
                 let comp = detect_component(&config_file);
                 let mut config = Config::new();
@@ -1015,21 +1075,43 @@ async fn main() -> Result<()> {
                         .file_stem()
                         .map(|s| s.to_string_lossy().to_string())
                 };
+                let group_path = if config.group_path.is_empty() {
+                    detect_group_path(&config_file)
+                } else {
+                    config.group_path.clone()
+                };
+                if show_group_headings && displayed_group.as_deref() != Some(group_path.as_str()) {
+                    let group_label = if group_path.is_empty() {
+                        "default"
+                    } else {
+                        group_path.as_str()
+                    };
+                    println!();
+                    println!("Grouping: {}", group_label);
+                    println!("------------------------------");
+                    displayed_group = Some(group_path.clone());
+                }
 
                 let mut running_count = 0;
                 let mut crashed_count = 0;
                 let expected_count = if config_loaded { config.instances } else { 1 };
 
-                let mut state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
-                    .join(&comp)
-                    .join(config_name.as_deref().unwrap_or("unknown"));
+                let mut state_dir = paths::get_config_state_dir(
+                    config.host_dir.as_deref(),
+                    &group_path,
+                    &comp,
+                    config_name.as_deref().unwrap_or("unknown"),
+                );
 
                 if !config_loaded && !state_dir.exists() {
                     if let Ok(h) = hostname::get() {
                         let h_str = h.to_string_lossy().to_string();
-                        let guessed_dir = paths::get_user_cache_dir(Some(&h_str))
-                            .join(&comp)
-                            .join(config_name.as_deref().unwrap_or("unknown"));
+                        let guessed_dir = paths::get_config_state_dir(
+                            Some(&h_str),
+                            &group_path,
+                            &comp,
+                            config_name.as_deref().unwrap_or("unknown"),
+                        );
                         if guessed_dir.exists() {
                             state_dir = guessed_dir;
                             config.host_dir = Some(h_str);
@@ -1049,9 +1131,13 @@ async fn main() -> Result<()> {
                 };
 
                 for i in 1..=100 {
-                    if let Some(pid_file) =
-                        paths::find_pid_filename(config.host_dir.as_deref(), &comp, config_name.as_deref(), i)
-                    {
+                    if let Some(pid_file) = paths::find_grouped_pid_filename(
+                        config.host_dir.as_deref(),
+                        &group_path,
+                        &comp,
+                        config_name.as_deref(),
+                        i,
+                    ) {
                         if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
                             if let Ok(pid) = pid_str.trim().parse::<i32>() {
                                 if is_process_running(pid) {
@@ -1115,7 +1201,7 @@ async fn main() -> Result<()> {
                 if let Some(ref c_name) = config_name {
                     for i in 1..=100 {
                         if let Some(metrics_file) =
-                            paths::find_metrics_filename(config.host_dir.as_deref(), &comp, Some(c_name), i)
+                            paths::find_grouped_metrics_filename(config.host_dir.as_deref(), &group_path, &comp, Some(c_name), i)
                         {
                             if let Ok(content) = std::fs::read_to_string(metrics_file) {
                                 if let Ok(metrics) = serde_json::from_str::<serde_json::Value>(&content) {
@@ -1176,7 +1262,7 @@ async fn main() -> Result<()> {
                 println!("{:<8} {:<30} {}", "---", "----------------", "-------");
                 for s in strays {
                     let target = match (&s.component, &s.config_file) {
-                        (Some(c), Some(f)) => format!("{}/{}", c, f),
+                        (Some(c), Some(f)) => config_display_name(s.group_path.as_deref().unwrap_or(""), c, f),
                         (Some(c), None) => c.clone(),
                         _ => "unknown".to_string(),
                     };
@@ -1204,16 +1290,17 @@ async fn main() -> Result<()> {
                 }
 
                 let config_name = config.configname.as_deref().unwrap_or("unknown");
-                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
-                    .join(&comp)
-                    .join(config_name);
+                let state_dir = paths::get_config_state_dir(config.host_dir.as_deref(), &config.group_path, &comp, config_name);
                 let disabled_file = state_dir.join("disabled");
 
                 if disabled_file.exists() {
                     std::fs::remove_file(disabled_file)?;
-                    println!("Enabled {}/{}.", comp, config_name);
+                    println!("Enabled {}.", config_display_name(&config.group_path, &comp, config_name));
                 } else {
-                    println!("{}/{} is already enabled.", comp, config_name);
+                    println!(
+                        "{} is already enabled.",
+                        config_display_name(&config.group_path, &comp, config_name)
+                    );
                 }
             }
         }
@@ -1235,20 +1322,27 @@ async fn main() -> Result<()> {
                 }
 
                 let config_name = config.configname.as_deref().unwrap_or("unknown");
-                let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
-                    .join(&comp)
-                    .join(config_name);
+                let state_dir = paths::get_config_state_dir(config.host_dir.as_deref(), &config.group_path, &comp, config_name);
                 let disabled_file = state_dir.join("disabled");
 
                 if disabled_file.exists() {
-                    println!("{}/{} is already disabled.", comp, config_name);
+                    println!(
+                        "{} is already disabled.",
+                        config_display_name(&config.group_path, &comp, config_name)
+                    );
                     continue;
                 }
 
                 // Check if any instances are running
                 let mut running = false;
                 for i in 1..=config.instances {
-                    if let Some(pid_file) = paths::find_pid_filename(config.host_dir.as_deref(), &comp, Some(config_name), i) {
+                    if let Some(pid_file) = paths::find_grouped_pid_filename(
+                        config.host_dir.as_deref(),
+                        &config.group_path,
+                        &comp,
+                        Some(config_name),
+                        i,
+                    ) {
                         if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
                             if let Ok(pid) = pid_str.trim().parse::<i32>() {
                                 if is_process_running(pid) {
@@ -1261,13 +1355,16 @@ async fn main() -> Result<()> {
                 }
 
                 if running {
-                    log::error!("Cannot disable {}/{} while it is running!", comp, config_name);
+                    log::error!(
+                        "Cannot disable {} while it is running!",
+                        config_display_name(&config.group_path, &comp, config_name)
+                    );
                     continue;
                 }
 
                 std::fs::create_dir_all(&state_dir)?;
                 std::fs::File::create(disabled_file)?;
-                println!("Disabled {}/{}.", comp, config_name);
+                println!("Disabled {}.", config_display_name(&config.group_path, &comp, config_name));
             }
         }
         Commands::Cleanup {
@@ -1553,17 +1650,30 @@ async fn main() -> Result<()> {
             // matching Python's `post_retry_%03d`.
             config.instance = Some(instance);
 
-            let state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
-                .join(&component)
-                .join(config.configname.as_deref().unwrap_or("unknown"));
+            let state_dir = paths::get_config_state_dir(
+                config.host_dir.as_deref(),
+                &config.group_path,
+                &component,
+                config.configname.as_deref().unwrap_or("unknown"),
+            );
             if state_dir.join("disabled").exists() {
                 anyhow::bail!("Config {} is disabled. Instance {} cannot start.", config_file, instance);
             }
 
-            let log_file =
-                paths::get_log_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), instance);
-            let pid_file =
-                paths::get_pid_filename(config.host_dir.as_deref(), &component, config.configname.as_deref(), instance);
+            let log_file = paths::get_grouped_log_filename(
+                config.host_dir.as_deref(),
+                &config.group_path,
+                &component,
+                config.configname.as_deref(),
+                instance,
+            );
+            let pid_file = paths::get_grouped_pid_filename(
+                config.host_dir.as_deref(),
+                &config.group_path,
+                &component,
+                config.configname.as_deref(),
+                instance,
+            );
 
             sr4p::utils::setup_logging_with_perm(log_level, Some(log_file.clone()), config.perm_log)?;
             sr4p::info!(

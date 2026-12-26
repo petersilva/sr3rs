@@ -19,19 +19,31 @@ pub fn get_state(config_file: &str) -> String {
             .file_stem()
             .map(|stem| stem.to_string_lossy().to_string())
     };
+    let detected_group_path = crate::config::detect_group_path(config_file);
+    let group_path = if config_loaded {
+        config.group_path.as_str()
+    } else {
+        detected_group_path.as_str()
+    };
 
     let mut running_count = 0;
     let expected_count = if config_loaded { config.instances } else { 1 };
-    let mut state_dir = paths::get_user_cache_dir(config.host_dir.as_deref())
-        .join(&component)
-        .join(config_name.as_deref().unwrap_or("unknown"));
+    let mut state_dir = paths::get_config_state_dir(
+        config.host_dir.as_deref(),
+        group_path,
+        &component,
+        config_name.as_deref().unwrap_or("unknown"),
+    );
 
     if !config_loaded && !state_dir.exists() {
         if let Ok(host) = hostname::get() {
             let host = host.to_string_lossy().to_string();
-            let guessed_dir = paths::get_user_cache_dir(Some(&host))
-                .join(&component)
-                .join(config_name.as_deref().unwrap_or("unknown"));
+            let guessed_dir = paths::get_config_state_dir(
+                Some(&host),
+                group_path,
+                &component,
+                config_name.as_deref().unwrap_or("unknown"),
+            );
             if guessed_dir.exists() {
                 state_dir = guessed_dir;
                 config.host_dir = Some(host);
@@ -48,9 +60,13 @@ pub fn get_state(config_file: &str) -> String {
         .unwrap_or(0);
 
     for instance in 1..=100 {
-        if let Some(pid_file) =
-            paths::find_pid_filename(config.host_dir.as_deref(), &component, config_name.as_deref(), instance)
-        {
+        if let Some(pid_file) = paths::find_grouped_pid_filename(
+            config.host_dir.as_deref(),
+            group_path,
+            &component,
+            config_name.as_deref(),
+            instance,
+        ) {
             if let Ok(pid_text) = std::fs::read_to_string(pid_file) {
                 if let Ok(pid) = pid_text.trim().parse::<i32>() {
                     if is_process_running(pid) {

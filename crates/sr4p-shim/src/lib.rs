@@ -219,28 +219,38 @@ fn path_cstring(path: &Path) -> Option<CString> {
 }
 
 fn resolve_poster_config(name: &OsStr) -> Result<PathBuf, String> {
-    let text = name.as_bytes();
-    if text.is_empty() || text.contains(&b'/') || text.contains(&b'\\') || text == b"." || text == b".." || text.contains(&0) {
-        return Err("SR_POST_CONFIG must be a basename, not a path".to_string());
-    }
     let home = std::env::var_os("HOME").ok_or_else(|| "HOME is not set".to_string())?;
     resolve_poster_config_under(&PathBuf::from(home).join(".config").join("sr4p"), name)
 }
 
 fn resolve_poster_config_under(config_root: &Path, name: &OsStr) -> Result<PathBuf, String> {
     let text = name.as_bytes();
-    if text.is_empty() || text.contains(&b'/') || text.contains(&b'\\') || text == b"." || text == b".." || text.contains(&0) {
-        return Err("SR_POST_CONFIG must be a basename, not a path".to_string());
+    let requested = PathBuf::from(name);
+    if text.is_empty()
+        || text.contains(&b'\\')
+        || text.contains(&0)
+        || requested.is_absolute()
+        || !requested
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err("SR_POST_CONFIG must be a basename or config-root-relative path".to_string());
     }
     let root = config_root.to_path_buf();
     let root_real = std::fs::canonicalize(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let requested = PathBuf::from(name);
     let mut candidates = Vec::new();
-    for dir in ["post", "cpost", ""] {
-        let parent = if dir.is_empty() { root.clone() } else { root.join(dir) };
-        candidates.push(parent.join(&requested));
+    if requested.components().count() > 1 {
+        candidates.push(root.join(&requested));
         if requested.extension().is_none() {
-            candidates.push(parent.join(format!("{}.conf", requested.to_string_lossy())));
+            candidates.push(root.join(format!("{}.conf", requested.to_string_lossy())));
+        }
+    } else {
+        for dir in ["post", "cpost", ""] {
+            let parent = if dir.is_empty() { root.clone() } else { root.join(dir) };
+            candidates.push(parent.join(&requested));
+            if requested.extension().is_none() {
+                candidates.push(parent.join(format!("{}.conf", requested.to_string_lossy())));
+            }
         }
     }
 
@@ -253,13 +263,7 @@ fn resolve_poster_config_under(config_root: &Path, name: &OsStr) -> Result<PathB
             return Ok(canonical);
         }
     }
-    Err(format!(
-        "poster config {:?} was not found directly under {}/post, {}/cpost, or {}",
-        name,
-        root.display(),
-        root.display(),
-        root.display()
-    ))
+    Err(format!("poster config {:?} was not found under {}", name, root.display()))
 }
 
 fn parent_open_files() -> HashSet<PathBuf> {
@@ -1974,20 +1978,28 @@ mod tests {
     }
 
     #[test]
-    fn poster_config_requires_a_basename_and_stays_under_sr4p_config() {
+    fn poster_config_accepts_root_relative_group_paths_and_stays_under_sr4p_config() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join(".config/sr4p");
         let post_dir = root.join("post");
         std::fs::create_dir_all(&post_dir).unwrap();
         let config = post_dir.join("shim.conf");
         std::fs::write(&config, "post_broker amqp://anonymous@localhost/").unwrap();
+        let grouped_post_dir = root.join("hpc_mirroring/small/post");
+        std::fs::create_dir_all(&grouped_post_dir).unwrap();
+        let grouped_config = grouped_post_dir.join("shim.conf");
+        std::fs::write(&grouped_config, "post_broker amqp://anonymous@localhost/").unwrap();
 
         assert_eq!(
             resolve_poster_config_under(&root, OsStr::new("shim.conf")).unwrap(),
             std::fs::canonicalize(config).unwrap()
         );
+        assert_eq!(
+            resolve_poster_config_under(&root, OsStr::new("hpc_mirroring/small/post/shim.conf")).unwrap(),
+            std::fs::canonicalize(grouped_config).unwrap()
+        );
         assert!(resolve_poster_config_under(&root, OsStr::new("../shim.conf")).is_err());
-        assert!(resolve_poster_config_under(&root, OsStr::new("post/shim.conf")).is_err());
+        assert!(resolve_poster_config_under(&root, OsStr::new("/etc/shim.conf")).is_err());
         assert!(resolve_poster_config_under(&root, OsStr::new("missing.conf")).is_err());
     }
 

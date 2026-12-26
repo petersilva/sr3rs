@@ -53,13 +53,25 @@ pub const MQTT_MAX_MESSAGE_SIZE_LIMIT: u32 = 268_435_455;
 /// Shared config loading cannot depend on the full application's process
 /// utilities, so keep this small path rule alongside Config.
 pub fn detect_component(input_path: &str) -> String {
-    let config_dir = paths::get_user_config_dir();
+    detect_component_in(&paths::get_user_config_dir(), input_path)
+}
+
+fn detect_component_in(config_dir: &Path, input_path: &str) -> String {
     let path = Path::new(input_path);
     let abs_path = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir().unwrap_or_default().join(path)
     };
+
+    if let Some(component) = abs_path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .filter(|name| is_component_name(name))
+    {
+        return component.to_string();
+    }
 
     if let Ok(rel) = abs_path.strip_prefix(&config_dir) {
         if let Some(first) = rel.components().next() {
@@ -79,6 +91,38 @@ pub fn detect_component(input_path: &str) -> String {
     "subscribe".to_string()
 }
 
+/// Return the grouping directory path before the component directory.
+///
+/// The legacy/default group has an empty path. A config at
+/// `<config-dir>/hpc_mirroring/small/shovel/foo.conf` belongs to
+/// `hpc_mirroring/small`, with `shovel` detected as its component.
+pub fn detect_group_path(input_path: &str) -> String {
+    detect_group_path_in(&paths::get_user_config_dir(), input_path)
+}
+
+fn detect_group_path_in(config_dir: &Path, input_path: &str) -> String {
+    let path = Path::new(input_path);
+    let abs_path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    };
+    let Ok(relative) = abs_path.strip_prefix(&config_dir) else {
+        return String::new();
+    };
+    let components: Vec<String> = relative
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().to_string()),
+            _ => None,
+        })
+        .collect();
+    if components.len() < 2 || !is_component_name(&components[components.len() - 2]) {
+        return String::new();
+    }
+    components[..components.len() - 2].join("/")
+}
+
 fn is_component_name(name: &str) -> bool {
     matches!(
         name,
@@ -93,23 +137,31 @@ pub fn is_global_config(path: &str) -> bool {
     )
 }
 
+fn append_configs_below(directory: &Path, results: &mut Vec<String>) {
+    let pattern = directory.join("**").join("*.conf").to_string_lossy().to_string();
+    if let Ok(entries) = glob::glob(&pattern) {
+        let mut configs: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.is_file())
+            .map(|entry| entry.to_string_lossy().to_string())
+            .filter(|path| !is_global_config(path))
+            .collect();
+        configs.sort();
+        for config in configs {
+            if !results.contains(&config) {
+                results.push(config);
+            }
+        }
+    }
+}
+
 /// Resolve config names and globs using sr4p' component fallback rules.
 pub fn resolve_patterns(patterns: Vec<String>, default_component: &str) -> Vec<String> {
     let config_dir = paths::get_user_config_dir();
     let mut results = Vec::new();
 
     if patterns.is_empty() {
-        let pattern = config_dir.join("**").join("*.conf").to_string_lossy().to_string();
-        if let Ok(entries) = glob::glob(&pattern) {
-            for entry in entries.flatten() {
-                if entry.is_file() {
-                    let path = entry.to_string_lossy().to_string();
-                    if !is_global_config(&path) && !results.contains(&path) {
-                        results.push(path);
-                    }
-                }
-            }
-        }
+        append_configs_below(&config_dir, &mut results);
         return results;
     }
 
@@ -120,6 +172,22 @@ pub fn resolve_patterns(patterns: Vec<String>, default_component: &str) -> Vec<S
                 results.push(input);
             }
             continue;
+        }
+
+        let directory_candidate = if input_path.is_absolute() {
+            input_path.to_path_buf()
+        } else {
+            config_dir.join(input_path)
+        };
+        if directory_candidate.is_dir() {
+            let within_config_dir = std::fs::canonicalize(&directory_candidate)
+                .ok()
+                .zip(std::fs::canonicalize(&config_dir).ok())
+                .is_some_and(|(directory, root)| directory.starts_with(root));
+            if within_config_dir {
+                append_configs_below(&directory_candidate, &mut results);
+                continue;
+            }
         }
 
         let search_patterns = if input.contains('*') {
@@ -236,6 +304,10 @@ fn default_block_size() -> u64 {
 pub struct Config {
     pub appname: String,
     pub component: String,
+    /// Path within the config directory before the component directory.
+    /// Empty for the legacy/default group.
+    #[serde(default)]
+    pub group_path: String,
     pub configname: Option<String>,
     pub base_dir: Option<PathBuf>,
     pub broker: Option<Broker>,
@@ -396,6 +468,7 @@ impl Default for Config {
         Self {
             appname: "sr4p".to_string(),
             component: "flow".to_string(),
+            group_path: String::new(),
             configname: None,
             base_dir: None,
             broker: None,
@@ -559,10 +632,19 @@ impl Config {
 
     pub fn load(&mut self, input_path: &str) -> Result<(), ConfigError> {
         if self.component.is_empty() {
-            let comp = detect_component(input_path);
+            let comp = if let Some(root) = &self.restricted_include_root {
+                detect_component_in(root, input_path)
+            } else {
+                detect_component(input_path)
+            };
             self.apply_component_defaults(&comp);
         }
         let path = self.resolve_config_path(input_path)?;
+        self.group_path = if let Some(root) = &self.restricted_include_root {
+            detect_group_path_in(root, path.to_str().unwrap_or(input_path))
+        } else {
+            detect_group_path(path.to_str().unwrap_or(input_path))
+        };
         let content = std::fs::read_to_string(&path).map_err(|_| ConfigError::FileNotFound(path.display().to_string()))?;
 
         // `statehost` selects the state directory, so it must be known before loading
@@ -585,7 +667,7 @@ impl Config {
             self.configname = Some(configname.clone());
 
             // Load state now that we have component and configname
-            let state = state::State::load_or_create(self.host_dir.as_deref(), &self.component, &configname);
+            let state = state::State::load_or_create(self.host_dir.as_deref(), &self.group_path, &self.component, &configname);
             self.rand4 = state.rand4;
             self.rand8 = state.rand8;
             self.subscriptions = state.subscriptions;
@@ -729,7 +811,7 @@ impl Config {
 
         // If we already have a configname, reload state for the new component
         if let Some(configname) = &self.configname {
-            let state = state::State::load_or_create(self.host_dir.as_deref(), &self.component, configname);
+            let state = state::State::load_or_create(self.host_dir.as_deref(), &self.group_path, &self.component, configname);
             self.rand4 = state.rand4;
             self.rand8 = state.rand8;
             self.subscriptions = state.subscriptions;
@@ -1848,7 +1930,7 @@ impl Config {
                 subscriptions: self.subscriptions.clone(),
             };
             state
-                .save(&self.component, configname)
+                .save(&self.group_path, &self.component, configname)
                 .map_err(|e| ConfigError::Parse(format!("Failed to save state for {}: {}", configname, e)))?;
         }
         Ok(())

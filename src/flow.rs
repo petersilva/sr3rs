@@ -1612,8 +1612,9 @@ pub trait Flow: Send + Sync {
 
                 // Get instance number if we can... default to 1 for now.
                 let instance = 1; // FIXME: get from config or env
-                let metrics_file = crate::config::paths::get_metrics_filename(
+                let metrics_file = crate::config::paths::get_grouped_metrics_filename(
                     self.config().host_dir.as_deref(),
+                    &self.config().group_path,
                     &component,
                     Some(configname.as_str()),
                     instance,

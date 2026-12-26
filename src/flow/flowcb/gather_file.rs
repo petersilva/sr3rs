@@ -80,9 +80,12 @@ impl GatherFilePlugin {
 
     fn get_state_path(&self) -> Option<PathBuf> {
         let configname = self.config.configname.as_deref().unwrap_or("default");
-        let dir = crate::config::paths::get_user_cache_dir(self.config.host_dir.as_deref())
-            .join(&self.config.component)
-            .join(configname);
+        let dir = crate::config::paths::get_config_state_dir(
+            self.config.host_dir.as_deref(),
+            &self.config.group_path,
+            &self.config.component,
+            configname,
+        );
         let _ = fs::create_dir_all(&dir);
         Some(dir.join("inode_map.json"))
     }

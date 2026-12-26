@@ -116,8 +116,9 @@ async fn main() -> Result<()> {
         flow.connect().await?;
 
         let pid_file = if is_daemon {
-            let p = sr4p::config::paths::get_pid_filename(
+            let p = sr4p::config::paths::get_grouped_pid_filename(
                 config_obj.host_dir.as_deref(),
+                &config_obj.group_path,
                 &comp,
                 config_obj.configname.as_deref(),
                 1,

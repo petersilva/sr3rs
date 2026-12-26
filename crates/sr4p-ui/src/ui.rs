@@ -21,6 +21,8 @@ pub struct ConfigInfo {
     pub name: String,
     pub component: String,
     #[serde(default)]
+    pub group_path: String,
+    #[serde(default)]
     pub publisher_links: Vec<ExchangeLink>,
     #[serde(default)]
     pub subscription_links: Vec<ExchangeLink>,
@@ -113,6 +115,14 @@ fn default_file_protocol() -> String {
     "file:".to_string()
 }
 
+fn config_status_key(group_path: &str, component: &str, name: &str) -> String {
+    if group_path.is_empty() {
+        format!("{}/{}", component, name)
+    } else {
+        format!("{}/{}/{}", group_path, component, name)
+    }
+}
+
 fn config_state_color(state: &str) -> egui::Color32 {
     if state.contains("(ERR)") {
         return egui::Color32::from_rgb(200, 100, 100);
@@ -189,8 +199,8 @@ pub trait IoBackend {
     async fn save_positions(&self, positions: HashMap<String, (f32, f32)>) -> Result<(), String>;
     async fn execute_action(&self, action: &str, target: &str) -> Result<String, String>;
 
-    fn log_file_path(&self, component: &str, name: &str, instance: u32) -> String {
-        crate::config::paths::get_log_filename(None, component, Some(name), instance)
+    fn log_file_path(&self, group_path: &str, component: &str, name: &str, instance: u32) -> String {
+        crate::config::paths::get_grouped_log_filename(None, group_path, component, Some(name), instance)
             .to_string_lossy()
             .into_owned()
     }
@@ -215,6 +225,7 @@ fn config_info_from_config(
     ConfigInfo {
         name: config.configname.clone().unwrap_or_else(|| "unknown".to_string()),
         component: component.to_string(),
+        group_path: config.group_path.clone(),
         publisher_links: config
             .publishers
             .iter()
@@ -512,9 +523,14 @@ impl IoBackend for Sr3Backend {
         self.run_sr3(&[action, &selector])
     }
 
-    fn log_file_path(&self, component: &str, name: &str, instance: u32) -> String {
-        self.cache_dir()
-            .join("log")
+    fn log_file_path(&self, group_path: &str, component: &str, name: &str, instance: u32) -> String {
+        let mut log_dir = self.cache_dir().join("log");
+        for part in std::path::Path::new(group_path).components() {
+            if let std::path::Component::Normal(part) = part {
+                log_dir.push(part);
+            }
+        }
+        log_dir
             .join(format!("{}_{}_{:02}.log", component, name, instance))
             .to_string_lossy()
             .into_owned()
@@ -754,7 +770,7 @@ impl SshBackend {
                 let component = config.component.clone();
                 let name = config.configname.as_deref().unwrap_or("unknown");
                 let state = states
-                    .get(&format!("{}/{}", component, name))
+                    .get(&config_status_key(&config.group_path, &component, name))
                     .cloned()
                     .unwrap_or_else(|| "new".to_string());
                 config_info_from_config(&config, &file_path, &component, state, Some(&self.storage_namespace))
@@ -812,21 +828,24 @@ impl SshBackend {
         let log_prefix = std::path::Path::new("/tmp/sr4p_no_state_cache/log");
         let path = std::path::Path::new(path);
         let command = if path.starts_with(log_prefix) {
-            let filename = path
-                .file_name()
-                .and_then(|filename| filename.to_str())
-                .ok_or_else(|| "Invalid remote log path".to_string())?;
+            let relative_log_path = path
+                .strip_prefix(log_prefix)
+                .map_err(|error| format!("Invalid remote log path: {}", error))?;
+            let relative_log_path = relative_log_path.to_string_lossy();
+            if relative_log_path.is_empty() {
+                return Err("Invalid remote log path".to_string());
+            }
             if let Some(config_dir) = &self.remote_config_dir {
-                let sentinel_path = format!("/tmp/sr4p_no_state_cache/log/{}", filename);
-                let default_path = format!("\"$HOME/.cache/sr4p/log/\"{}", shell_quote(filename));
+                let sentinel_path = shell_quote(&path.to_string_lossy());
+                let default_path = format!("\"$HOME/.cache/sr4p/log/\"{}", shell_quote(&relative_log_path));
                 format!(
                     "if [ {} = \"${{XDG_CONFIG_HOME:-$HOME/.config}}/sr4p\" ]; then tail -n 200 -- {}; else tail -n 200 -- {}; fi",
                     shell_quote(config_dir),
                     default_path,
-                    shell_quote(&sentinel_path)
+                    sentinel_path
                 )
             } else {
-                format!("tail -n 200 -- \"$HOME/.cache/sr4p/log/\"{}", shell_quote(filename))
+                format!("tail -n 200 -- \"$HOME/.cache/sr4p/log/\"{}", shell_quote(&relative_log_path))
             }
         } else {
             format!("cat -- {}", shell_quote(&path.to_string_lossy()))
@@ -1011,9 +1030,18 @@ fn parse_show_output(output: &str) -> Result<Vec<(String, crate::Config)>, Strin
 fn parse_status_output(output: &str) -> HashMap<String, String> {
     let mut states = HashMap::new();
     let mut in_table = false;
+    let mut group_path = String::new();
     for line in output.lines() {
-        if line.starts_with("Component/Config") {
+        if line.starts_with("Group/Component/Config") || line.starts_with("Component/Config") {
             in_table = true;
+            continue;
+        }
+        if let Some(group) = line.strip_prefix("Grouping: ") {
+            group_path = if group == "default" {
+                String::new()
+            } else {
+                group.to_string()
+            };
             continue;
         }
         if !in_table || line.starts_with("---") {
@@ -1022,7 +1050,12 @@ fn parse_status_output(output: &str) -> HashMap<String, String> {
         let mut columns = line.split_whitespace();
         if let (Some(name), Some(state)) = (columns.next(), columns.next()) {
             if name.contains('/') {
-                states.insert(name.to_string(), state.to_string());
+                let key = if group_path.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{}/{}", group_path, name)
+                };
+                states.insert(key, state.to_string());
             }
         }
     }
@@ -1305,8 +1338,14 @@ impl MyApp {
         let name = editor.node_name.clone();
         let comp = editor.node_component.clone();
         let path_key = file_path.to_string();
+        let group_path = self
+            .nodes
+            .iter()
+            .find(|node| node.info.file_path == editor.file_path)
+            .map(|node| node.info.group_path.as_str())
+            .unwrap_or("");
 
-        let path_str = self.backend.log_file_path(&comp, &name, 1);
+        let path_str = self.backend.log_file_path(group_path, &comp, &name, 1);
         let backend = self.backend.clone();
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -1499,8 +1538,16 @@ impl MyApp {
         for (i, info) in config_infos.into_iter().enumerate() {
             let color = config_state_color(&info.state);
 
+            let position_key = config_position_key(&info);
             let pos = positions
-                .get(&info.name)
+                .get(&position_key)
+                .or_else(|| {
+                    if info.group_path.is_empty() {
+                        positions.get(&info.name)
+                    } else {
+                        None
+                    }
+                })
                 .map(|&(x, y)| egui::pos2(x, y))
                 .unwrap_or(egui::Pos2::ZERO);
 
@@ -1827,6 +1874,69 @@ fn estimated_config_node_size(info: &ConfigInfo) -> egui::Vec2 {
     egui::vec2(name_width.max(component_width) + 30.0, 55.0)
 }
 
+fn config_position_key(info: &ConfigInfo) -> String {
+    if info.group_path.is_empty() {
+        info.name.clone()
+    } else {
+        format!("{}/{}/{}", info.group_path, info.component, info.name)
+    }
+}
+
+fn config_group_frames(nodes: &[Node], zoom: f32, offset: egui::Vec2) -> Vec<(String, egui::Rect)> {
+    let mut group_bounds: HashMap<String, egui::Rect> = HashMap::new();
+    for node in nodes {
+        let center = (node.pos.to_vec2() * zoom + offset).to_pos2();
+        let config_rect = egui::Rect::from_center_size(center, estimated_config_node_size(&node.info) * zoom);
+        let mut group_path = String::new();
+        if node.info.group_path.is_empty() {
+            group_bounds
+                .entry(String::new())
+                .and_modify(|bounds| {
+                    *bounds = egui::Rect::from_min_max(
+                        egui::pos2(bounds.min.x.min(config_rect.min.x), bounds.min.y.min(config_rect.min.y)),
+                        egui::pos2(bounds.max.x.max(config_rect.max.x), bounds.max.y.max(config_rect.max.y)),
+                    );
+                })
+                .or_insert(config_rect);
+        } else {
+            for segment in node.info.group_path.split('/').filter(|segment| !segment.is_empty()) {
+                if !group_path.is_empty() {
+                    group_path.push('/');
+                }
+                group_path.push_str(segment);
+                group_bounds
+                    .entry(group_path.clone())
+                    .and_modify(|bounds| {
+                        *bounds = egui::Rect::from_min_max(
+                            egui::pos2(bounds.min.x.min(config_rect.min.x), bounds.min.y.min(config_rect.min.y)),
+                            egui::pos2(bounds.max.x.max(config_rect.max.x), bounds.max.y.max(config_rect.max.y)),
+                        );
+                    })
+                    .or_insert(config_rect);
+            }
+        }
+    }
+
+    let group_depth = |group: &str| if group.is_empty() { 0 } else { group.matches('/').count() + 1 };
+    let max_depth = group_bounds.keys().map(|group| group_depth(group)).max().unwrap_or(0);
+    let mut frames: Vec<_> = group_bounds
+        .into_iter()
+        .map(|(group, bounds)| {
+            let depth = group_depth(&group);
+            let top_padding = 26.0 + max_depth.saturating_sub(depth) as f32 * 13.0;
+            (
+                group,
+                egui::Rect::from_min_max(
+                    bounds.min - egui::vec2(12.0 * zoom, top_padding * zoom),
+                    bounds.max + egui::vec2(12.0 * zoom, 12.0 * zoom),
+                ),
+            )
+        })
+        .collect();
+    frames.sort_by(|(left, _), (right, _)| group_depth(left).cmp(&group_depth(right)).then_with(|| left.cmp(right)));
+    frames
+}
+
 fn estimated_exchange_node_size(name: &str) -> egui::Vec2 {
     egui::vec2((name.chars().count() as f32 * 7.0 + 28.0).max(68.0), 50.0)
 }
@@ -1902,7 +2012,7 @@ fn apply_hierarchical_layout(
 
     let saved: Vec<bool> = nodes
         .iter()
-        .map(|node| positions.contains_key(&node.info.name))
+        .map(|node| positions.contains_key(&config_position_key(&node.info)))
         .chain(
             exchange_nodes
                 .iter()
@@ -2681,6 +2791,38 @@ impl eframe::App for MyApp {
                 }
             }
 
+            for (group_path, group_rect) in config_group_frames(&self.nodes, self.zoom, self.offset) {
+                let depth = group_path.matches('/').count();
+                let fill_alpha = (12_i32 + depth as i32 * 3).min(24) as u8;
+                let stroke_alpha = (150_i32 - depth as i32 * 20).max(70) as u8;
+                let rounding = egui::Rounding::same(6.0 * self.zoom);
+                painter.rect_filled(
+                    group_rect,
+                    rounding,
+                    egui::Color32::from_rgba_unmultiplied(60, 120, 155, fill_alpha),
+                );
+                painter.rect_stroke(
+                    group_rect,
+                    rounding,
+                    egui::Stroke::new(
+                        1.5 * self.zoom,
+                        egui::Color32::from_rgba_unmultiplied(50, 95, 125, stroke_alpha),
+                    ),
+                );
+                let display_group = if group_path.is_empty() {
+                    "default"
+                } else {
+                    group_path.as_str()
+                };
+                painter.text(
+                    group_rect.left_top() + egui::vec2(8.0 * self.zoom, 5.0 * self.zoom),
+                    egui::Align2::LEFT_TOP,
+                    display_group,
+                    egui::FontId::proportional(11.0 * self.zoom),
+                    edge_text_color,
+                );
+            }
+
             // Draw nodes
             let mut config_rects = Vec::new();
             let mut exchange_rects = Vec::new();
@@ -2710,7 +2852,7 @@ impl eframe::App for MyApp {
                 let config_key = node.info.file_path.clone();
                 config_rects.push((config_key.clone(), rect));
 
-                let node_id = ui.id().with(&node.info.name);
+                let node_id = ui.id().with(&node.info.file_path);
                 let node_resp = ui.interact(rect, node_id, egui::Sense::click_and_drag());
 
                 node_resp.context_menu(|ui| {
@@ -3188,7 +3330,7 @@ impl eframe::App for MyApp {
         if save_layout {
             let mut positions = HashMap::new();
             for node in &self.nodes {
-                positions.insert(node.info.name.clone(), (node.pos.x, node.pos.y));
+                positions.insert(config_position_key(&node.info), (node.pos.x, node.pos.y));
             }
             for exchange in &self.exchange_nodes {
                 positions.insert(format!("exchange:{}", exchange.name), (exchange.pos.x, exchange.pos.y));
@@ -3481,6 +3623,7 @@ mod tests {
         ConfigInfo {
             name: name.to_string(),
             component: component.to_string(),
+            group_path: String::new(),
             publisher_links: publisher_exchange
                 .map(|exchange| {
                     vec![ExchangeLink {
@@ -3524,6 +3667,7 @@ mod tests {
             vec![ConfigInfo {
                 name: "test_node".to_string(),
                 component: "subscribe".to_string(),
+                group_path: String::new(),
                 publisher_links: vec![ExchangeLink {
                     exchange: "ex_post".to_string(),
                     topic: "v03.post".to_string(),
@@ -3577,6 +3721,7 @@ mod tests {
         let configs = vec![ConfigInfo {
             name: "n1".to_string(),
             component: "subscribe".to_string(),
+            group_path: String::new(),
             publisher_links: vec![ExchangeLink {
                 exchange: "ex2".to_string(),
                 topic: "v03.post".to_string(),
@@ -3619,6 +3764,7 @@ mod tests {
             ConfigInfo {
                 name: name.to_string(),
                 component: component.to_string(),
+                group_path: String::new(),
                 publisher_links: publisher_links
                     .into_iter()
                     .map(|(exchange, topic)| ExchangeLink {
@@ -3816,6 +3962,7 @@ mod tests {
             .map(|index| ConfigInfo {
                 name: format!("long_configuration_name_{}", index),
                 component: "subscribe".to_string(),
+                group_path: String::new(),
                 publisher_links: Vec::new(),
                 subscription_links: Vec::new(),
                 file_path: format!("/tmp/config_{}.conf", index),
@@ -3890,6 +4037,7 @@ mod tests {
         let config = |name: &str, directory: Option<&str>, paths: Vec<&str>| ConfigInfo {
             name: name.to_string(),
             component: "subscribe".to_string(),
+            group_path: String::new(),
             publisher_links: Vec::new(),
             subscription_links: Vec::new(),
             file_path: format!("/tmp/{}.conf", name),
@@ -3932,6 +4080,7 @@ mod tests {
         let source = ConfigInfo {
             name: "writer".to_string(),
             component: "post".to_string(),
+            group_path: String::new(),
             publisher_links: vec![ExchangeLink {
                 exchange: "shared_exchange".to_string(),
                 topic: "v03.post".to_string(),
@@ -3955,6 +4104,7 @@ mod tests {
         let reader = ConfigInfo {
             name: "reader".to_string(),
             component: "subscribe".to_string(),
+            group_path: String::new(),
             publisher_links: Vec::new(),
             subscription_links: vec![ExchangeLink {
                 exchange: "shared_exchange".to_string(),
@@ -3992,6 +4142,7 @@ mod tests {
         let source = ConfigInfo {
             name: "cpost_writer".to_string(),
             component: "cpost".to_string(),
+            group_path: String::new(),
             publisher_links: vec![ExchangeLink {
                 exchange: "cpost_exchange".to_string(),
                 topic: "v03.post".to_string(),
@@ -4015,6 +4166,7 @@ mod tests {
         let consumer = ConfigInfo {
             name: "consumer".to_string(),
             component: "subscribe".to_string(),
+            group_path: String::new(),
             publisher_links: Vec::new(),
             subscription_links: vec![ExchangeLink {
                 exchange: "cpost_exchange".to_string(),
@@ -4173,6 +4325,7 @@ mod tests {
             vec![ConfigInfo {
                 name: "transformer".to_string(),
                 component: "subscribe".to_string(),
+                group_path: String::new(),
                 publisher_links: Vec::new(),
                 subscription_links: vec![ExchangeLink {
                     exchange: "input".to_string(),
@@ -4217,6 +4370,7 @@ mod tests {
                 ConfigInfo {
                     name: "f40".to_string(),
                     component: "watch".to_string(),
+                    group_path: String::new(),
                     publisher_links: vec![
                         ExchangeLink {
                             exchange: "xs_tsource".to_string(),
@@ -4249,6 +4403,7 @@ mod tests {
                 ConfigInfo {
                     name: "tsource2send_f50".to_string(),
                     component: "sender".to_string(),
+                    group_path: String::new(),
                     publisher_links: Vec::new(),
                     subscription_links: vec![ExchangeLink {
                         exchange: "xs_tsource".to_string(),
@@ -4307,6 +4462,37 @@ mod tests {
     }
 
     #[test]
+    fn config_group_frames_include_nested_group_configs() {
+        let make_node = |name: &str, group_path: &str, pos: egui::Pos2| {
+            let mut info = graph_config(name, "shovel", None, None, None, None, None, None);
+            info.group_path = group_path.to_string();
+            Node {
+                info,
+                pos,
+                color: egui::Color32::LIGHT_GRAY,
+            }
+        };
+        let nodes = vec![
+            make_node("small_a", "hpc_mirroring/small", egui::pos2(100.0, 100.0)),
+            make_node("small_b", "hpc_mirroring/small", egui::pos2(300.0, 100.0)),
+            make_node("large_a", "hpc_mirroring/large", egui::pos2(500.0, 250.0)),
+            make_node("default_a", "", egui::pos2(700.0, 400.0)),
+            make_node("default_b", "", egui::pos2(900.0, 400.0)),
+        ];
+
+        let frames = config_group_frames(&nodes, 1.0, egui::Vec2::ZERO);
+        let default = frames.iter().find(|(path, _)| path.is_empty()).unwrap().1;
+        assert!(default.contains(egui::pos2(700.0, 400.0)));
+        assert!(default.contains(egui::pos2(900.0, 400.0)));
+        let root = frames.iter().find(|(path, _)| path == "hpc_mirroring").unwrap().1;
+        let small = frames.iter().find(|(path, _)| path == "hpc_mirroring/small").unwrap().1;
+        let large = frames.iter().find(|(path, _)| path == "hpc_mirroring/large").unwrap().1;
+
+        assert!(root.contains(small.min) && root.contains(small.max));
+        assert!(root.contains(large.min) && root.contains(large.max));
+    }
+
+    #[test]
     fn status_refresh_interval_restores_from_saved_view_settings() {
         let mut app = MyApp::new(Arc::new(DummyBackend));
         let mut positions = HashMap::new();
@@ -4324,6 +4510,7 @@ mod tests {
         let config = |name: &str, component: &str| ConfigInfo {
             name: name.to_string(),
             component: component.to_string(),
+            group_path: String::new(),
             publisher_links: Vec::new(),
             subscription_links: Vec::new(),
             file_path: format!("/tmp/{}.conf", name),
@@ -4360,6 +4547,7 @@ mod tests {
             vec![ConfigInfo {
                 name: "default_dir".to_string(),
                 component: "subscribe".to_string(),
+                group_path: String::new(),
                 publisher_links: Vec::new(),
                 subscription_links: Vec::new(),
                 file_path: "/tmp/default_dir.conf".to_string(),
@@ -4499,12 +4687,32 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn status_parser_uses_group_headings_as_identity_prefixes() {
+        let output = concat!(
+            "Component/Config                    State      Processes  Msg/s      Last HK\n",
+            "----------------                    -----      ---------  -----      -------\n",
+            "Grouping: hpc_mirroring/small\n",
+            "------------------------------\n",
+            "shovel/feed                         run        1/1        -          -\n",
+            "Grouping: default\n",
+            "------------------------------\n",
+            "subscribe/amqp                      stop       0/1        -          -\n",
+        );
+
+        let states = parse_status_output(output);
+
+        assert_eq!(states.get("hpc_mirroring/small/shovel/feed").map(String::as_str), Some("run"));
+        assert_eq!(states.get("subscribe/amqp").map(String::as_str), Some("stop"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn python_backend_log_path_uses_sr4p_cache_tree() {
         let backend = Sr3Backend::new(std::path::PathBuf::from("/home/test/.config/sr3"));
         let expected = backend.cache_dir().join("log").join("subscribe_rabbitmq_f31_01.log");
 
         assert_eq!(
-            std::path::PathBuf::from(backend.log_file_path("subscribe", "rabbitmq_f31", 1)),
+            std::path::PathBuf::from(backend.log_file_path("", "subscribe", "rabbitmq_f31", 1)),
             expected
         );
     }

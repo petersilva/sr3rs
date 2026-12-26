@@ -48,6 +48,39 @@ Differences from sr3 (the Python implementation):
        when large block manifests exceed the limit.
 
 
+# Grouped configurations
+
+The traditional layout, with component directories directly under `~/.config/sr4p/`,
+is the implicit `default` group and remains compatible with Python `sr3`.
+
+Rust `sr4p` also supports named and nested groups. Put the group directories before
+the component directory:
+
+```text
+~/.config/sr4p/
+├── subscribe/
+│   └── public_feed.conf
+└── hpc_mirroring/
+    ├── sarra/
+    │   └── download.conf
+    └── small/
+        └── shovel/
+            └── transfer.conf
+```
+
+The nested config belongs to group `hpc_mirroring/small`. Group paths can be used
+to select every config in that group and its subgroups:
+
+```sh
+sr4p start hpc_mirroring
+sr4p status hpc_mirroring/small
+sr4p stop hpc_mirroring/small
+```
+
+The status table keeps its existing columns and separates groups with headings.
+Per-flow cache/state files are also stored under the group path. Python `sr3`
+continues to use the default group; named groups are an `sr4p` extension.
+
 # The GUI
 
 The GUI is unique to Sarracenia Purpurea. Invoke it with:
@@ -74,8 +107,8 @@ Below is a sample snapshot (taken of v0.1.1) of what the GUI looks like:
    * gray -- stopped or inactive.
    * green -- running
    * lighter green -- wVip
-   * blue -- stopped
-   * purple -- exchanges.   
+* blue -- stopped
+* purple -- exchanges.
 
 * Secondary/Right-Click Configuration actions
    * Edit - brings up the configuration file to allow editing.

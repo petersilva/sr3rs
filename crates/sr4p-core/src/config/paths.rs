@@ -53,6 +53,18 @@ pub fn get_user_cache_dir(host_dir: Option<&str>) -> PathBuf {
     base
 }
 
+/// Return a flow's cache directory. The empty group retains the legacy
+/// `<cache>/<component>/<config>` location.
+pub fn get_config_state_dir(host_dir: Option<&str>, group_path: &str, component: &str, configuration: &str) -> PathBuf {
+    let mut state_dir = get_user_cache_dir(host_dir);
+    for part in std::path::Path::new(group_path).components() {
+        if let std::path::Component::Normal(part) = part {
+            state_dir.push(part);
+        }
+    }
+    state_dir.join(component).join(configuration)
+}
+
 pub fn get_user_config_dir() -> PathBuf {
     if let Some(overridden) = get_config_dir_override() {
         return overridden;
@@ -78,19 +90,43 @@ pub fn get_log_dir(host_dir: Option<&str>) -> PathBuf {
 }
 
 pub fn get_log_filename(host_dir: Option<&str>, component: &str, configuration: Option<&str>, instance: u32) -> PathBuf {
+    get_grouped_log_filename(host_dir, "", component, configuration, instance)
+}
+
+pub fn get_grouped_log_filename(
+    host_dir: Option<&str>,
+    group_path: &str,
+    component: &str,
+    configuration: Option<&str>,
+    instance: u32,
+) -> PathBuf {
     let config_part = configuration
         .map(|c| format!("_{}", c.trim_end_matches(".conf")))
         .unwrap_or_default();
 
-    get_log_dir(host_dir).join(format!("{}{}_{:02}.log", component, config_part, instance))
+    let mut log_dir = get_log_dir(host_dir);
+    for part in std::path::Path::new(group_path).components() {
+        if let std::path::Component::Normal(part) = part {
+            log_dir.push(part);
+        }
+    }
+    log_dir.join(format!("{}{}_{:02}.log", component, config_part, instance))
 }
 
 pub fn get_pid_filename(host_dir: Option<&str>, component: &str, configuration: Option<&str>, instance: u32) -> PathBuf {
+    get_grouped_pid_filename(host_dir, "", component, configuration, instance)
+}
+
+pub fn get_grouped_pid_filename(
+    host_dir: Option<&str>,
+    group_path: &str,
+    component: &str,
+    configuration: Option<&str>,
+    instance: u32,
+) -> PathBuf {
     let config_part = configuration.map(|c| c.trim_end_matches(".conf")).unwrap_or("unknown");
 
-    get_user_cache_dir(host_dir)
-        .join(component)
-        .join(config_part)
+    get_config_state_dir(host_dir, group_path, component, config_part)
         .join(format!("{}_{}_{:02}.pid", component, config_part, instance))
 }
 
@@ -100,7 +136,17 @@ pub fn find_pid_filename(
     configuration: Option<&str>,
     instance: u32,
 ) -> Option<PathBuf> {
-    let p1 = get_pid_filename(host_dir, component, configuration, instance);
+    find_grouped_pid_filename(host_dir, "", component, configuration, instance)
+}
+
+pub fn find_grouped_pid_filename(
+    host_dir: Option<&str>,
+    group_path: &str,
+    component: &str,
+    configuration: Option<&str>,
+    instance: u32,
+) -> Option<PathBuf> {
+    let p1 = get_grouped_pid_filename(host_dir, group_path, component, configuration, instance);
     if p1.exists() {
         return Some(p1);
     }
@@ -108,13 +154,13 @@ pub fn find_pid_filename(
     if host_dir.is_none() {
         if let Ok(h) = hostname::get() {
             let h_str = h.to_string_lossy();
-            let p2 = get_pid_filename(Some(&h_str), component, configuration, instance);
+            let p2 = get_grouped_pid_filename(Some(&h_str), group_path, component, configuration, instance);
             if p2.exists() {
                 return Some(p2);
             }
         }
     } else {
-        let p3 = get_pid_filename(None, component, configuration, instance);
+        let p3 = get_grouped_pid_filename(None, group_path, component, configuration, instance);
         if p3.exists() {
             return Some(p3);
         }
@@ -128,11 +174,27 @@ pub fn get_metrics_dir(host_dir: Option<&str>) -> PathBuf {
 }
 
 pub fn get_metrics_filename(host_dir: Option<&str>, component: &str, configuration: Option<&str>, instance: u32) -> PathBuf {
+    get_grouped_metrics_filename(host_dir, "", component, configuration, instance)
+}
+
+pub fn get_grouped_metrics_filename(
+    host_dir: Option<&str>,
+    group_path: &str,
+    component: &str,
+    configuration: Option<&str>,
+    instance: u32,
+) -> PathBuf {
     let config_part = configuration
         .map(|c| format!("_{}", c.trim_end_matches(".conf")))
         .unwrap_or_default();
 
-    get_metrics_dir(host_dir).join(format!("{}{}_{:02}.json", component, config_part, instance))
+    let mut metrics_dir = get_metrics_dir(host_dir);
+    for part in std::path::Path::new(group_path).components() {
+        if let std::path::Component::Normal(part) = part {
+            metrics_dir.push(part);
+        }
+    }
+    metrics_dir.join(format!("{}{}_{:02}.json", component, config_part, instance))
 }
 
 pub fn find_metrics_filename(
@@ -141,7 +203,17 @@ pub fn find_metrics_filename(
     configuration: Option<&str>,
     instance: u32,
 ) -> Option<PathBuf> {
-    let m1 = get_metrics_filename(host_dir, component, configuration, instance);
+    find_grouped_metrics_filename(host_dir, "", component, configuration, instance)
+}
+
+pub fn find_grouped_metrics_filename(
+    host_dir: Option<&str>,
+    group_path: &str,
+    component: &str,
+    configuration: Option<&str>,
+    instance: u32,
+) -> Option<PathBuf> {
+    let m1 = get_grouped_metrics_filename(host_dir, group_path, component, configuration, instance);
     if m1.exists() {
         return Some(m1);
     }
@@ -149,13 +221,13 @@ pub fn find_metrics_filename(
     if host_dir.is_none() {
         if let Ok(h) = hostname::get() {
             let h_str = h.to_string_lossy();
-            let m2 = get_metrics_filename(Some(&h_str), component, configuration, instance);
+            let m2 = get_grouped_metrics_filename(Some(&h_str), group_path, component, configuration, instance);
             if m2.exists() {
                 return Some(m2);
             }
         }
     } else {
-        let m3 = get_metrics_filename(None, component, configuration, instance);
+        let m3 = get_grouped_metrics_filename(None, group_path, component, configuration, instance);
         if m3.exists() {
             return Some(m3);
         }
