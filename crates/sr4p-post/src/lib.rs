@@ -316,12 +316,12 @@ fn map_error(error: &anyhow::Error, buffer: *mut c_char, capacity: usize) -> c_i
 }
 
 #[no_mangle]
-pub extern "C" fn sr3_poster_abi_version() -> u32 {
+pub extern "C" fn sr4p_poster_abi_version() -> u32 {
     1
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sr3_poster_open(
+pub unsafe extern "C" fn sr4p_poster_open(
     config_name: *const c_char,
     error_buffer: *mut c_char,
     error_buffer_capacity: usize,
@@ -347,7 +347,7 @@ pub unsafe extern "C" fn sr3_poster_open(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sr3_poster_post(
+pub unsafe extern "C" fn sr4p_poster_post(
     poster: *mut Sr3Poster,
     path: *const c_char,
     operation: c_int,
@@ -369,10 +369,10 @@ pub unsafe extern "C" fn sr3_poster_post(
 /// Submit a file event without applying interval suppression or exit deferral.
 ///
 /// # Safety
-/// `poster` must be a live handle from `sr3_poster_open`; `path` must be a
+/// `poster` must be a live handle from `sr4p_poster_open`; `path` must be a
 /// valid NUL-terminated string; the optional error buffer must be writable for
 /// `error_buffer_capacity` bytes; `published_messages` must be writable.
-pub unsafe extern "C" fn sr3_poster_post_immediate(
+pub unsafe extern "C" fn sr4p_poster_post_immediate(
     poster: *mut Sr3Poster,
     path: *const c_char,
     operation: c_int,
@@ -424,7 +424,7 @@ fn poster_post_impl(
     };
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: caller must pass a live handle returned by sr3_poster_open.
+        // SAFETY: caller must pass a live handle returned by sr4p_poster_open.
         let poster = unsafe { &*poster };
         let path = path_from_c(path, "path")?;
         send_request(&poster.requests, |reply| PosterRequest::Post {
@@ -453,7 +453,7 @@ fn poster_post_impl(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sr3_poster_rename(
+pub unsafe extern "C" fn sr4p_poster_rename(
     poster: *mut Sr3Poster,
     old_path: *const c_char,
     new_path: *const c_char,
@@ -478,7 +478,7 @@ pub unsafe extern "C" fn sr3_poster_rename(
 /// # Safety
 /// `poster` must be a live handle; both paths must be valid NUL-terminated
 /// strings; the error buffer and `published_messages` must be writable.
-pub unsafe extern "C" fn sr3_poster_rename_report(
+pub unsafe extern "C" fn sr4p_poster_rename_report(
     poster: *mut Sr3Poster,
     old_path: *const c_char,
     new_path: *const c_char,
@@ -521,7 +521,7 @@ fn poster_rename_impl(
     }
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: caller must pass a live handle returned by sr3_poster_open.
+        // SAFETY: caller must pass a live handle returned by sr4p_poster_open.
         let poster = unsafe { &*poster };
         let old_path = path_from_c(old_path, "old_path")?;
         let new_path = path_from_c(new_path, "new_path")?;
@@ -551,7 +551,7 @@ fn poster_rename_impl(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sr3_poster_flush(
+pub unsafe extern "C" fn sr4p_poster_flush(
     poster: *mut Sr3Poster,
     error_buffer: *mut c_char,
     error_buffer_capacity: usize,
@@ -563,7 +563,7 @@ pub unsafe extern "C" fn sr3_poster_flush(
     }
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: caller must pass a live handle returned by sr3_poster_open.
+        // SAFETY: caller must pass a live handle returned by sr4p_poster_open.
         let poster = unsafe { &*poster };
         send_request(&poster.requests, |reply| PosterRequest::Flush { reply })?;
         Ok::<(), anyhow::Error>(())
@@ -581,12 +581,12 @@ pub unsafe extern "C" fn sr3_poster_flush(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sr3_poster_skip_parent_open_files(poster: *const Sr3Poster) -> c_int {
+pub unsafe extern "C" fn sr4p_poster_skip_parent_open_files(poster: *const Sr3Poster) -> c_int {
     if poster.is_null() {
         return -1;
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: caller must pass a live handle returned by sr3_poster_open.
+        // SAFETY: caller must pass a live handle returned by sr4p_poster_open.
         let poster = unsafe { &*poster };
         Ok::<bool, anyhow::Error>(poster.skip_parent_open_files)
     }));
@@ -603,7 +603,7 @@ pub unsafe extern "C" fn sr3_poster_skip_parent_open_files(poster: *const Sr3Pos
 /// # Safety
 /// `poster` must be a live poster handle, and both output pointers must be
 /// writable for one `u64` and one `c_int`, respectively.
-pub unsafe extern "C" fn sr3_poster_shim_settings(
+pub unsafe extern "C" fn sr4p_poster_shim_settings(
     poster: *const Sr3Poster,
     min_interval_nanos: *mut u64,
     defer_to_exit: *mut c_int,
@@ -628,13 +628,13 @@ pub unsafe extern "C" fn sr3_poster_shim_settings(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sr3_poster_close(poster: *mut Sr3Poster) {
+pub unsafe extern "C" fn sr4p_poster_close(poster: *mut Sr3Poster) {
     if poster.is_null() {
         return;
     }
 
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: caller must pass a live handle returned by sr3_poster_open exactly once.
+        // SAFETY: caller must pass a live handle returned by sr4p_poster_open exactly once.
         let poster = unsafe { Box::from_raw(poster) };
         poster.close_worker();
     }));

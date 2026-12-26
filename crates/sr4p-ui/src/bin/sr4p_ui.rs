@@ -26,7 +26,7 @@ struct Cli {
 #[tokio::main]
 async fn main() -> eframe::Result<()> {
     let cli = Cli::parse();
-    let config_path = cli.config_dir.clone().or_else(|| cli.sr3.then(python_sr3_config_dir));
+    let config_path = cli.config_dir.clone().or_else(|| cli.sr3.then(python_sr4p_config_dir));
     let config_dir = config_path.as_ref().map(|path| path.to_string_lossy().into_owned());
     let icon = load_icon();
 
@@ -85,7 +85,7 @@ async fn main() -> eframe::Result<()> {
     )
 }
 
-fn python_sr3_config_dir() -> PathBuf {
+fn python_sr4p_config_dir() -> PathBuf {
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))

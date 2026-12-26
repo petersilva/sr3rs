@@ -537,9 +537,9 @@ fn test_cpost_component_default_posts_on_start() {
     use tempfile::tempdir;
 
     // cpost is not Python's post flow. Python launches a cpost config as the C binary
-    // ( sarracenia/sr.py:3249, `'sr3_cpost' in ... cmdline` ), and sr3_cpost has no
+    // ( sarracenia/sr.py:3249, `'sr4p_cpost' in ... cmdline` ), and sr4p_cpost has no
     // post_on_start option at all: on its first pass it walks every configured path and
-    // posts it -- `if (sr_cfg.force_polling || !pass)` in metpx-sr3c/sr3_cpost.c -- then
+    // posts it -- `if (sr_cfg.force_polling || !pass)` in metpx-sr3c/sr4p_cpost.c -- then
     // relies on sr_cache_check to suppress what it already announced. "Post what is
     // already there when I start" is therefore the cpost contract, i.e. post_on_start true.
     //
@@ -563,7 +563,7 @@ fn test_cpost_component_default_posts_on_start() {
     cpost.component = "cpost".to_string();
     assert!(!cpost.post_on_start, "base default");
     cpost.load_component_defaults_in(dir.path(), "cpost");
-    assert!(cpost.post_on_start, "cpost must post on start, like sr3_cpost's first walk");
+    assert!(cpost.post_on_start, "cpost must post on start, like sr4p_cpost's first walk");
 
     let written = std::fs::read_to_string(dir.path().join("cpost").join("default.inc")).unwrap();
     assert!(

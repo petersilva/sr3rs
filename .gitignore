@@ -9,6 +9,7 @@ debian/metpx-sr4p/
 debian/metpx-sr4p-post/
 debian/metpx-sr4p-post-dev/
 debian/metpx-sr4p-ui/
+debian/metpx-sr4p-shim/
 debian/.debhelper/
 debian/*.substvars
 debian/*.debhelper.log

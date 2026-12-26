@@ -4193,7 +4193,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn python_backend_log_path_uses_sr3_cache_tree() {
+    fn python_backend_log_path_uses_sr4p_cache_tree() {
         let backend = Sr3Backend::new(std::path::PathBuf::from("/home/test/.config/sr3"));
         let expected = backend.cache_dir().join("log").join("subscribe_rabbitmq_f31_01.log");
 

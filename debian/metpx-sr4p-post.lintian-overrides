@@ -1,0 +1,4 @@
+# The C shim runtime and its public ABI header are intentionally shipped together.
+metpx-sr4p-post: link-to-shared-library-in-wrong-package
+# Keep the accepted metpx package name rather than renaming it to a generic lib package.
+metpx-sr4p-post: package-name-doesnt-match-sonames libsr4p-post0

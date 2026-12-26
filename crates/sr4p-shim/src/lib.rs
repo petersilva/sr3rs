@@ -310,14 +310,14 @@ fn poster_api() -> Option<&'static PosterApi> {
 
             let api = PosterApi {
                 _library_handle: handle as usize,
-                abi_version: load_poster_symbol(handle, "sr3_poster_abi_version")?,
-                open: load_poster_symbol(handle, "sr3_poster_open")?,
-                post_immediate: load_poster_symbol(handle, "sr3_poster_post_immediate")?,
-                rename: load_poster_symbol(handle, "sr3_poster_rename_report")?,
-                flush: load_poster_symbol(handle, "sr3_poster_flush")?,
-                skip_parent_open_files: load_poster_symbol(handle, "sr3_poster_skip_parent_open_files")?,
-                shim_settings: load_poster_symbol(handle, "sr3_poster_shim_settings")?,
-                close: load_poster_symbol(handle, "sr3_poster_close")?,
+                abi_version: load_poster_symbol(handle, "sr4p_poster_abi_version")?,
+                open: load_poster_symbol(handle, "sr4p_poster_open")?,
+                post_immediate: load_poster_symbol(handle, "sr4p_poster_post_immediate")?,
+                rename: load_poster_symbol(handle, "sr4p_poster_rename_report")?,
+                flush: load_poster_symbol(handle, "sr4p_poster_flush")?,
+                skip_parent_open_files: load_poster_symbol(handle, "sr4p_poster_skip_parent_open_files")?,
+                shim_settings: load_poster_symbol(handle, "sr4p_poster_shim_settings")?,
+                close: load_poster_symbol(handle, "sr4p_poster_close")?,
             };
             // SAFETY: the loaded function pointer has the exact public ABI signature.
             if unsafe { (api.abi_version)() } != POSTER_ABI_VERSION {
@@ -377,7 +377,7 @@ fn initialize() {
     }
     shim_debug("poster session opened");
     state.poster = poster as usize;
-    // SAFETY: `poster` is a live handle returned by sr3_poster_open and both
+    // SAFETY: `poster` is a live handle returned by sr4p_poster_open and both
     // output pointers point to initialized writable storage.
     unsafe {
         let mut interval_nanos = 5_000_000_000_u64;

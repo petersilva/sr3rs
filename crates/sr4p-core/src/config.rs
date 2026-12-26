@@ -668,9 +668,9 @@ impl Config {
             "sarra" => Some("# Component defaults for sarra\ndownload on\n"),
             "sender" => Some("# Component defaults for sender\ndownload on\n"),
             "post" => Some("# Component defaults for post\ndownload off\nsleep 0\nreject .*\\.tmp$\n"),
-            // cpost runs the C sr3_cpost, not Python's post flow ( sarracenia/sr.py:3249 ).
-            // sr3_cpost has no post_on_start option: its first pass walks every configured
-            // path and posts it ( metpx-sr3c/sr3_cpost.c, `if (sr_cfg.force_polling || !pass)` ),
+            // cpost runs the C sr4p_cpost, not Python's post flow ( sarracenia/sr.py:3249 ).
+            // sr4p_cpost has no post_on_start option: its first pass walks every configured
+            // path and posts it ( metpx-sr3c/sr4p_cpost.c, `if (sr_cfg.force_polling || !pass)` ),
             // with sr_cache_check suppressing repeats. Without this line cpost inherited
             // Python's False and discarded that first scan, so anything written to the tree
             // while it was stopped was announced by nobody.

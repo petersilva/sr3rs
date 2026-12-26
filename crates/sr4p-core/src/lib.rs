@@ -4,7 +4,7 @@
 //
 
 #[macro_export]
-macro_rules! sr3_log {
+macro_rules! sr4p_log {
     (target: $target:expr, $level:expr, $($arg:tt)+) => {{
         ::log::log!(target: $target, $level, $($arg)+)
     }};
@@ -19,50 +19,50 @@ macro_rules! sr3_log {
 #[macro_export]
 macro_rules! info {
     (target: $target:expr, $($arg:tt)+) => {
-        $crate::sr3_log!(target: $target, ::log::Level::Info, $($arg)+)
+        $crate::sr4p_log!(target: $target, ::log::Level::Info, $($arg)+)
     };
     ($($arg:tt)+) => {
-        $crate::sr3_log!(::log::Level::Info, $($arg)+)
+        $crate::sr4p_log!(::log::Level::Info, $($arg)+)
     };
 }
 
 #[macro_export]
 macro_rules! warn {
     (target: $target:expr, $($arg:tt)+) => {
-        $crate::sr3_log!(target: $target, ::log::Level::Warn, $($arg)+)
+        $crate::sr4p_log!(target: $target, ::log::Level::Warn, $($arg)+)
     };
     ($($arg:tt)+) => {
-        $crate::sr3_log!(::log::Level::Warn, $($arg)+)
+        $crate::sr4p_log!(::log::Level::Warn, $($arg)+)
     };
 }
 
 #[macro_export]
 macro_rules! error {
     (target: $target:expr, $($arg:tt)+) => {
-        $crate::sr3_log!(target: $target, ::log::Level::Error, $($arg)+)
+        $crate::sr4p_log!(target: $target, ::log::Level::Error, $($arg)+)
     };
     ($($arg:tt)+) => {
-        $crate::sr3_log!(::log::Level::Error, $($arg)+)
+        $crate::sr4p_log!(::log::Level::Error, $($arg)+)
     };
 }
 
 #[macro_export]
 macro_rules! debug {
     (target: $target:expr, $($arg:tt)+) => {
-        $crate::sr3_log!(target: $target, ::log::Level::Debug, $($arg)+)
+        $crate::sr4p_log!(target: $target, ::log::Level::Debug, $($arg)+)
     };
     ($($arg:tt)+) => {
-        $crate::sr3_log!(::log::Level::Debug, $($arg)+)
+        $crate::sr4p_log!(::log::Level::Debug, $($arg)+)
     };
 }
 
 #[macro_export]
 macro_rules! trace {
     (target: $target:expr, $($arg:tt)+) => {
-        $crate::sr3_log!(target: $target, ::log::Level::Trace, $($arg)+)
+        $crate::sr4p_log!(target: $target, ::log::Level::Trace, $($arg)+)
     };
     ($($arg:tt)+) => {
-        $crate::sr3_log!(::log::Level::Trace, $($arg)+)
+        $crate::sr4p_log!(::log::Level::Trace, $($arg)+)
     };
 }
 
