@@ -81,6 +81,8 @@ If you are on linux or perhaps WSL, the local ui might work. to  try it out:
 
 ![A snapshot of the GUI with the static flow configurations](docs/gui_snapshot.png)
 
+This is a view of the multi\_static\_flow from the sr\_insects repository, rendered
+by version 0.1.1
 
 ```shell
 
